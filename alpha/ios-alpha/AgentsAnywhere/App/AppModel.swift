@@ -126,6 +126,22 @@ enum NewSessionComposerPlacement: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     static let storageKey = "aa.v3.newSessionComposerPlacement"
 
+    init(canonicalValue: String) {
+        switch canonicalValue.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "center", "centered": self = .centered
+        case "bottom": self = .bottom
+        default: self = .automatic
+        }
+    }
+
+    var canonicalValue: String {
+        switch self {
+        case .automatic: "auto"
+        case .centered: "center"
+        case .bottom: "bottom"
+        }
+    }
+
     var title: String {
         switch self {
         case .automatic: "自动"
@@ -230,12 +246,16 @@ final class AppModel {
     var merger = SessionMerger()
     var projectsStore = DeviceProjectsStore()
     @ObservationIgnored let appScope: Scope
+    @ObservationIgnored let localConfigService: any LocalConfigDomain
+    @ObservationIgnored let draftStore: ComposerDraftStore
     @ObservationIgnored let accountSessionService: AccountSessionService
     @ObservationIgnored let deviceTopologyService: DeviceTopologyService
     @ObservationIgnored let deviceTrustService: any DeviceTrustDomain
     @ObservationIgnored let workspaceSyncService: any WorkspaceSyncDomain
     @ObservationIgnored let conversationSyncService: any ConversationSyncDomain
     var accountScope: Scope { accountSessionService.currentAccountScope ?? appScope }
+    /// Cordis lexical lookup resolving the immutable `accountConfig` on `accountScope` (falls back to root).
+    var currentAccountConfig: any LocalConfigDomain { accountScope.get(DomainKeys.localConfig) ?? localConfigService }
     @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
@@ -256,9 +276,8 @@ final class AppModel {
     @ObservationIgnored var lastPublishedBadgeCount: Int?
     @ObservationIgnored var isHydratingPushPreferences = false
     @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
-    var telemetryEnabled: Bool = UserDefaultsTelemetryPreferencesStore().isEnabled()
+    var telemetryEnabled: Bool
 
-    static let lanWorkbenchActiveKey = "aa.v3.lanWorkbenchActive"
     var hasResolvedAuth = false
     /// Authoritative account lifecycle snapshot mirrored solely from `accountSessionService`.
     var accountLifecycle: AccountLifecycleSnapshot
@@ -281,8 +300,8 @@ final class AppModel {
     @ObservationIgnored var authSessionEpoch: UInt64 = 0
     var connectivityEpoch: Int = 0
     var currentUser: UserView?
-    var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
-    var serverWebOrigin: String? = UserDefaults.standard.string(forKey: "aa.v3.webOrigin")
+    var serverURLText: String
+    var serverWebOrigin: String?
 
     /// Resolved Web Help Center URL (`/help`) for the connected backend (falls back to official cloud when signed out).
     var helpCenterURL: URL {
@@ -341,12 +360,8 @@ final class AppModel {
         }
         return nil
     }
-    var appearance: AppAppearance = AppAppearance(
-        rawValue: UserDefaults.standard.string(forKey: AppAppearance.storageKey) ?? "system"
-    ) ?? .system {
-        didSet {
-            UserDefaults.standard.set(appearance.rawValue, forKey: AppAppearance.storageKey)
-        }
+    var appearance: AppAppearance {
+        didSet { localConfigService.set(ClientConfigKeys.uiAppearance, appearance.rawValue) }
     }
     var sortMode: SessionSortMode = .recent {
         didSet {
@@ -416,10 +431,8 @@ final class AppModel {
     /// Pending Device Share invite opened via Universal Link, custom URL scheme, or pasted link.
     /// Preserved across explicit account switch so re-authenticating immediately resumes acceptance.
     var pendingShareInvite: ShareInviteDeepLink?
-    /// Collaborator-local color overrides for shared devices (never mutates remote owner settings).
-    static let localSharedDeviceColorsKey = "aa.v3.localSharedDeviceColors"
-    var localSharedDeviceColors: [String: String] =
-        UserDefaults.standard.dictionary(forKey: "aa.v3.localSharedDeviceColors") as? [String: String] ?? [:]
+    /// Collaborator-local color overrides for shared devices (account-scoped, never mutates remote owner settings).
+    var localSharedDeviceColors: [String: String] = [:]
     @ObservationIgnored var remoteSharedDeviceColors: [String: String?] = [:]
     /// Incremented whenever the local E2EE `TrustStore` changes so all `@Observable` SwiftUI views
     /// reading `isDevicePaired` / `isDeviceDowngraded` / `normalModeDowngradeDevices` refresh immediately.
@@ -438,157 +451,139 @@ final class AppModel {
     #endif
     @ObservationIgnored private var revokingDeviceIDs: Set<String> = []
     var pushState = PushSyncState()
-    var pushEnabledByUser: Bool = UserDefaults.standard.object(forKey: "aa.v3.pushEnabled") as? Bool ?? true {
+    var pushEnabledByUser: Bool {
         didSet {
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsPushEnabled, pushEnabledByUser)
             syncUnreadBadgeCount()
         }
     }
 
-    var chatFontSize: ChatFontSize = ChatFontSize(
-        rawValue: UserDefaults.standard.string(forKey: ChatFontSize.storageKey) ?? "standard"
-    ) ?? .standard {
-        didSet {
-            UserDefaults.standard.set(chatFontSize.rawValue, forKey: ChatFontSize.storageKey)
-        }
+    var chatFontSize: ChatFontSize {
+        didSet { localConfigService.set(ClientConfigKeys.uiChatFontSize, chatFontSize.rawValue) }
     }
 
-    var chatDetail: ChatStepDetail = ChatStepDetail(
-        rawValue: UserDefaults.standard.string(forKey: ChatStepDetail.storageKey) ?? "normal"
-    ) ?? .normal {
-        didSet {
-            UserDefaults.standard.set(chatDetail.rawValue, forKey: ChatStepDetail.storageKey)
-            broadcastChromePrefs()
-        }
+    var chatDetail: ChatStepDetail {
+        didSet { localConfigService.set(ClientConfigKeys.chatDetail, chatDetail.rawValue) }
     }
 
-    /// Independent step detail level for Subagent tabs inside the workspace panel (defaults to `.verbose`,
-    /// matching Web v3 PR #1102 `DEFAULT_SUBAGENT_DETAIL`).
-    var subagentDetail: ChatStepDetail = ChatStepDetail(
-        rawValue: UserDefaults.standard.string(forKey: ChatStepDetail.subagentStorageKey) ?? "verbose"
-    ) ?? .verbose {
-        didSet {
-            UserDefaults.standard.set(subagentDetail.rawValue, forKey: ChatStepDetail.subagentStorageKey)
-            broadcastChromePrefs()
-        }
+    /// Independent step detail level for Subagent tabs inside the workspace panel (defaults to `.verbose`).
+    var subagentDetail: ChatStepDetail {
+        didSet { localConfigService.set(ClientConfigKeys.chatSubagentDetail, subagentDetail.rawValue) }
     }
 
-    var sendWhileRunning: SendWhileRunningMode = SendWhileRunningMode(
-        rawValue: UserDefaults.standard.string(forKey: SendWhileRunningMode.storageKey) ?? "queue"
-    ) ?? .queue {
-        didSet {
-            UserDefaults.standard.set(sendWhileRunning.rawValue, forKey: SendWhileRunningMode.storageKey)
-            broadcastChromePrefs()
-        }
+    var sendWhileRunning: SendWhileRunningMode {
+        didSet { localConfigService.set(ClientConfigKeys.chatSendWhileRunning, sendWhileRunning.rawValue) }
     }
 
-    var newSessionComposerPlacement: NewSessionComposerPlacement = NewSessionComposerPlacement(
-        rawValue: UserDefaults.standard.string(forKey: NewSessionComposerPlacement.storageKey) ?? NewSessionComposerPlacement.automatic.rawValue
-    ) ?? .automatic {
-        didSet {
-            UserDefaults.standard.set(newSessionComposerPlacement.rawValue, forKey: NewSessionComposerPlacement.storageKey)
-        }
+    var newSessionComposerPlacement: NewSessionComposerPlacement {
+        didSet { localConfigService.set(ClientConfigKeys.composerPlacement, newSessionComposerPlacement.canonicalValue) }
     }
 
-    var autoReorderSessionOnSend: Bool = UserDefaults.standard.object(forKey: "aa.v3.autoReorderSessionOnSend") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(autoReorderSessionOnSend, forKey: "aa.v3.autoReorderSessionOnSend")
-            broadcastChromePrefs()
-        }
+    var autoReorderSessionOnSend: Bool {
+        didSet { localConfigService.set(ClientConfigKeys.chatAutoReorderSessionOnSend, autoReorderSessionOnSend) }
     }
 
-    var autoReorderProjectOnSend: Bool = UserDefaults.standard.object(forKey: "aa.v3.autoReorderProjectOnSend") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(autoReorderProjectOnSend, forKey: "aa.v3.autoReorderProjectOnSend")
-            broadcastChromePrefs()
-        }
+    var autoReorderProjectOnSend: Bool {
+        didSet { localConfigService.set(ClientConfigKeys.chatAutoReorderProjectOnSend, autoReorderProjectOnSend) }
     }
 
-    var notifyOnlyWhenBackground: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnlyWhenBackground") as? Bool ?? true {
+    var notifyOnlyWhenBackground: Bool {
         didSet {
-            UserDefaults.standard.set(notifyOnlyWhenBackground, forKey: "aa.v3.notifyOnlyWhenBackground")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsOnlyWhenBackground, notifyOnlyWhenBackground)
             schedulePreferenceSyncToServer()
         }
     }
 
-    var notifySound: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifySound") as? Bool ?? true {
+    var notifySound: Bool {
         didSet {
-            UserDefaults.standard.set(notifySound, forKey: "aa.v3.notifySound")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsSound, notifySound)
             schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifySound: notifySound))
         }
     }
 
-    var notifyOnApproval: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnApproval") as? Bool ?? true {
+    var notifyOnApproval: Bool {
         didSet {
-            UserDefaults.standard.set(notifyOnApproval, forKey: "aa.v3.notifyOnApproval")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsOnApproval, notifyOnApproval)
             schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnApproval: notifyOnApproval))
         }
     }
 
-    var notifyOnQuestion: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnQuestion") as? Bool ?? true {
+    var notifyOnQuestion: Bool {
         didSet {
-            UserDefaults.standard.set(notifyOnQuestion, forKey: "aa.v3.notifyOnQuestion")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsOnQuestion, notifyOnQuestion)
             schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnQuestion: notifyOnQuestion))
         }
     }
 
-    var notifyQuestionSound: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyQuestionSound") as? Bool ?? false {
+    var notifyQuestionSound: Bool {
         didSet {
-            UserDefaults.standard.set(notifyQuestionSound, forKey: "aa.v3.notifyQuestionSound")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsQuestionSound, notifyQuestionSound)
             schedulePreferenceSyncToServer()
         }
     }
 
-    var notifyOnComplete: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnComplete") as? Bool ?? true {
+    var notifyOnComplete: Bool {
         didSet {
-            UserDefaults.standard.set(notifyOnComplete, forKey: "aa.v3.notifyOnComplete")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsOnComplete, notifyOnComplete)
             schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnComplete: notifyOnComplete))
         }
     }
 
-    var notifyOnError: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnError") as? Bool ?? true {
+    var notifyOnError: Bool {
         didSet {
-            UserDefaults.standard.set(notifyOnError, forKey: "aa.v3.notifyOnError")
-            broadcastChromePrefs()
+            localConfigService.set(ClientConfigKeys.notificationsOnError, notifyOnError)
             schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnError: notifyOnError))
         }
     }
 
-    var notifySharedActivity: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifySharedActivity") as? Bool ?? false {
+    var notifySharedActivity: Bool {
         didSet {
-            UserDefaults.standard.set(notifySharedActivity, forKey: "aa.v3.notifySharedActivity")
-            broadcastChromePrefs()
+            if !isHydratingPushPreferences {
+                currentAccountConfig.set(ClientConfigKeys.notificationsSharedActivity, notifySharedActivity)
+            }
             syncUnreadBadgeCount()
             syncLiveActivity()
         }
     }
     var isSavingNotifySharedActivity = false
 
-    var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
+    var liveActivitiesEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
+            localConfigService.set(IOSConfigKeys.liveActivitiesEnabled, liveActivitiesEnabled)
             schedulePreferenceSyncToServer()
         }
     }
 
-    var liveActivityPushToStartEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityPushToStartEnabled") as? Bool ?? true {
+    var liveActivityPushToStartEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(liveActivityPushToStartEnabled, forKey: "aa.v3.liveActivityPushToStartEnabled")
+            localConfigService.set(IOSConfigKeys.liveActivityPushToStartEnabled, liveActivityPushToStartEnabled)
             schedulePreferenceSyncToServer()
         }
     }
 
-    var liveActivityExpandOnProgress: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityExpandOnProgress") as? Bool ?? false {
+    var liveActivityExpandOnProgress: Bool {
         didSet {
-            UserDefaults.standard.set(liveActivityExpandOnProgress, forKey: "aa.v3.liveActivityExpandOnProgress")
+            localConfigService.set(IOSConfigKeys.liveActivityExpandOnProgress, liveActivityExpandOnProgress)
             schedulePreferenceSyncToServer()
         }
+    }
+
+    var panelSheetPrefersLargeDetent: Bool { localConfigService.get(IOSConfigKeys.panelSheetDetent) == "large" }
+    func setPanelSheetDetent(isLarge: Bool) { localConfigService.set(IOSConfigKeys.panelSheetDetent, isLarge ? "large" : "medium") }
+    func loadNewSessionLastStartJSON() -> String? { localConfigService.get(IOSConfigKeys.newSessionLastStart) }
+    func saveNewSessionLastStartJSON(_ json: String) { localConfigService.set(IOSConfigKeys.newSessionLastStart, json) }
+
+    func isPickerUsageExpanded(deviceID: String, agentID: String) -> Bool {
+        guard !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        let view = localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope)
+        return view.get(IOSConfigKeys.pickerUsageExpandedForAgent(deviceID: deviceID, agentID: agentID))
+    }
+
+    func setPickerUsageExpanded(deviceID: String, agentID: String, expanded: Bool) {
+        guard !deviceID.isEmpty, !agentID.isEmpty else { return }
+        let view = localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope)
+        let key = IOSConfigKeys.pickerUsageExpandedForAgent(deviceID: deviceID, agentID: agentID)
+        if expanded { view.set(key, true) } else { view.remove(key) }
     }
 
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
@@ -628,16 +623,27 @@ final class AppModel {
         onChromePrefsChanged?(chromePrefsPayload())
     }
 
-    init(secrets: any SecretStore = KeychainStore()) {
+    init(
+        secrets: any SecretStore = KeychainStore(),
+        kvStorage: (any KvStorageService)? = nil
+    ) {
         self.secrets = secrets
         let appScope = Scope.root("app")
         let clock = SystemClockService()
+        let activeKvStorage = kvStorage ?? UserDefaultsKvStorage()
         _ = try? mountPeripheralServices(
             appScope,
             http: URLSessionHttpService(),
             secretStore: LegacySecretStoreAdapter(store: secrets),
-            clock: clock
+            clock: clock,
+            kvStorage: activeKvStorage
         )
+        let localConfigService = LocalConfigService(
+            storage: activeKvStorage,
+            appScope: appScope,
+            migrations: IOSConfigMigrations.all()
+        )
+        localConfigService.hydrateSync()
         let identity = ClientIdentityStore(store: secrets)
         let trust = TrustStore(store: secrets)
         let lanStore = LanDeviceStore(store: secrets)
@@ -653,7 +659,7 @@ final class AppModel {
         let deviceTrustService = DeviceTrustService(trustStore: trust)
         let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
         let conversationSyncService = ConversationSyncService(appScope: appScope, accountSession: accountSessionService, clock: clock)
-        _ = try? mountCoreDomainServices(appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, deviceTrust: deviceTrustService, workspaceSync: workspaceSyncService, conversationSync: conversationSyncService)
+        _ = try? mountCoreDomainServices(appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, deviceTrust: deviceTrustService, workspaceSync: workspaceSyncService, conversationSync: conversationSyncService, localConfig: localConfigService)
         let pairing = SASPairingCoordinator(relay: control, identity: identity, trust: trust)
         let push = PushCoordinator(
             registrar: AuthSessionPushRegistrar(auth: auth),
@@ -662,9 +668,9 @@ final class AppModel {
         )
         let notificationDedup = SharedNotificationEventDedup()
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
-        let telemetry = Self.makeTelemetryReporter(auth: auth)
+        let telemetry = Self.makeTelemetryReporter(auth: auth, config: localConfigService)
         let currentVersion = Self.currentAppVersion
-        let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
+        let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
         let updateChecker = AppUpdateChecker(
             currentVersion: currentVersion,
             preferences: updatePrefs,
@@ -699,14 +705,46 @@ final class AppModel {
         self.telemetry = telemetry
         self.updateState = initialUpdateState
         self.appScope = appScope
+        self.localConfigService = localConfigService
+        self.draftStore = ComposerDraftStore(config: localConfigService)
         self.accountSessionService = accountSessionService
         self.accountLifecycle = accountSessionService.snapshot
         self.deviceTopologyService = deviceTopologyService
         self.deviceTrustService = deviceTrustService
         self.workspaceSyncService = workspaceSyncService
         self.conversationSyncService = conversationSyncService
+        self.telemetryEnabled = localConfigService.get(ClientConfigKeys.telemetryEnabled)
+        self.serverURLText = localConfigService.get(ClientConfigKeys.connectionServerURL)
+        self.serverWebOrigin = localConfigService.get(ClientConfigKeys.connectionWebOrigin)
+        self.appearance = AppAppearance(rawValue: localConfigService.get(ClientConfigKeys.uiAppearance)) ?? .system
+        self.pushEnabledByUser = localConfigService.get(ClientConfigKeys.notificationsPushEnabled)
+        self.chatFontSize = ChatFontSize(rawValue: localConfigService.get(ClientConfigKeys.uiChatFontSize)) ?? .standard
+        self.chatDetail = ChatStepDetail(rawValue: localConfigService.get(ClientConfigKeys.chatDetail)) ?? .normal
+        self.subagentDetail = ChatStepDetail(rawValue: localConfigService.get(ClientConfigKeys.chatSubagentDetail)) ?? .verbose
+        self.sendWhileRunning = SendWhileRunningMode(rawValue: localConfigService.get(ClientConfigKeys.chatSendWhileRunning)) ?? .queue
+        self.newSessionComposerPlacement = NewSessionComposerPlacement(canonicalValue: localConfigService.get(ClientConfigKeys.composerPlacement))
+        self.autoReorderSessionOnSend = localConfigService.get(ClientConfigKeys.chatAutoReorderSessionOnSend)
+        self.autoReorderProjectOnSend = localConfigService.get(ClientConfigKeys.chatAutoReorderProjectOnSend)
+        self.notifyOnlyWhenBackground = localConfigService.get(ClientConfigKeys.notificationsOnlyWhenBackground)
+        self.notifySound = localConfigService.get(ClientConfigKeys.notificationsSound)
+        self.notifyOnApproval = localConfigService.get(ClientConfigKeys.notificationsOnApproval)
+        self.notifyOnQuestion = localConfigService.get(ClientConfigKeys.notificationsOnQuestion)
+        self.notifyQuestionSound = localConfigService.get(ClientConfigKeys.notificationsQuestionSound)
+        self.notifyOnComplete = localConfigService.get(ClientConfigKeys.notificationsOnComplete)
+        self.notifyOnError = localConfigService.get(ClientConfigKeys.notificationsOnError)
+        self.notifySharedActivity = false
+        self.liveActivitiesEnabled = localConfigService.get(IOSConfigKeys.liveActivitiesEnabled)
+        self.liveActivityPushToStartEnabled = localConfigService.get(IOSConfigKeys.liveActivityPushToStartEnabled)
+        self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         let weakBox = WeakAppModelBox(self)
+        localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: appScope) { _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { weakBox.value?.broadcastChromePrefs() }
+            } else {
+                Task { @MainActor in weakBox.value?.broadcastChromePrefs() }
+            }
+        }
         liveActivity.onActivityStarted = {
             Task { @MainActor in
                 weakBox.value?.recordTelemetryFeature(.liveActivity)
@@ -1165,7 +1203,7 @@ final class AppModel {
         } else {
             localSharedDeviceColors.removeValue(forKey: deviceID)
         }
-        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+        currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
         if let idx = devices.firstIndex(where: { $0.id == deviceID && $0.isShared }) {
             var updated = devices[idx]
             updated.color = localSharedDeviceColors[deviceID] ?? (remoteSharedDeviceColors[deviceID] ?? nil)
@@ -1184,7 +1222,8 @@ final class AppModel {
         await removeLocalDeviceTrust(deviceID)
         localSharedDeviceColors.removeValue(forKey: deviceID)
         remoteSharedDeviceColors.removeValue(forKey: deviceID)
-        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+        currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
+        localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(deviceID)", scope: appScope).clearScoped()
         devices.removeAll { $0.id == deviceID }
         await cache?.saveDevices(devices)
         if case .device(let activeID) = destination, activeID == deviceID {

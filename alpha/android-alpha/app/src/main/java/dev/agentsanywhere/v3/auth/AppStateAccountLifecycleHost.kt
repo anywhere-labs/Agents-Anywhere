@@ -9,6 +9,7 @@ import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.cache.LocalCache
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.scope.Scope
@@ -44,10 +45,10 @@ internal class AppStateAccountLifecycleHost(
         set(value) { state.signedInProfile = value }
 
     override fun isPersistedLanWorkbenchEnabled(): Boolean =
-        state.prefs.getBoolean(AppState.PREF_LAN_ONLY_MODE, false)
+        state.localConfigService.get(ClientConfigKeys.connectionLanOnlyMode)
 
     override fun persistLanWorkbenchEnabled(enabled: Boolean) {
-        state.prefs.edit().putBoolean(AppState.PREF_LAN_ONLY_MODE, enabled).apply()
+        state.localConfigService.set(ClientConfigKeys.connectionLanOnlyMode, enabled)
     }
 
     override fun runOnMain(block: () -> Unit) {
@@ -63,6 +64,7 @@ internal class AppStateAccountLifecycleHost(
         state.resetTransientControllersForScopeRotation()
 
     override fun onEnterSignedOutWorkspace(accountScope: Scope) {
+        state.localConfigService.unbindAccountScope()
         state.probedWebOriginServerUrl = null
         state.serverWebOrigin = null
         state.keepAliveTimedOut = false
@@ -108,6 +110,7 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterCloudPendingWorkspace(accountScope: Scope) {
+        state.localConfigService.unbindAccountScope()
         state.bridgeCoordinator.cancelAllActiveStreams()
         state.cloudDevices = emptyList()
         state.lanDirectPeers = emptyList()
@@ -121,6 +124,7 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterSignedInWorkspace(accountKey: String, accountScope: Scope) {
+        state.localConfigService.bindAccountScope(accountKey, accountScope)
         state.bridgeCoordinator.cancelAllActiveStreams()
         state.accountCacheStore = FileCacheStore(state.app, accountKey)
         state.trustStore = TrustStore(state.secureStore, accountKey)
@@ -145,7 +149,7 @@ internal class AppStateAccountLifecycleHost(
         state.deviceInfoById = emptyMap()
         state.deviceUsageSupportedAgents = emptyMap()
         state.deviceAgentMetadataLoaded = emptySet()
-        state.sharedDeviceColors = state.loadSharedDeviceColors(accountKey)
+        state.sharedDeviceColors = state.loadSharedDeviceColors()
         state.projectsStore.switchAccount(accountKey)
         state.projectsByDevice = state.projectsStore.snapshotMap()
         state.sessionMetaMutations.resetAll()
@@ -206,6 +210,7 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterLanWorkspace(accountScope: Scope) {
+        state.localConfigService.unbindAccountScope()
         state.projectsStore.switchAccount(AppState.LAN_ONLY_CACHE_SCOPE)
         state.projectsByDevice = state.projectsStore.snapshotMap()
         state.sessionMetaMutations.resetAll()

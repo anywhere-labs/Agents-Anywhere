@@ -59,7 +59,7 @@ struct ModelAndThinkingSheet: View {
             }
             #endif
             if let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty {
-                return UserDefaults.standard.bool(forKey: "aa.v3.pickerUsageExpanded.\(deviceID):\(agentID)")
+                return appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             return false
         }()
@@ -87,9 +87,9 @@ struct ModelAndThinkingSheet: View {
         return dev.presence == "online" && appModel.isDeviceAccessible(dev)
     }
 
-    private var usageStorageKey: String? {
-        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return nil }
-        return "aa.v3.pickerUsageExpanded.\(deviceID):\(agentID)"
+    private var hasUsageTarget: Bool {
+        guard let deviceID, let agentID, !deviceID.isEmpty, !agentID.isEmpty else { return false }
+        return true
     }
 
     private var knownUsageSupported: Bool? {
@@ -236,12 +236,12 @@ struct ModelAndThinkingSheet: View {
             #if DEBUG
             if Self.debugPreviewUsageEntry() != nil {
                 usageExpanded = true
-            } else if let key = usageStorageKey {
-                usageExpanded = UserDefaults.standard.bool(forKey: key)
+            } else if let deviceID, let agentID, hasUsageTarget {
+                usageExpanded = appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             #else
-            if let key = usageStorageKey {
-                usageExpanded = UserDefaults.standard.bool(forKey: key)
+            if let deviceID, let agentID, hasUsageTarget {
+                usageExpanded = appModel.isPickerUsageExpanded(deviceID: deviceID, agentID: agentID)
             }
             #endif
             triggerDetachedUsageLoadIfNeeded(force: false)
@@ -477,12 +477,8 @@ struct ModelAndThinkingSheet: View {
                     withAnimation(.smooth(duration: 0.2)) {
                         usageExpanded.toggle()
                     }
-                    if let key = usageStorageKey {
-                        if usageExpanded {
-                            UserDefaults.standard.set(true, forKey: key)
-                        } else {
-                            UserDefaults.standard.removeObject(forKey: key)
-                        }
+                    if let deviceID, let agentID, hasUsageTarget {
+                        appModel.setPickerUsageExpanded(deviceID: deviceID, agentID: agentID, expanded: usageExpanded)
                     }
                 } label: {
                     HStack(spacing: 12) {

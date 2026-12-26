@@ -171,6 +171,7 @@ class ArchitectureRatchetTest {
             "ConversationSyncDomain",
             "DeviceTrustDomain",
             "BridgeTransportDomain",
+            "LocalConfigDomain",
         )
         val violations = mutableListOf<String>()
         for (name in requiredDomains) {
@@ -202,6 +203,57 @@ class ArchitectureRatchetTest {
         assertTrue(
             violations.isEmpty(),
             "Android DomainServices contract guard violated:\n${violations.joinToString("\n")}",
+        )
+    }
+
+    @Test
+    fun localConfigMigrationBoundaryHolds() {
+        val androidRoot = resolveAndroidRoot()
+        val appMainDir = File(androidRoot, "app/src/main")
+        assertTrue(appMainDir.isDirectory)
+        val ktFiles = appMainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && !it.invariantSeparatorsPath.contains("/generated/") }
+            .toList()
+        assertTrue(ktFiles.size > 30, "Expected > 30 Android app Kotlin files, found ${ktFiles.size}")
+
+        val allowedSharedPrefsFiles = setOf(
+            "app/src/main/java/dev/agentsanywhere/v3/data/SharedPreferencesKvStorage.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/settings/AndroidConfigKeys.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/data/Stores.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/platform/AAGlassConfigStore.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/push/PushRuntimeBridge.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/ui/Composer.kt",
+        )
+        val statePrefsRegex = Regex("""\bstate\.prefs\b""")
+        val sharedPrefsApiRegex = Regex("""\b(?:getSharedPreferences|SharedPreferences)\b""")
+
+        val violations = mutableListOf<String>()
+        var observedKvDriver = false
+        var observedDomainKeyMount = false
+        for (file in ktFiles.sortedBy { it.invariantSeparatorsPath }) {
+            val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
+            val raw = file.readText()
+            val stripped = raw
+                .replace(Regex("""/\*[\s\S]*?\*/"""), "")
+                .replace(Regex("""(?m)//.*$"""), "")
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/data/SharedPreferencesKvStorage.kt") {
+                observedKvDriver = true
+            }
+            if (stripped.contains("DomainKeys.localConfig") || stripped.contains("localConfigService")) {
+                observedDomainKeyMount = true
+            }
+            if (statePrefsRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden direct `state.prefs` access — route through LocalConfigDomain / currentAccountConfig"
+            }
+            if (sharedPrefsApiRegex.containsMatchIn(stripped) && rel !in allowedSharedPrefsFiles) {
+                violations += "$rel: forbidden direct SharedPreferences access — use LocalConfigDomain (only whitelisted platform stores may touch SharedPreferences)"
+            }
+        }
+        assertTrue(observedKvDriver, "Guard must observe SharedPreferencesKvStorage.kt (non-vacuous check)")
+        assertTrue(observedDomainKeyMount, "Guard must observe LocalConfigDomain production wiring (non-vacuous check)")
+        assertTrue(
+            violations.isEmpty(),
+            "Android LocalConfigService boundary guard violated:\n${violations.joinToString("\n")}",
         )
     }
 }

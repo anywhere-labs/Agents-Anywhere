@@ -220,9 +220,10 @@ extension AppModel {
                         try? trust.remove(deviceID: oldID)
                         localSharedDeviceColors.removeValue(forKey: oldID)
                         remoteSharedDeviceColors.removeValue(forKey: oldID)
-                        UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+                        currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
                         notifyTrustStateChanged()
                     }
+                    localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(oldID)", scope: appScope).clearScoped()
                     if case .device(let activeID) = destination, activeID == oldID {
                         destination = .newSession()
                     } else if case .conversation(let activeID, _) = destination, activeID == oldID {
@@ -349,9 +350,10 @@ extension AppModel {
                     try? trust.remove(deviceID: removedID)
                     localSharedDeviceColors.removeValue(forKey: removedID)
                     remoteSharedDeviceColors.removeValue(forKey: removedID)
-                    UserDefaults.standard.set(localSharedDeviceColors, forKey: Self.localSharedDeviceColorsKey)
+                    currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, localSharedDeviceColors)
                     notifyTrustStateChanged()
                 }
+                localConfigService.scoped(prefix: "\(IOSConfigKeys.scopedPickerUsagePrefix)\(removedID)", scope: appScope).clearScoped()
                 if case .device(let activeID) = destination, activeID == removedID {
                     destination = .newSession()
                 } else if case .conversation(let activeID, _) = destination, activeID == removedID {

@@ -6,6 +6,7 @@ import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
+import dev.agentsanywhere.v3.settings.AndroidConfigKeys
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -85,7 +86,7 @@ internal class BackgroundKeepAliveCoordinator(
 
     fun updateBackgroundKeepAliveEnabled(enabled: Boolean) {
         state.backgroundKeepAliveEnabled = enabled
-        state.prefs.edit().putBoolean("background_keep_alive", enabled).apply()
+        state.localConfigService.set(AndroidConfigKeys.backgroundKeepAliveEnabled, enabled)
         if (enabled && state.isAppForegrounded) {
             state.keepAliveTimedOut = false
         }

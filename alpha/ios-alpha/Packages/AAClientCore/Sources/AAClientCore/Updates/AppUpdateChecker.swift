@@ -169,7 +169,7 @@ public struct AppUpdateState: Sendable, Equatable {
     }
 }
 
-/// Persistence abstraction for update preferences (backed by `UserDefaults` in app, in-memory in tests).
+/// Persistence abstraction for update preferences (backed by `LocalConfigDomain` in app, in-memory in tests).
 public protocol AppUpdatePreferencesStore: Sendable {
     func loadAllowPrerelease() -> Bool?
     func saveAllowPrerelease(_ allow: Bool)
@@ -179,43 +179,37 @@ public protocol AppUpdatePreferencesStore: Sendable {
     func saveLastCheckedAt(_ date: Date)
 }
 
-public final class UserDefaultsAppUpdatePreferencesStore: AppUpdatePreferencesStore, @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let keyPrefix: String
+public final class LocalConfigAppUpdatePreferencesStore: AppUpdatePreferencesStore, @unchecked Sendable {
+    private let config: any LocalConfigDomain
 
-    public init(defaults: UserDefaults = .standard, keyPrefix: String = "aa.v3.updates.") {
-        self.defaults = defaults
-        self.keyPrefix = keyPrefix
+    public init(config: any LocalConfigDomain = LocalConfigService(storage: InMemoryKvStorage())) {
+        self.config = config
     }
 
     public func loadAllowPrerelease() -> Bool? {
-        let key = keyPrefix + "allowPrerelease"
-        guard defaults.object(forKey: key) != nil else { return nil }
-        return defaults.bool(forKey: key)
+        config.get(ClientConfigKeys.updatesAllowPrerelease)
     }
 
     public func saveAllowPrerelease(_ allow: Bool) {
-        defaults.set(allow, forKey: keyPrefix + "allowPrerelease")
+        config.set(ClientConfigKeys.updatesAllowPrerelease, allow)
     }
 
     public func loadIgnoredVersions() -> Set<String> {
-        let list = defaults.stringArray(forKey: keyPrefix + "ignoredVersions") ?? []
-        return Set(list)
+        Set(config.get(ClientConfigKeys.updatesIgnoredVersions))
     }
 
     public func saveIgnoredVersions(_ versions: Set<String>) {
-        defaults.set(Array(versions).sorted(), forKey: keyPrefix + "ignoredVersions")
+        config.set(ClientConfigKeys.updatesIgnoredVersions, Array(versions).sorted())
     }
 
     public func loadLastCheckedAt() -> Date? {
-        let key = keyPrefix + "lastCheckedAt"
-        guard defaults.object(forKey: key) != nil else { return nil }
-        let ts = defaults.double(forKey: key)
-        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        guard let ms = config.get(ClientConfigKeys.updatesLastCheckedAtMs), ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
     }
 
     public func saveLastCheckedAt(_ date: Date) {
-        defaults.set(date.timeIntervalSince1970, forKey: keyPrefix + "lastCheckedAt")
+        let ms = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        config.set(ClientConfigKeys.updatesLastCheckedAtMs, ms > 0 ? ms : nil)
     }
 }
 
@@ -266,7 +260,7 @@ public actor AppUpdateChecker {
     public init(
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
-        preferences: any AppUpdatePreferencesStore = UserDefaultsAppUpdatePreferencesStore(),
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
         periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
         alphaOnly: Bool = AppChannelConfig.current.isAlpha,
         now: @escaping Clock = Date.init,

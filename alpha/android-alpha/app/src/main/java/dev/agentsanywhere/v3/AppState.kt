@@ -56,6 +56,7 @@ import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
 import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.anywherelabs.uikit.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.HiddenDeviceItems
@@ -92,6 +93,9 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
 import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
+import dev.agentsanywhere.v3.core.services.DomainKeys
+import dev.agentsanywhere.v3.core.services.KvStorageService
+import dev.agentsanywhere.v3.core.services.LocalConfigDomain
 import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.services.SecureStoreAdapter
 import dev.agentsanywhere.v3.core.services.SystemClockService
@@ -128,6 +132,8 @@ import dev.agentsanywhere.v3.session.AppStateConversationActionHost
 import dev.agentsanywhere.v3.session.AppStateConversationRuntimeHost
 import dev.agentsanywhere.v3.session.ConversationActionExecutor
 import dev.agentsanywhere.v3.session.ConversationRuntimeController
+import dev.agentsanywhere.v3.settings.AndroidConfigKeys
+import dev.agentsanywhere.v3.settings.AndroidConfigMigrations
 import dev.agentsanywhere.v3.settings.SettingsPreferencesCoordinator
 import dev.agentsanywhere.v3.sync.AppStateWorkspaceSyncHost
 import dev.agentsanywhere.v3.sync.DeviceRpcActions
@@ -170,6 +176,7 @@ class AppState(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    kvStorage: KvStorageService? = null,
 ) {
     /** Root `cordis-lite` lifecycle tree: `appScope -> accountScope -> conversationScope`. */
     val appScope: Scope = Scope.root(
@@ -199,7 +206,13 @@ class AppState(
         http = OkHttpService(ioDispatcher = ioDispatcher),
         secretStore = SecureStoreAdapter(secureStore, ioDispatcher = ioDispatcher),
         clock = SystemClockService(),
+        kvStorage = kvStorage ?: AndroidConfigMigrations.defaultKvStorage(app, ioDispatcher),
     )
+    val localConfigService: LocalConfigDomain =
+        AndroidConfigMigrations.createHydratedService(peripheralServices.kvStorage, appScope, ioDispatcher)
+    val currentAccountConfig: LocalConfigDomain
+        get() = accountScope.get(DomainKeys.localConfig) ?: localConfigService
+
     val identityStore = ClientIdentityStore(secureStore)
     val auth = AuthSession.fromScope(appScope, fallbackSecureStore = secureStore)
     val accountSessionService = AccountSessionService(
@@ -209,11 +222,10 @@ class AppState(
     )
     val liveUpdates = LiveUpdateManager(app)
 
-    internal val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
     val telemetry = AndroidTelemetryHost(
         app = app,
         serverUrlProvider = { if (debugDemoActive) null else auth.serverUrl },
-        prefs = prefs,
+        config = localConfigService,
     )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
@@ -276,7 +288,7 @@ class AppState(
     )
     private val appUpdateCoordinator: AppUpdateCoordinator = AppUpdateCoordinator(
         app = app,
-        prefs = prefs,
+        config = localConfigService,
         appScope = appScope,
         ioDispatcher = ioDispatcher,
         isDebugDemoActive = { debugDemoActive },
@@ -342,7 +354,7 @@ class AppState(
     val conversationSyncService: ConversationSyncDomain =
         ConversationSyncService(appScope, accountSessionService, peripheralServices.clock)
     val coreDomains = mountCoreDomainServices(
-        appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService,
+        appScope, accountSessionService, deviceTopologyService, deviceTrustService, workspaceSyncService, conversationSyncService, localConfigService,
     )
     var sasCoordinator: SasPairingCoordinator = SasPairingCoordinator(control, identityStore, trustStore)
         internal set
@@ -419,18 +431,18 @@ class AppState(
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); internal set
     var drawerOpen by mutableStateOf(false)
     var splitSidebarOpen by mutableStateOf(true)
-    var sortMode by mutableStateOf(prefs.getString("sort_mode", "recent") ?: "recent")
-    var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
-    var chatFontSize by mutableStateOf(prefs.getString("chat_font_size", "standard") ?: "standard")
-    var chatDetail by mutableStateOf(prefs.getString("chat_detail", "normal") ?: "normal")
+    var sortMode by mutableStateOf(localConfigService.get(ClientConfigKeys.uiSortMode))
+    var appearance by mutableStateOf(localConfigService.get(ClientConfigKeys.uiAppearance))
+    var chatFontSize by mutableStateOf(localConfigService.get(ClientConfigKeys.uiChatFontSize))
+    var chatDetail by mutableStateOf(localConfigService.get(ClientConfigKeys.chatDetail))
     /** Independent step detail level for Subagent tabs inside the workspace panel (defaults to `verbose`, matching Web/iOS PR #1118). */
-    var subagentDetail by mutableStateOf(prefs.getString("subagent_detail", "verbose") ?: "verbose")
-    var composerPlacement by mutableStateOf(prefs.getString("composer_placement", "auto") ?: "auto")
-    var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
+    var subagentDetail by mutableStateOf(localConfigService.get(ClientConfigKeys.chatSubagentDetail))
+    var composerPlacement by mutableStateOf(localConfigService.get(ClientConfigKeys.composerPlacement))
+    var sendWhileRunning by mutableStateOf(localConfigService.get(ClientConfigKeys.chatSendWhileRunning))
     var mainHasActiveTerminals by mutableStateOf(false); internal set
     var sheetHasActiveTerminals by mutableStateOf(false); internal set
-    private val initialNotifPrefs: NotificationPreferences = NotificationPrefsStore.load(prefs)
-    var backgroundKeepAliveEnabled by mutableStateOf(prefs.getBoolean("background_keep_alive", true)); internal set
+    private val initialNotifPrefs: NotificationPreferences = NotificationPrefsStore.load(localConfigService)
+    var backgroundKeepAliveEnabled by mutableStateOf(localConfigService.get(AndroidConfigKeys.backgroundKeepAliveEnabled)); internal set
     var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); internal set
     var keepAliveTimedOut by mutableStateOf(false); internal set
     var pushEnabled by mutableStateOf(initialNotifPrefs.pushEnabled)
@@ -443,8 +455,8 @@ class AppState(
     var onlyWhenBackground by mutableStateOf(initialNotifPrefs.onlyWhenBackground); internal set
     var notifySharedActivity by mutableStateOf(false); internal set
     var notificationPrefsSaving by mutableStateOf(false); internal set
-    var privacyConsented by mutableStateOf(prefs.getBoolean("privacy_consented", false))
-    var onboardingCompleted by mutableStateOf(prefs.getBoolean("onboarding_v3_seen", false)); private set
+    var privacyConsented by mutableStateOf(localConfigService.get(ClientConfigKeys.appPrivacyConsented))
+    var onboardingCompleted by mutableStateOf(localConfigService.get(ClientConfigKeys.appOnboardingSeen)); private set
     var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
     var connectivityEpoch by mutableIntStateOf(0); private set
@@ -498,7 +510,7 @@ class AppState(
     var pendingShareInviteToken by mutableStateOf<String?>(null)
     var pendingShareServerOrigin by mutableStateOf<String?>(null)
     var sessionDetailsOpen by mutableStateOf(false)
-    var panelSheetPrefersLarge by mutableStateOf(prefs.getBoolean("panel_sheet_prefers_large", false))
+    var panelSheetPrefersLarge by mutableStateOf(localConfigService.get(AndroidConfigKeys.panelSheetPrefersLarge))
     var exportContextOpen by mutableStateOf(false)
     var renameSessionPrompt by mutableStateOf<Triple<String, String, String>?>(null) // (deviceId, sessionId, currentTitle)
     var pinnedLiveUpdateKey by mutableStateOf<String?>(null)
@@ -619,7 +631,7 @@ class AppState(
     fun completeOnboarding() {
         if (onboardingCompleted) return
         onboardingCompleted = true
-        prefs.edit().putBoolean("onboarding_v3_seen", true).apply()
+        localConfigService.set(ClientConfigKeys.appOnboardingSeen, true)
     }
 
     fun resolveHelpCenterUrl(slug: String? = null): String {
@@ -713,6 +725,9 @@ class AppState(
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
         wirePushRuntimeBridge()
+        localConfigService.watchGroup(ClientConfigKeys.chromePrefKeys, appScope) { _ ->
+            broadcastChromePrefs()
+        }
         webPool.setOnRenderProcessCrash {
             if (!debugDemoActive) telemetry.recordClientError("webview", "webview_crash")
         }
@@ -744,6 +759,8 @@ class AppState(
     private fun wireKeepAliveServiceCallbacks() = keepAliveCoordinator.wireKeepAliveServiceCallbacks()
 
     fun updatePanelSheetPrefersLarge(large: Boolean) = settingsPreferences.updatePanelSheetPrefersLarge(large)
+    fun isPickerUsageExpanded(deviceId: String, agentId: String): Boolean = settingsPreferences.isPickerUsageExpanded(deviceId, agentId)
+    fun setPickerUsageExpanded(deviceId: String, agentId: String, expanded: Boolean) = settingsPreferences.setPickerUsageExpanded(deviceId, agentId, expanded)
 
     fun updateBackgroundKeepAliveEnabled(enabled: Boolean) =
         keepAliveCoordinator.updateBackgroundKeepAliveEnabled(enabled)
@@ -1106,8 +1123,8 @@ class AppState(
     fun setLocalSharedDeviceColor(deviceId: String, color: String?) =
         deviceTopology.setLocalSharedDeviceColor(deviceId, color)
 
-    internal fun loadSharedDeviceColors(scopeKey: String): Map<String, String> =
-        deviceTopology.loadSharedDeviceColors(scopeKey)
+    internal fun loadSharedDeviceColors(): Map<String, String> =
+        deviceTopology.loadSharedDeviceColors()
 
     /** True when a locally pinned E2EE device now reports `mode_hint == "normal"` (Scenario 2 anti-downgrade block). */
     fun isDeviceNormalDowngraded(device: ListDevicesResponseDeviceRecord): Boolean =
@@ -1825,7 +1842,6 @@ class AppState(
 
     companion object {
         private const val TAG = "AAv3State"
-        internal const val PREF_LAN_ONLY_MODE = "lan_only_mode"
         internal const val LAN_ONLY_CACHE_SCOPE = "__lan__"
         const val NORMAL_DOWNGRADE_BLOCKED_MSG = "此设备已切换为标准保护，但本机仍要求端到端加密连接。"
     }

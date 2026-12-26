@@ -49,14 +49,41 @@ extension AppModel {
         }
         self.accountLifecycle = snapshot
         if !isDebugLifecyclePreview {
-            UserDefaults.standard.set(
-                snapshot.status == .lan,
-                forKey: Self.lanWorkbenchActiveKey
-            )
+            localConfigService.set(ClientConfigKeys.connectionLanOnlyMode, snapshot.status == .lan)
         }
+        syncAccountConfigBinding(for: snapshot)
         if epochAdvanced && action == .signedOut401 {
             Task { @MainActor [weak self] in
                 await self?.cleanupAfterUnauthorizedSignOut()
+            }
+        }
+    }
+
+    private func syncAccountConfigBinding(for snapshot: AccountLifecycleSnapshot) {
+        if snapshot.status == .signedIn,
+           let accountKey = snapshot.accountScopeKey,
+           !accountKey.isEmpty,
+           let boundScope = accountSessionService.currentAccountScope,
+           !boundScope.isDisposed
+        {
+            if localConfigService.currentAccountID != accountKey || boundScope.get(DomainKeys.localConfig) == nil {
+                let accountConfig = localConfigService.bindAccountScope(accountID: accountKey, accountScope: boundScope)
+                localSharedDeviceColors = accountConfig.get(ClientConfigKeys.workspaceSharedDeviceColors)
+                isHydratingPushPreferences = true
+                notifySharedActivity = accountConfig.get(ClientConfigKeys.notificationsSharedActivity)
+                isHydratingPushPreferences = false
+            }
+        } else {
+            if localConfigService.currentAccountID != nil {
+                localConfigService.unbindAccountScope()
+            }
+            if !localSharedDeviceColors.isEmpty {
+                localSharedDeviceColors = [:]
+            }
+            if notifySharedActivity {
+                isHydratingPushPreferences = true
+                notifySharedActivity = false
+                isHydratingPushPreferences = false
             }
         }
     }
@@ -74,13 +101,13 @@ extension AppModel {
         #endif
 
         let hasPersistedCloud = await auth.isSignedIn
-        let persistedLanFlag = UserDefaults.standard.bool(forKey: Self.lanWorkbenchActiveKey)
+        let persistedLanFlag = localConfigService.get(ClientConfigKeys.connectionLanOnlyMode)
         var shouldRestoreLan = false
         if !hasPersistedCloud && persistedLanFlag {
             await hydratePersistedLanDevices()
             shouldRestoreLan = !lanDirectDevices.isEmpty
             if !shouldRestoreLan {
-                UserDefaults.standard.set(false, forKey: Self.lanWorkbenchActiveKey)
+                localConfigService.set(ClientConfigKeys.connectionLanOnlyMode, false)
             }
         }
 
@@ -227,14 +254,14 @@ extension AppModel {
         user: UserView,
         activateImmediately: Bool
     ) async throws {
-        UserDefaults.standard.set(serverURL, forKey: "aa.v3.serverURL")
+        localConfigService.set(ClientConfigKeys.connectionServerURL, serverURL)
         self.serverURLText = serverURL
         let trimmedWebOrigin = webOrigin?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmedWebOrigin, !trimmedWebOrigin.isEmpty {
-            UserDefaults.standard.set(trimmedWebOrigin, forKey: "aa.v3.webOrigin")
+            localConfigService.set(ClientConfigKeys.connectionWebOrigin, trimmedWebOrigin)
             self.serverWebOrigin = trimmedWebOrigin
         } else {
-            UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
+            localConfigService.remove(ClientConfigKeys.connectionWebOrigin)
             self.serverWebOrigin = nil
         }
         self.currentUser = user
@@ -273,7 +300,8 @@ extension AppModel {
     private func clearWorkspaceStateForSignOut() {
         self.currentUser = nil
         self.serverWebOrigin = nil
-        UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
+        localConfigService.remove(ClientConfigKeys.connectionWebOrigin)
+        self.localSharedDeviceColors = [:]
         self.cloudDevices = []
         self.cloudRelayedPeersByHost = [:]
         self.lanDirectPresence = [:]

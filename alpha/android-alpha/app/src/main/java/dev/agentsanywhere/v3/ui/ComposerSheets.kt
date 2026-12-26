@@ -135,12 +135,12 @@ fun ModelAndThinkingSheet(
     var subpage by remember(visible) { mutableStateOf<OptionsSubpage>(OptionsSubpage.Root) }
     var usageClockMs by remember(visible) { mutableStateOf(System.currentTimeMillis()) }
 
-    val usagePrefKey = remember(deviceId, agentId) {
-        if (!deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) "aa.v3.pickerUsageExpanded.$deviceId:$agentId" else null
-    }
-    var usageExpanded by remember(visible, usagePrefKey) {
-        val prefs = ctx.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
-        mutableStateOf(usagePrefKey != null && prefs.getBoolean(usagePrefKey, false))
+    val hasUsageTarget = !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()
+    var usageExpanded by remember(visible, deviceId, agentId) {
+        mutableStateOf(
+            hasUsageTarget &&
+                state?.isPickerUsageExpanded(deviceId.orEmpty(), agentId.orEmpty()) == true,
+        )
     }
 
     val isSharedDevice = remember(state?.devices, deviceId) {
@@ -354,11 +354,12 @@ fun ModelAndThinkingSheet(
                                                 .pressable(Press.Dim) {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     usageExpanded = !usageExpanded
-                                                    usagePrefKey?.let { key ->
-                                                        ctx.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
-                                                            .edit()
-                                                            .putBoolean(key, usageExpanded)
-                                                            .apply()
+                                                    if (hasUsageTarget) {
+                                                        state?.setPickerUsageExpanded(
+                                                            deviceId.orEmpty(),
+                                                            agentId.orEmpty(),
+                                                            usageExpanded,
+                                                        )
                                                     }
                                                 },
                                             verticalAlignment = Alignment.CenterVertically,

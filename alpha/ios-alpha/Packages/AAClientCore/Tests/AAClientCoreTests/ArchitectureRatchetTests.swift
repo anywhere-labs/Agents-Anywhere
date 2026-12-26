@@ -199,6 +199,7 @@ struct ArchitectureRatchetTests {
             "ConversationSyncDomain",
             "DeviceTrustDomain",
             "BridgeTransportDomain",
+            "LocalConfigDomain",
         ]
         var violations: [String] = []
         let nsStripped = stripped as NSString
@@ -243,5 +244,84 @@ struct ArchitectureRatchetTests {
         }
 
         #expect(violations.isEmpty, "iOS DomainServices contract guard violated:\n\(violations.joined(separator: "\n"))")
+    }
+
+    @Test("LocalConfigService boundary holds: zero UserDefaults in AAClientCore and AppModel/views")
+    func localConfigMigrationBoundaryHolds() throws {
+        let root = Self.iosProjectRoot()
+        let fm = FileManager.default
+        let scanRoots = [
+            "AgentsAnywhere",
+            "Packages/AAClientCore/Sources",
+        ].map { root.appendingPathComponent($0) }
+
+        var swiftFiles: [URL] = []
+        for dir in scanRoots where fm.fileExists(atPath: dir.path) {
+            guard let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for case let fileURL as URL in enumerator {
+                let path = fileURL.path
+                if path.contains("/Generated/") || path.contains("/Vendor/")
+                    || path.contains("/.build/") || path.contains("/DerivedData/") {
+                    continue
+                }
+                if fileURL.pathExtension == "swift" {
+                    swiftFiles.append(fileURL)
+                }
+            }
+        }
+        #expect(swiftFiles.count > 50, "Expected > 50 Swift source files, found \(swiftFiles.count)")
+
+        let rootPrefix = root.standardizedFileURL.path.hasSuffix("/")
+            ? root.standardizedFileURL.path
+            : root.standardizedFileURL.path + "/"
+
+        let allowedUserDefaultsFiles: Set<String> = [
+            "AgentsAnywhere/Data/UserDefaultsKvStorage.swift",
+        ]
+        let userDefaultsRegex = try NSRegularExpression(pattern: #"\bUserDefaults\b"#)
+
+        var violations: [String] = []
+        var observedKvDriver = false
+        var observedDomainKeyMount = false
+        for fileURL in swiftFiles.sorted(by: { $0.path < $1.path }) {
+            let fullPath = fileURL.standardizedFileURL.path
+            let rel = fullPath.hasPrefix(rootPrefix)
+                ? String(fullPath.dropFirst(rootPrefix.count))
+                : fileURL.lastPathComponent
+            let raw = try String(contentsOf: fileURL, encoding: .utf8)
+            let withoutBlockComments = raw.replacingOccurrences(
+                of: #"/\*[\s\S]*?\*/"#,
+                with: "",
+                options: .regularExpression
+            )
+            let stripped = withoutBlockComments.replacingOccurrences(
+                of: #"(?m)//.*$"#,
+                with: "",
+                options: .regularExpression
+            )
+
+            if rel == "AgentsAnywhere/Data/UserDefaultsKvStorage.swift" {
+                observedKvDriver = true
+            }
+            if stripped.contains("DomainKeys.localConfig") || stripped.contains("localConfigService") {
+                observedDomainKeyMount = true
+            }
+            let nsStripped = stripped as NSString
+            if userDefaultsRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: nsStripped.length)) != nil {
+                if !allowedUserDefaultsFiles.contains(rel) {
+                    violations.append(
+                        "\(rel): forbidden direct UserDefaults usage — route through LocalConfigDomain / UserDefaultsKvStorage"
+                    )
+                }
+            }
+        }
+
+        #expect(observedKvDriver, "Guard must observe UserDefaultsKvStorage.swift (non-vacuous check)")
+        #expect(observedDomainKeyMount, "Guard must observe LocalConfigDomain production wiring (non-vacuous check)")
+        #expect(violations.isEmpty, "iOS LocalConfigService boundary guard violated:\n\(violations.joined(separator: "\n"))")
     }
 }

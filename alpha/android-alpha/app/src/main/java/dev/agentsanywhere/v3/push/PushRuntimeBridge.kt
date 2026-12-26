@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import dev.agentsanywhere.v3.MainActivity
+import dev.agentsanywhere.v3.core.config.ClientConfigKeys
+import dev.agentsanywhere.v3.core.config.LocalConfigService
 import dev.agentsanywhere.v3.core.push.ChannelPolicyEvaluator
 import dev.agentsanywhere.v3.core.push.ChannelPolicyInput
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
@@ -13,6 +15,10 @@ import dev.agentsanywhere.v3.core.push.NotificationPolicy
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PendingPushDestinationQueue
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
+import dev.agentsanywhere.v3.core.services.LocalConfigDomain
+import dev.agentsanywhere.v3.data.SharedPreferencesKvStorage
+import dev.agentsanywhere.v3.settings.AndroidConfigKeys
+import dev.agentsanywhere.v3.settings.AndroidConfigMigrations
 
 /**
  * Snapshot of live app state & notification preferences consulted by [AAJPushMessageReceiver]
@@ -111,7 +117,10 @@ object JPushIncomingPolicy {
     }
 }
 
-/** SharedPreferences read/write helper ensuring `AppState` and cold-process `AAJPushMessageReceiver` share one source of truth. */
+/**
+ * Shared notification preference store uniting foreground `AppState` (`LocalConfigDomain`) and
+ * cold-process `AAJPushMessageReceiver` (`SharedPreferencesKvStorage` + detached `LocalConfigService`).
+ */
 object NotificationPrefsStore {
     const val PREFS_NAME = "aa.v3.prefs"
     const val KEY_PUSH_ENABLED = "push_enabled"
@@ -127,28 +136,88 @@ object NotificationPrefsStore {
 
     fun sharedPrefKey(accountScope: String): String = "notify_shared_activity:$accountScope"
 
-    fun load(prefs: SharedPreferences, accountScope: String? = null): NotificationPreferences {
-        val sharedEnabled = if (!accountScope.isNullOrBlank()) {
-            prefs.getBoolean(sharedPrefKey(accountScope), false)
+    fun load(config: LocalConfigDomain): NotificationPreferences {
+        val sharedEnabled = if (config.currentAccountId != null) {
+            config.get(ClientConfigKeys.notificationsSharedActivity)
         } else {
-            prefs.getBoolean(KEY_NOTIFY_SHARED_LATEST, false)
+            config.get(AndroidConfigKeys.notifySharedActivityLatest)
         }
         return NotificationPreferences(
-            pushEnabled = prefs.getBoolean(KEY_PUSH_ENABLED, true),
-            liveUpdatesEnabled = prefs.getBoolean(KEY_LIVE_UPDATES_ENABLED, true),
-            notifyOnApproval = prefs.getBoolean(KEY_NOTIFY_ON_APPROVAL, true),
-            notifyOnQuestion = prefs.getBoolean(KEY_NOTIFY_ON_QUESTION, true),
-            notifyOnComplete = prefs.getBoolean(KEY_NOTIFY_ON_COMPLETE, true),
-            notifyOnError = prefs.getBoolean(KEY_NOTIFY_ON_ERROR, true),
-            notifySound = prefs.getBoolean(KEY_NOTIFY_SOUND, true),
-            questionSoundEnabled = prefs.getBoolean(KEY_QUESTION_SOUND_ENABLED, false),
+            pushEnabled = config.get(ClientConfigKeys.notificationsPushEnabled),
+            liveUpdatesEnabled = config.get(AndroidConfigKeys.liveUpdatesEnabled),
+            notifyOnApproval = config.get(ClientConfigKeys.notificationsOnApproval),
+            notifyOnQuestion = config.get(ClientConfigKeys.notificationsOnQuestion),
+            notifyOnComplete = config.get(ClientConfigKeys.notificationsOnComplete),
+            notifyOnError = config.get(ClientConfigKeys.notificationsOnError),
+            notifySound = config.get(ClientConfigKeys.notificationsSound),
+            questionSoundEnabled = config.get(ClientConfigKeys.notificationsQuestionSound),
             notifySharedActivity = sharedEnabled,
-            onlyWhenBackground = prefs.getBoolean(KEY_ONLY_WHEN_BACKGROUND, false),
+            onlyWhenBackground = config.get(ClientConfigKeys.notificationsOnlyWhenBackground),
         )
+    }
+
+    fun save(config: LocalConfigDomain, value: NotificationPreferences) {
+        config.set(ClientConfigKeys.notificationsPushEnabled, value.pushEnabled)
+        config.set(AndroidConfigKeys.liveUpdatesEnabled, value.liveUpdatesEnabled)
+        config.set(ClientConfigKeys.notificationsOnApproval, value.notifyOnApproval)
+        config.set(ClientConfigKeys.notificationsOnQuestion, value.notifyOnQuestion)
+        config.set(ClientConfigKeys.notificationsOnComplete, value.notifyOnComplete)
+        config.set(ClientConfigKeys.notificationsOnError, value.notifyOnError)
+        config.set(ClientConfigKeys.notificationsSound, value.notifySound)
+        config.set(ClientConfigKeys.notificationsQuestionSound, value.questionSoundEnabled)
+        config.set(ClientConfigKeys.notificationsOnlyWhenBackground, value.onlyWhenBackground)
+        config.set(AndroidConfigKeys.notifySharedActivityLatest, value.notifySharedActivity)
+        if (config.currentAccountId != null) {
+            config.set(ClientConfigKeys.notificationsSharedActivity, value.notifySharedActivity)
+        }
+    }
+
+    /**
+     * Cold-process synchronous loader used by `AAJPushMessageReceiver` before `AppState` exists.
+     * Uses a detached `LocalConfigService` (zero `Scope.root`) over `SharedPreferencesKvStorage`
+     * so canonical keys, legacy keys, and mixed legacy types read identically with zero `ClassCastException`.
+     */
+    fun load(prefs: SharedPreferences, accountScope: String? = null): NotificationPreferences {
+        val storage = SharedPreferencesKvStorage(prefs)
+        val detached = LocalConfigService(
+            storage = storage,
+            appScope = null,
+            migrations = AndroidConfigMigrations.all(),
+        ).also { it.hydrateSync() }
+        val base = load(detached)
+        if (accountScope.isNullOrBlank()) return base
+
+        val accountMap = storage.loadAllSync(LocalConfigService.accountNamespace(accountScope))
+        val accountCanonical = accountMap[ClientConfigKeys.notificationsSharedActivity.id]
+            ?.let(ClientConfigKeys.notificationsSharedActivity::decodeRaw)
+        val deviceMap = storage.loadAllSync(LocalConfigService.DEVICE_NAMESPACE)
+        val accountLegacy = deviceMap[sharedPrefKey(accountScope)]
+            ?.let(ClientConfigKeys.notificationsSharedActivity::decodeRaw)
+        val resolvedShared = accountCanonical ?: accountLegacy ?: false
+        return base.copy(notifySharedActivity = resolvedShared)
     }
 
     fun save(prefs: SharedPreferences, value: NotificationPreferences, accountScope: String? = null) {
         prefs.edit().apply {
+            // Canonical SSOT keys
+            putBoolean(ClientConfigKeys.notificationsPushEnabled.id, value.pushEnabled)
+            putBoolean(AndroidConfigKeys.liveUpdatesEnabled.id, value.liveUpdatesEnabled)
+            putBoolean(ClientConfigKeys.notificationsOnApproval.id, value.notifyOnApproval)
+            putBoolean(ClientConfigKeys.notificationsOnQuestion.id, value.notifyOnQuestion)
+            putBoolean(ClientConfigKeys.notificationsOnComplete.id, value.notifyOnComplete)
+            putBoolean(ClientConfigKeys.notificationsOnError.id, value.notifyOnError)
+            putBoolean(ClientConfigKeys.notificationsSound.id, value.notifySound)
+            putBoolean(ClientConfigKeys.notificationsQuestionSound.id, value.questionSoundEnabled)
+            putBoolean(ClientConfigKeys.notificationsOnlyWhenBackground.id, value.onlyWhenBackground)
+            putBoolean(AndroidConfigKeys.notifySharedActivityLatest.id, value.notifySharedActivity)
+            if (!accountScope.isNullOrBlank()) {
+                val accountPhysKey = SharedPreferencesKvStorage.physicalKeyFor(
+                    LocalConfigService.accountNamespace(accountScope),
+                    ClientConfigKeys.notificationsSharedActivity.id,
+                )
+                putBoolean(accountPhysKey, value.notifySharedActivity)
+            }
+            // Legacy compatibility mirrors for rollback safety
             putBoolean(KEY_PUSH_ENABLED, value.pushEnabled)
             putBoolean(KEY_LIVE_UPDATES_ENABLED, value.liveUpdatesEnabled)
             putBoolean(KEY_NOTIFY_ON_APPROVAL, value.notifyOnApproval)
