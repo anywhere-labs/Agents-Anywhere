@@ -498,4 +498,101 @@ struct LanTopologyEngineTests {
 
         await h.kernel.dispose()
     }
+
+    @Test("8. Concurrent multi-thread emits with re-entrant dispose stay deadlock-free, monotonic, and zero-late")
+    func concurrentMultiThreadEmitsReentrantDisposeMonotonic() async throws {
+        let h = try makeHarness()
+
+        // Phase A: 30 rounds of 4-thread concurrent high-frequency recomputes + re-entrant
+        // disposal triggered from inside the watcher callback.
+        for round in 0..<30 {
+            let childScope = try h.kernel.appScope.fork("reentrant-stress-\(round)")
+            let seenRevisions = LanEngineTestList<UInt64>()
+            let disposedReturned = LanEngineTestFlag()
+            let postDisposeCallbacks = LanEngineTestCounter()
+            let deliveries = LanEngineTestCounter()
+            let reentrantStarted = LanEngineTestSignal()
+
+            h.engine.watch(scope: childScope, emitCurrent: true) { snap in
+                if disposedReturned.value {
+                    postDisposeCallbacks.increment()
+                }
+                seenRevisions.append(snap.revision)
+                // Callback #1 is synchronous emitCurrent; callback #2 executes under real 4-thread
+                // contention on entry.serialLock. Triggering disposeAsync() + re-entrant emit on
+                // the delivering thread must neither deadlock nor deliver post-dispose snapshots.
+                if deliveries.increment() == 2 {
+                    childScope.disposeAsync()
+                    reentrantStarted.signal()
+                    _ = h.engine.recomputeUnifiedDevices()
+                }
+            }
+
+            let disposeAwaitTask = Task.detached {
+                await reentrantStarted.wait()
+                await childScope.dispose()
+                disposedReturned.set(true)
+            }
+
+            let threadCount = 4
+            let readyCount = LanEngineTestCounter()
+            let doneCount = LanEngineTestCounter()
+            let allDone = LanEngineTestSignal()
+            let startGate = DispatchSemaphore(value: 0)
+            let engine = h.engine
+            for _ in 0..<threadCount {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if readyCount.increment() == threadCount {
+                        for _ in 0..<threadCount { startGate.signal() }
+                    }
+                    _ = startGate.wait(timeout: .now() + 5)
+                    for _ in 0..<25 {
+                        _ = engine.recomputeUnifiedDevices()
+                    }
+                    if doneCount.increment() == threadCount {
+                        allDone.signal()
+                    }
+                }
+            }
+
+            await allDone.wait()
+
+            // Unblock disposeAwaitTask if fewer than 2 callbacks occurred before emitters exited.
+            reentrantStarted.signal()
+            await disposeAwaitTask.value
+            await childScope.dispose()
+            disposedReturned.set(true)
+
+            for _ in 0..<5 { _ = h.engine.recomputeUnifiedDevices() }
+
+            let revs = seenRevisions.all
+            #expect(!revs.isEmpty, "Round \(round): expected at least one delivery")
+            if revs.count > 1 {
+                for i in 1..<revs.count {
+                    #expect(
+                        revs[i] > revs[i - 1],
+                        "Round \(round): revisions must be strictly increasing, got \(revs)"
+                    )
+                }
+            }
+            #expect(postDisposeCallbacks.value == 0, "Round \(round): callback ran after dispose() returned")
+            #expect(h.engine.activeWatcherCount == 0, "Round \(round): watcher leaked")
+        }
+
+        // Phase B: Direct out-of-order & duplicate revision filtering on ScopedTopologyWatcherHub.
+        let hub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf: { $0.revision })
+        let monoScope = try h.kernel.appScope.fork("mono-check")
+        let received = LanEngineTestList<UInt64>()
+        _ = hub.watch(scope: monoScope) { received.append($0.revision) }
+        for rev in [UInt64(5), 3, 5, 8, 7, 10, 9, 10] {
+            hub.emit(LanTopologySnapshot(revision: rev))
+        }
+        #expect(received.all == [5, 8, 10])
+        await monoScope.dispose()
+        hub.emit(LanTopologySnapshot(revision: 11))
+        #expect(received.all == [5, 8, 10])
+        #expect(hub.activeCount == 0)
+
+        await h.kernel.dispose()
+    }
 }

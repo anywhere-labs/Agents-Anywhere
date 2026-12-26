@@ -40,7 +40,7 @@ public final class LanTopologyEngine: @unchecked Sendable {
     private let fetchLanJumpPeersHandler: FetchLanJumpPeersHandler?
 
     private let lock = NSLock()
-    private let snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>()
+    private let snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf: { $0.revision })
     private let peerScopes = ScopedKeyedRegistry<String>()
     private var cloudLanListUnsupported: Set<String> = []
 

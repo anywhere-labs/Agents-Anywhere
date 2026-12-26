@@ -19,6 +19,8 @@ import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /** Connection transport classification for a unified device (1:1 with iOS `LanDeviceConnectionKind`). */
 public sealed interface LanDeviceConnectionKind {
@@ -280,10 +282,18 @@ internal object LanTopologyProjector {
 
 /**
  * Reusable lock-ordered, zero-TOCTOU [Scope]-bound watcher fan-out hub.
- * Guarantees zero callbacks after `scope.dispose()` returns (drains any in-flight delivery via `scope.effect`).
+ *
+ * Guarantees:
+ * - Strict acyclic lock order: `entry.serialLock -> entry.stateLock -> hub.lock`.
+ * - Per-entry `serialLock` serializes concurrent `emit()` deliveries so `deliveringThreadId`
+ *   cannot be clobbered while a callback re-entrantly triggers `scope.dispose()`.
+ * - Optional monotonic [revisionOf] guard drops stale or duplicate revisions inside `serialLock`
+ *   so every subscriber observes strictly increasing revisions even under concurrent emitters.
+ * - Zero callbacks execute after `scope.dispose()` returns (`scope.onAbort` + `scope.effect` drain).
  */
 internal class ScopedTopologyWatcherHub<T>(
     private val onError: ((Throwable, String) -> Unit)? = null,
+    private val revisionOf: ((T) -> Long)? = null,
 ) {
     private class Entry<T>(
         val id: Long,
@@ -294,40 +304,56 @@ internal class ScopedTopologyWatcherHub<T>(
         var detachAbort: Disposable? = null
         var detachEffect: Disposable? = null
 
+        private val serialLock = ReentrantLock()
         private val stateLock = Any()
         private var deactivated: Boolean = false
         private var inFlightCount: Int = 0
         private var deliveringThreadId: Long = -1L
+        private var lastDeliveredRevision: Long? = null
         private val drainWaiters = mutableListOf<CompletableDeferred<Unit>>()
 
-        fun deliver(value: T, isHubOpen: () -> Boolean, onError: ((Throwable, String) -> Unit)?) {
-            val shouldRun = synchronized(stateLock) {
-                if (deactivated || scope.isDisposed || !isHubOpen()) {
-                    false
-                } else {
-                    inFlightCount += 1
-                    deliveringThreadId = Thread.currentThread().id
-                    true
-                }
-            }
-            if (!shouldRun) return
-            try {
-                callback(value)
-            } catch (err: Throwable) {
-                onError?.invoke(err, "ScopedTopologyWatcherHub")
-            } finally {
-                val waiters = synchronized(stateLock) {
-                    inFlightCount -= 1
-                    if (inFlightCount == 0) {
-                        deliveringThreadId = -1L
-                        val copy = drainWaiters.toList()
-                        drainWaiters.clear()
-                        copy
+        fun deliver(
+            value: T,
+            isHubOpen: () -> Boolean,
+            revisionOf: ((T) -> Long)?,
+            onError: ((Throwable, String) -> Unit)?,
+        ) {
+            serialLock.withLock {
+                val threadId = Thread.currentThread().id
+                val rev = revisionOf?.invoke(value)
+                val shouldRun = synchronized(stateLock) {
+                    if (deactivated || scope.isDisposed || !isHubOpen()) {
+                        false
+                    } else if (rev != null && lastDeliveredRevision != null && rev <= lastDeliveredRevision!!) {
+                        false
                     } else {
-                        emptyList()
+                        if (rev != null) {
+                            lastDeliveredRevision = rev
+                        }
+                        inFlightCount += 1
+                        deliveringThreadId = threadId
+                        true
                     }
                 }
-                for (w in waiters) w.complete(Unit)
+                if (!shouldRun) return
+                try {
+                    callback(value)
+                } catch (err: Throwable) {
+                    onError?.invoke(err, "ScopedTopologyWatcherHub")
+                } finally {
+                    val waiters = synchronized(stateLock) {
+                        inFlightCount -= 1
+                        if (inFlightCount == 0) {
+                            deliveringThreadId = -1L
+                            val copy = drainWaiters.toList()
+                            drainWaiters.clear()
+                            copy
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    for (w in waiters) w.complete(Unit)
+                }
             }
         }
 
@@ -400,7 +426,7 @@ internal class ScopedTopologyWatcherHub<T>(
             effectHandle()
             return {}
         }
-        if (initialValue != null) entry.deliver(initialValue, ::isOpen, onError)
+        if (initialValue != null) entry.deliver(initialValue, ::isOpen, revisionOf, onError)
         return {
             val detaches = synchronized(lock) {
                 if (!entry.active) return@synchronized null to null
@@ -422,7 +448,7 @@ internal class ScopedTopologyWatcherHub<T>(
         val targets = synchronized(lock) {
             if (closed) emptyList() else entries.values.filter { it.active && !it.scope.isDisposed }
         }
-        for (entry in targets) entry.deliver(value, ::isOpen, onError)
+        for (entry in targets) entry.deliver(value, ::isOpen, revisionOf, onError)
     }
 
     fun close() {

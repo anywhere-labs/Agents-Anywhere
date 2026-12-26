@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.CountDownLatch
@@ -531,4 +532,92 @@ class LanTopologyEngineTest {
             h.appScope.dispose()
         }
     }
+
+    @Test
+    fun `8 concurrent multi-thread emits with re-entrant dispose stay deadlock-free, monotonic, and zero-late`() =
+        runBlocking {
+            val h = TestHarness()
+            try {
+                // Phase A: 30 rounds of 4-thread concurrent high-frequency recomputes + re-entrant
+                // synchronous scope.dispose() inside the watcher callback.
+                repeat(30) { round ->
+                    val childScope = h.appScope.fork("reentrant-stress-$round", Dispatchers.Default)
+                    val seenLock = Any()
+                    val seenRevisions = ArrayList<Long>()
+                    val disposedReturned = AtomicBoolean(false)
+                    val reentrantTriggered = AtomicBoolean(false)
+                    val postDisposeCallbacks = AtomicInteger(0)
+                    val deliveries = AtomicInteger(0)
+
+                    h.engine.watch(childScope, emitCurrent = true) { snap ->
+                        if (disposedReturned.get()) {
+                            postDisposeCallbacks.incrementAndGet()
+                        }
+                        synchronized(seenLock) {
+                            seenRevisions.add(snap.revision)
+                        }
+                        // Callback #1 is the synchronous emitCurrent; callback #2 executes under
+                        // real 4-thread contention on entry.serialLock. Re-entrantly disposing
+                        // synchronously on the delivering thread MUST NOT deadlock.
+                        if (deliveries.incrementAndGet() == 2 && reentrantTriggered.compareAndSet(false, true)) {
+                            runBlocking { childScope.dispose() }
+                            disposedReturned.set(true)
+                        }
+                    }
+
+                    val threadCount = 4
+                    val ready = CountDownLatch(threadCount)
+                    val startGate = CountDownLatch(1)
+                    val threads = List(threadCount) {
+                        Thread {
+                            ready.countDown()
+                            startGate.await(5, TimeUnit.SECONDS)
+                            repeat(25) {
+                                h.engine.recomputeUnifiedDevices()
+                            }
+                        }.apply { start() }
+                    }
+
+                    assertTrue(ready.await(5, TimeUnit.SECONDS))
+                    startGate.countDown()
+                    for (t in threads) {
+                        t.join(5_000L)
+                        assertFalse(t.isAlive, "Round $round: emitter thread deadlocked")
+                    }
+
+                    withTimeout(5_000L) {
+                        childScope.dispose()
+                    }
+                    disposedReturned.set(true)
+                    repeat(5) { h.engine.recomputeUnifiedDevices() }
+
+                    val snapshotRevs = synchronized(seenLock) { seenRevisions.toList() }
+                    assertTrue(snapshotRevs.isNotEmpty(), "Round $round: expected at least one delivery")
+                    for (i in 1 until snapshotRevs.size) {
+                        assertTrue(
+                            snapshotRevs[i] > snapshotRevs[i - 1],
+                            "Round $round: revisions must be strictly increasing, got $snapshotRevs",
+                        )
+                    }
+                    assertEquals(0, postDisposeCallbacks.get(), "Round $round: callback ran after dispose() returned")
+                    assertEquals(0, h.engine.activeWatcherCount, "Round $round: watcher leaked")
+                }
+
+                // Phase B: Direct out-of-order & duplicate revision filtering on ScopedTopologyWatcherHub.
+                val hub = ScopedTopologyWatcherHub<LanTopologySnapshot>(revisionOf = { it.revision })
+                val monoScope = h.appScope.fork("mono-check", Dispatchers.Default)
+                val received = mutableListOf<Long>()
+                hub.watch(monoScope) { received.add(it.revision) }
+                for (rev in listOf(5L, 3L, 5L, 8L, 7L, 10L, 9L, 10L)) {
+                    hub.emit(LanTopologySnapshot(revision = rev))
+                }
+                assertEquals(listOf(5L, 8L, 10L), received)
+                monoScope.dispose()
+                hub.emit(LanTopologySnapshot(revision = 11L))
+                assertEquals(listOf(5L, 8L, 10L), received)
+                assertEquals(0, hub.activeCount)
+            } finally {
+                h.appScope.dispose()
+            }
+        }
 }

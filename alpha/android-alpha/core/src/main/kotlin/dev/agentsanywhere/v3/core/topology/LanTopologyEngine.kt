@@ -52,8 +52,11 @@ public class LanTopologyEngine(
     private val onDebugLog: ((String) -> Unit)? = null,
 ) {
     private val lock = Any()
-    private val snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>(onError)
-    private val directEventHub = ScopedTopologyWatcherHub<LanDirectConnectEvent>(onError)
+    private val snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>(
+        onError = onError,
+        revisionOf = { it.revision },
+    )
+    private val directEventHub = ScopedTopologyWatcherHub<LanDirectConnectEvent>(onError = onError)
     private val peerScopes = ScopedKeyedRegistry<String>()
     private val cloudLanListUnsupported = LinkedHashSet<String>()
 

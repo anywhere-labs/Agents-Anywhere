@@ -379,7 +379,14 @@ internal enum LanTopologyProjector {
 }
 
 /// Reusable lock-ordered, zero-TOCTOU `Scope`-bound watcher fan-out hub.
-/// Guarantees zero callbacks after `scope.dispose()` returns (drains any in-flight delivery via `scope.effect`).
+///
+/// Guarantees:
+/// - Strict acyclic lock order: `entry.serialLock -> entry.stateLock -> hub.lock`.
+/// - Per-entry `serialLock` (`NSRecursiveLock`) serializes concurrent `emit()` deliveries so
+///   `deliveringThreadToken` cannot be clobbered while a callback re-entrantly triggers disposal.
+/// - Optional monotonic `revisionOf` guard drops stale or duplicate revisions inside `serialLock`
+///   so every subscriber observes strictly increasing revisions even under concurrent emitters.
+/// - Zero callbacks execute after `scope.dispose()` returns (`scope.onAbort` + `scope.effect` drain).
 internal final class ScopedTopologyWatcherHub<T: Sendable>: @unchecked Sendable {
     private final class Entry: @unchecked Sendable {
         let id: UInt64
@@ -389,10 +396,12 @@ internal final class ScopedTopologyWatcherHub<T: Sendable>: @unchecked Sendable 
         var detachAbort: Disposable?
         var detachEffect: Disposable?
 
+        private let serialLock = NSRecursiveLock()
         private let stateLock = NSLock()
         private var deactivated: Bool = false
         private var inFlightCount: Int = 0
-        private var deliveringThread: pthread_t?
+        private var deliveringThreadToken: UInt = 0
+        private var lastDeliveredRevision: UInt64?
         private var drainWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(id: UInt64, scope: Scope, callback: @escaping @Sendable (T) -> Void) {
@@ -401,51 +410,79 @@ internal final class ScopedTopologyWatcherHub<T: Sendable>: @unchecked Sendable 
             self.callback = callback
         }
 
-        func deliver(_ value: T, isHubOpen: () -> Bool) {
+        private static func currentThreadToken() -> UInt {
+            UInt(bitPattern: pthread_self())
+        }
+
+        func deliver(_ value: T, isHubOpen: () -> Bool, revisionOf: (@Sendable (T) -> UInt64)?) {
+            serialLock.lock()
+            defer { serialLock.unlock() }
+            let token = Self.currentThreadToken()
+            let rev = revisionOf?(value)
             let shouldRun: Bool = stateLock.withLock {
-                if deactivated || scope.isDisposed || !isHubOpen() { return false }
+                guard !deactivated, !scope.isDisposed, isHubOpen() else { return false }
+                if let rev, let last = lastDeliveredRevision, rev <= last {
+                    return false
+                }
+                if let rev {
+                    lastDeliveredRevision = rev
+                }
                 inFlightCount += 1
-                deliveringThread = pthread_self()
+                deliveringThreadToken = token
                 return true
             }
             guard shouldRun else { return }
-            callback(value)
-            let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
-                inFlightCount -= 1
-                if inFlightCount == 0 {
-                    deliveringThread = nil
-                    let copy = drainWaiters
-                    drainWaiters.removeAll(keepingCapacity: false)
-                    return copy
+            defer {
+                let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
+                    inFlightCount -= 1
+                    if inFlightCount == 0 {
+                        deliveringThreadToken = 0
+                        guard !drainWaiters.isEmpty else { return [] }
+                        let copy = drainWaiters
+                        drainWaiters.removeAll(keepingCapacity: false)
+                        return copy
+                    }
+                    return []
                 }
-                return []
+                for cont in waiters { cont.resume() }
             }
-            for cont in waiters { cont.resume() }
+            callback(value)
         }
 
         func deactivate() {
             stateLock.withLock { deactivated = true }
         }
 
-        func awaitDrain() async {
-            let current = pthread_self()
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                let resumeNow: Bool = stateLock.withLock {
-                    deactivated = true
-                    if inFlightCount == 0 { return true }
-                    if let dt = deliveringThread, pthread_equal(dt, current) != 0 { return true }
-                    drainWaiters.append(cont)
-                    return false
+        private func registerDrainWaiterIfNeeded(_ cont: CheckedContinuation<Void, Never>) -> Bool {
+            let token = Self.currentThreadToken()
+            return stateLock.withLock {
+                deactivated = true
+                if inFlightCount == 0 || deliveringThreadToken == token {
+                    return true
                 }
-                if resumeNow { cont.resume() }
+                drainWaiters.append(cont)
+                return false
+            }
+        }
+
+        func awaitDrain() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if registerDrainWaiterIfNeeded(cont) {
+                    cont.resume()
+                }
             }
         }
     }
 
+    private let revisionOf: (@Sendable (T) -> UInt64)?
     private let lock = NSLock()
     private var nextID: UInt64 = 1
     private var closed = false
     private var entries: [UInt64: Entry] = [:]
+
+    init(revisionOf: (@Sendable (T) -> UInt64)? = nil) {
+        self.revisionOf = revisionOf
+    }
 
     var activeCount: Int { lock.withLock { entries.count } }
     private func isOpen() -> Bool { lock.withLock { !closed } }
@@ -503,7 +540,7 @@ internal final class ScopedTopologyWatcherHub<T: Sendable>: @unchecked Sendable 
             effectHandle()
             return {}
         }
-        if let initialValue { entry.deliver(initialValue, isHubOpen: isOpen) }
+        if let initialValue { entry.deliver(initialValue, isHubOpen: isOpen, revisionOf: revisionOf) }
         return { [weak self, entry] in
             var detaches: (Disposable?, Disposable?) = (nil, nil)
             if let self {
@@ -528,7 +565,7 @@ internal final class ScopedTopologyWatcherHub<T: Sendable>: @unchecked Sendable 
         let targets: [Entry] = lock.withLock {
             closed ? [] : entries.values.filter { $0.active && !$0.scope.isDisposed }
         }
-        for entry in targets { entry.deliver(value, isHubOpen: isOpen) }
+        for entry in targets { entry.deliver(value, isHubOpen: isOpen, revisionOf: revisionOf) }
     }
 
     func close() {
