@@ -4,6 +4,8 @@ import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.lan.LanConstants
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.GitHubReleaseFeed
 import dev.agentsanywhere.v3.core.update.UpdateCheckResult
@@ -203,6 +205,8 @@ class AppChannelConfigTest {
         try {
             val base = server.url("/").toString().trimEnd('/')
             val alphaClient = AppUpdateClient(
+                httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+                clock = FakeClockService(),
                 atomUrl = "$base/releases.atom",
                 downloadBaseUrl = "$base/download",
                 releasesWebUrl = "$base/releases",
@@ -234,6 +238,8 @@ class AppChannelConfigTest {
 
             // Stable/Beta client continues to match non-alpha APK naming and picks Stable 3.0.0.
             val releaseClient = AppUpdateClient(
+                httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+                clock = FakeClockService(),
                 atomUrl = "$base/releases.atom",
                 downloadBaseUrl = "$base/download",
                 releasesWebUrl = "$base/releases",

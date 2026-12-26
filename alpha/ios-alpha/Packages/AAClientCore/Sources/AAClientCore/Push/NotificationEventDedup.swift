@@ -108,7 +108,7 @@ public struct NotificationEventDedup: Sendable {
     public mutating func claim(
         eventID: String?,
         legacyKey: String? = nil,
-        now: Date = Date()
+        now: Date
     ) -> Bool {
         let cleanedEventID = eventID?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cleanedEventID, !cleanedEventID.isEmpty {
@@ -140,7 +140,7 @@ public struct NotificationEventDedup: Sendable {
     }
 
     /// Non-consuming check for whether `eventID` was already claimed within its TTL.
-    public func hasSeen(eventID: String, now: Date = Date()) -> Bool {
+    public func hasSeen(eventID: String, now: Date) -> Bool {
         let cleaned = eventID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let ts = eventEntries[cleaned] else { return false }
         let elapsed = now.timeIntervalSince(ts)
@@ -156,7 +156,7 @@ public struct NotificationEventDedup: Sendable {
         deviceID: String,
         sessionID: String?,
         eventType: String,
-        now: Date = Date()
+        now: Date
     ) -> Bool {
         let lower = eventType.lowercased()
         guard lower == "activity" || lower == "error", legacyWindowSeconds > 0 else {
@@ -211,13 +211,16 @@ public struct NotificationEventDedup: Sendable {
 /// `AppModel`, `LiveActivityCoordinator`, and `AppDelegate.willPresent`.
 public final class SharedNotificationEventDedup: @unchecked Sendable {
     private let lock = NSLock()
+    private let clock: any ClockService
     private var dedup: NotificationEventDedup
 
     public init(
+        clock: any ClockService,
         eventTTLSeconds: TimeInterval = NotificationEventDedup.defaultEventTTLSeconds,
         legacyWindowSeconds: TimeInterval = NotificationEventDedup.defaultLegacyWindowSeconds,
         maxEntries: Int = NotificationEventDedup.defaultMaxEntries
     ) {
+        self.clock = clock
         self.dedup = NotificationEventDedup(
             eventTTLSeconds: eventTTLSeconds,
             legacyWindowSeconds: legacyWindowSeconds,
@@ -229,16 +232,18 @@ public final class SharedNotificationEventDedup: @unchecked Sendable {
     public func claim(
         eventID: String?,
         legacyKey: String? = nil,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
-        lock.withLock {
-            dedup.claim(eventID: eventID, legacyKey: legacyKey, now: now)
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
+            dedup.claim(eventID: eventID, legacyKey: legacyKey, now: resolvedNow)
         }
     }
 
-    public func hasSeen(eventID: String, now: Date = Date()) -> Bool {
-        lock.withLock {
-            dedup.hasSeen(eventID: eventID, now: now)
+    public func hasSeen(eventID: String, now: Date? = nil) -> Bool {
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
+            dedup.hasSeen(eventID: eventID, now: resolvedNow)
         }
     }
 
@@ -247,14 +252,15 @@ public final class SharedNotificationEventDedup: @unchecked Sendable {
         deviceID: String,
         sessionID: String?,
         eventType: String,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
-        lock.withLock {
+        let resolvedNow = now ?? clock.nowDate()
+        return lock.withLock {
             dedup.claimTurnCompletionBridge(
                 deviceID: deviceID,
                 sessionID: sessionID,
                 eventType: eventType,
-                now: now
+                now: resolvedNow
             )
         }
     }

@@ -441,7 +441,7 @@ struct AppTelemetryInlineRow: View {
     @Bindable var model: AppModel
 
     private var isEnvDisabled: Bool {
-        TelemetryReporter.isTelemetryDisabledByEnv()
+        TelemetryReporter.isTelemetryDisabledByEnv(ProcessInfo.processInfo.environment)
     }
 
     private var effectiveEnabled: Bool {

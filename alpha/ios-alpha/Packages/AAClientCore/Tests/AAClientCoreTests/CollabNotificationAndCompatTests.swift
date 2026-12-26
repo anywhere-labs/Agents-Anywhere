@@ -53,7 +53,10 @@ struct CollabNotificationAndCompatTests {
     @Test("GET/PUT /push/preferences parses response, degrades silently to nil on 404/405, and rethrows 500")
     func pushPreferencesHTTPAndLegacyServerFallback() async throws {
         defer { PushPreferencesStubURLProtocol.setHandler(nil) }
-        let client = try ControlHTTPClient(serverURLString: "https://v3.example.com/api/control", session: makeStubSession())
+        let client = try ControlHTTPClient(
+            serverURLString: "https://v3.example.com/api/control",
+            httpService: URLSessionHttpService(session: makeStubSession())
+        )
 
         // 1. Modern server 200 GET & PUT
         PushPreferencesStubURLProtocol.setHandler { req in
@@ -301,7 +304,7 @@ struct CollabNotificationAndCompatTests {
 
     @Test("Manual interrupt suppresses completion and error alerts within 15s, clears on send, and honors cross-device last_interrupted_at")
     func manualInterruptSuppression() {
-        var tracker = SessionInterruptTracker()
+        var tracker = SessionInterruptTracker(clock: FakeClockService())
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
         // 1. Local Stop within 15s suppresses complete/error and consumes marker once.

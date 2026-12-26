@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.services.ClockService
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.cache.CacheStore
@@ -64,9 +66,10 @@ private data class PersistedUsageRecord(
 class SubscriptionUsageStore(
     private val scope: CoroutineScope,
     private val cacheStore: CacheStore,
+    private val clockService: ClockService,
     private val fetcher: suspend (deviceId: String, agentId: String, refresh: Boolean) -> SubscriptionUsageResponse,
-    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    private fun clock(): Long = clockService.nowMs()
     private data class InflightTask(
         val job: Job,
         @Volatile var forced: Boolean,

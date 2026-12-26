@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.push
 
+import dev.agentsanywhere.v3.core.services.ClockService
+
 import dev.agentsanywhere.v3.core.aap.AapPendingInteractionSummary
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.auth.PushPreferencesResponse
@@ -199,11 +201,12 @@ object NotificationEventId {
  *   the Connector's internal `turnSeq`) and JPush `activity`/`error` pushes WITHOUT ever blocking distinct approvals/questions.
  */
 class NotificationEventDedup(
+    private val clockService: ClockService,
     private val eventIdTtlMs: Long = DEFAULT_EVENT_ID_TTL_MS,
     private val legacyWindowMs: Long = DEFAULT_LEGACY_WINDOW_MS,
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
-    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    private fun clock(): Long = clockService.nowMs()
     private val lock = Any()
     private val seen = LinkedHashMap<String, Long>(64, 0.75f, false)
 

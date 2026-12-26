@@ -343,6 +343,7 @@ struct TelemetryReporterTests {
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
 
@@ -362,6 +363,7 @@ struct TelemetryReporterTests {
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { ["DO_NOT_TRACK": "1"] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
         await envBlocked.recordClientActive()
@@ -374,6 +376,7 @@ struct TelemetryReporterTests {
             getServerURL: { nil },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
         await offlineOnly.recordClientActive()
@@ -392,6 +395,7 @@ struct TelemetryReporterTests {
                 getServerURL: { "https://control.example.com/api/control" },
                 transport: transportCase,
                 envProvider: { [:] },
+                nowProvider: { isoDate("2026-12-19T12:00:00Z") },
                 flushIntervalSeconds: 0
             )
             await r.recordFeatureUsed(.portPreview)
@@ -412,6 +416,7 @@ struct TelemetryReporterTests {
             getServerURL: { "https://control.example.com/api/control" },
             transport: transport,
             envProvider: { [:] },
+            nowProvider: { isoDate("2026-12-19T12:00:00Z") },
             flushIntervalSeconds: 0
         )
 

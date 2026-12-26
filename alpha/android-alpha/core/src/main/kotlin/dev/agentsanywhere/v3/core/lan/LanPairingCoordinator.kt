@@ -7,7 +7,8 @@ import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
-import java.time.Instant
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.nowIso
 import java.util.concurrent.ConcurrentHashMap
 
 class LanPairingBlockedException(
@@ -59,6 +60,7 @@ class LanPairingCoordinator(
     private val httpClient: LanHttpClient,
     private val prober: LanEndpointProber,
     private val identity: ClientIdentityStore,
+    private val clock: ClockService,
     private val platform: String = "android",
 ) {
     private data class PendingLanPairing(
@@ -306,8 +308,8 @@ class LanPairingCoordinator(
             endpoints = mergedEndpoints,
             lastGoodEndpoint = winningEndpoint.key,
             pinnedEndpoint = null,
-            addedAt = Instant.now().toString(),
-            lastConnectedAt = Instant.now().toString(),
+            addedAt = clock.nowIso(),
+            lastConnectedAt = clock.nowIso(),
         )
     }
 }

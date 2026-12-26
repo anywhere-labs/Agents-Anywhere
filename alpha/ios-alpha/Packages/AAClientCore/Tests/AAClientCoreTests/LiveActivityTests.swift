@@ -1117,7 +1117,10 @@ struct LiveActivityHTTPCompatTests {
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [LiveActivityHTTPStubURLProtocol.self]
-        let client = try ControlHTTPClient(serverURLString: "https://v3.example.com/api/control", session: URLSession(configuration: config))
+        let client = try ControlHTTPClient(
+            serverURLString: "https://v3.example.com/api/control",
+            httpService: URLSessionHttpService(session: URLSession(configuration: config))
+        )
 
         let (ctx, state) = LiveActivityPrivacy.buildSanitized(
             deviceID: "dev-1",

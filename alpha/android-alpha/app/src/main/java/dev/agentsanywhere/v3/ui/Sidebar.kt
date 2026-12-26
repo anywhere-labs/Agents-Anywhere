@@ -334,7 +334,8 @@ fun Sidebar(state: AppState) {
         if (showAllRecent) homeSections.recentTemporary else homeSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
     }
     val groupedHomeRecent = remember(cappedHomeRecent) {
-        cappedHomeRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
+        val now = java.time.Instant.ofEpochMilli(state.peripheralServices.clock.nowMs())
+        cappedHomeRecent.groupBy { SidebarTree.timeBucket(it.updatedAt, now = now) }
     }
     val signedInUser = (state.authState as? AuthState.SignedIn)?.user
 
@@ -1112,7 +1113,8 @@ fun Sidebar(state: AppState) {
                 if (showAllEncRecent) encSections.recentTemporary else encSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
             }
             val groupedEncRecent = remember(cappedEncRecent) {
-                cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
+                val now = java.time.Instant.ofEpochMilli(state.peripheralServices.clock.nowMs())
+                cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt, now = now) }
             }
 
             LazyColumn(

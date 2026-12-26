@@ -11,6 +11,8 @@ import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
 import dev.agentsanywhere.v3.core.push.NotificationPolicy
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -72,7 +74,7 @@ class NotificationPreferencesAndPolicyTest {
             }
         }
 
-        val client = ControlHttpClient(baseUrl())
+        val client = ControlHttpClient(baseUrl(), httpService = OkHttpService())
 
         // 1. Happy path GET & PUT (including unknown forward-compat field ignored)
         val fetched = client.getPushPreferences("tok-1")
@@ -177,12 +179,12 @@ class NotificationPreferencesAndPolicyTest {
 
     @Test
     fun manualInterruptTrackerAndRemoteInterruptedAtSuppressCompletionAndErrorNotifications() {
-        val clock = AtomicLong(1_000_000L)
-        val tracker = ManualInterruptTracker(nowMs = { clock.get() })
+        val fakeClock = FakeClockService(initialNowMs = 1_000_000L)
+        val tracker = ManualInterruptTracker(clock = fakeClock)
 
         // 1. Mark interrupted -> within 15s suppresses complete/error
         tracker.markInterrupted("dev-1", "sess-1")
-        clock.addAndGet(5_000L)
+        fakeClock.advanceBy(5_000L)
         assertTrue(tracker.isRecentlyInterrupted("dev-1", "sess-1"))
         val consumed = tracker.consumeRecentInterrupt("dev-1", "sess-1")
         assertTrue(consumed)
@@ -203,7 +205,7 @@ class NotificationPreferencesAndPolicyTest {
 
         // 3. Expired after 15s window -> does not suppress
         tracker.markInterrupted("dev-1", "sess-2")
-        clock.addAndGet(NotificationPolicy.MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS)
+        fakeClock.advanceBy(NotificationPolicy.MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS)
         assertFalse(tracker.consumeRecentInterrupt("dev-1", "sess-2"))
 
         // 4. Sending a new message clears local interrupt marker immediately

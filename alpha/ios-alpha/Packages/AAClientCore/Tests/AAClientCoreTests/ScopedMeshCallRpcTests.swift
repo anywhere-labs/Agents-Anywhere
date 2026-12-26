@@ -630,6 +630,8 @@ struct ScopedMeshCallRpcTests {
             issuer: UnusedTunnelIssuer(),
             trust: trust,
             identity: identity,
+            lanTransport: HttpServiceLanHTTPTransport(httpService: MockHttpService(), clock: FakeClockService()),
+            clock: FakeClockService(),
             tunnelOpener: { deviceID in
                 let idx = openCounter.increment()
                 if deviceID == "dev-plain" {

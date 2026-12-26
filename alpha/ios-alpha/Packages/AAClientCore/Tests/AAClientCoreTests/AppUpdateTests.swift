@@ -255,6 +255,7 @@ struct AppUpdateTests {
         let betaChecker = AppUpdateChecker(
             currentVersion: "3.0.0-beta.7",
             preferences: betaPrefs,
+            clock: FakeClockService(),
             fetchAtom: { _ in atomData }
         )
         #expect(await betaChecker.currentState().allowPrerelease == true)
@@ -275,6 +276,7 @@ struct AppUpdateTests {
         let stableChecker = AppUpdateChecker(
             currentVersion: "2.2.0",
             preferences: stablePrefs,
+            clock: FakeClockService(),
             fetchAtom: { _ in atomData }
         )
         #expect(await stableChecker.currentState().allowPrerelease == false)
@@ -293,6 +295,7 @@ struct AppUpdateTests {
         let checker = AppUpdateChecker(
             currentVersion: "3.0.0-beta.7",
             preferences: prefs,
+            clock: FakeClockService(),
             fetchAtom: { _ in feedBox.data }
         )
 
@@ -442,6 +445,7 @@ struct AppUpdateTests {
             let checker = AppUpdateChecker(
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
+                clock: FakeClockService(),
                 fetchAtom: { _ in
                     let n = callIndex.increment()
                     if n == 1 {
@@ -489,6 +493,7 @@ struct AppUpdateTests {
             let checker = AppUpdateChecker(
                 currentVersion: "2.2.0",
                 preferences: prefs,
+                clock: FakeClockService(),
                 fetchAtom: { _ in
                     if callIndex.increment() == 1 { return feed }
                     return try await gate.wait()
@@ -525,6 +530,7 @@ struct AppUpdateTests {
         let checker = AppUpdateChecker(
             currentVersion: "3.0.0-beta.11",
             preferences: prefs,
+            clock: FakeClockService(),
             fetchAtom: { _ in
                 if callIndex.increment() == 1 { return feed }
                 return try await gate.wait()
@@ -570,6 +576,7 @@ struct AppUpdateTests {
             let checker = AppUpdateChecker(
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
+                clock: FakeClockService(),
                 fetchAtom: { _ in
                     if callIndex.increment() == 1 { return feed }
                     return try await gate.wait()
@@ -599,6 +606,7 @@ struct AppUpdateTests {
             let checker = AppUpdateChecker(
                 currentVersion: "3.0.0-beta.11",
                 preferences: prefs,
+                clock: FakeClockService(),
                 fetchAtom: { _ in
                     if callIndex.increment() == 1 { return feed }
                     return try await gate.wait()

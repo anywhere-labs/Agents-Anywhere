@@ -20,7 +20,6 @@ import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.security.SecureStore
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.PeripheralKeys
-import dev.agentsanywhere.v3.core.services.SystemClockService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -307,7 +306,7 @@ public data class AccountScopeTransition(
 public class AccountSessionService(
     public val appScope: Scope,
     public val auth: AuthSession,
-    private val clock: ClockService = SystemClockService(),
+    private val clock: ClockService,
     freshMarginMs: Long = AccountSessionStateMachine.DEFAULT_FRESH_MARGIN_MS,
 ) {
     private val lock = Any()

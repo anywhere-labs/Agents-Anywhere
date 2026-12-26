@@ -7,6 +7,8 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
 import dev.agentsanywhere.v3.core.lan.ExistingDeviceSource
 import dev.agentsanywhere.v3.core.lan.LanAntiDetour
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.lan.LanAntiDetourDecision
 import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanCrypto
@@ -441,7 +443,10 @@ class LanModeTest {
         }
         server.start()
         try {
-            val http = LanHttpClient(nowMs = { skewedClientNowMs })
+            val http = LanHttpClient(
+                httpService = OkHttpService.directLan(),
+                clock = FakeClockService(initialNowMs = skewedClientNowMs),
+            )
             val ep = LanEndpoint("127.0.0.1", server.port, "lan")
             val opened = http.openTunnel(
                 endpoint = ep,
@@ -540,10 +545,13 @@ class LanModeTest {
         }
         server.start()
         try {
-            val http = LanHttpClient()
+            val http = LanHttpClient(
+                httpService = OkHttpService.directLan(),
+                clock = FakeClockService(initialNowMs = 1_797_334_000_000L),
+            )
             val prober = LanEndpointProber(http)
             val idStore = ClientIdentityStore(InMemorySecureStore())
-            val coord = LanPairingCoordinator(http, prober, idStore)
+            val coord = LanPairingCoordinator(http, prober, idStore, FakeClockService())
 
             // (a) Anti-detour blocks when cloud_device_id is already in cloud list
             val existingCloud = listOf(
@@ -736,6 +744,7 @@ class LanModeTest {
             issuer = issuer,
             trustStore = TrustStore(secure),
             identityStore = ClientIdentityStore(secure),
+            clock = FakeClockService(),
             lanRouteResolver = chainedResolver,
         )
         assertFailsWith<PermissionDeniedException> {
@@ -748,7 +757,7 @@ class LanModeTest {
     @Test
     fun lanPeerStoreAndCleartextControlPolicy() {
         val secure = InMemorySecureStore()
-        val store = LanPeerStore(secure)
+        val store = LanPeerStore(secure, FakeClockService())
         val kp = E2EKeyPair.generate()
         store.upsert(
             LanPeerRecord(
@@ -773,7 +782,7 @@ class LanModeTest {
         assertFalse(ControlHttpClient.isCleartextControlHostAllowed("v3.agents-anywhere.com"))
         assertFalse(ControlHttpClient.isCleartextControlHostAllowed("192.168.1.42"))
 
-        val client = ControlHttpClient.defaultOkHttpClient()
+        val client = OkHttpService.defaultControlOkHttpClient()
         assertFailsWith<IOException> {
             client.newCall(Request.Builder().url("http://v3.agents-anywhere.com/api/control/health").build()).execute()
         }
@@ -907,6 +916,7 @@ class LanModeTest {
             issuer = issuer,
             trustStore = TrustStore(secure),
             identityStore = ClientIdentityStore(secure),
+            clock = FakeClockService(),
             lanRouteResolver = resolver,
         )
 

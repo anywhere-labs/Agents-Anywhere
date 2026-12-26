@@ -8,7 +8,8 @@ import UIKit
 extension AppModel {
     static func makeTelemetryReporter(
         auth: AuthSession,
-        config: any LocalConfigDomain
+        config: any LocalConfigDomain,
+        clock: any ClockService
     ) -> TelemetryReporter {
         let idiom = UIDevice.current.userInterfaceIdiom
         let formFactor: TelemetryFormFactor = switch idiom {
@@ -17,17 +18,21 @@ extension AppModel {
         default: .unknown
         }
         let systemName = idiom == .pad ? "iPadOS" : "iOS"
+        let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         return TelemetryReporter(
             preferences: LocalConfigTelemetryPreferencesStore(config: config),
             getServerURL: { [auth] in
                 await auth.serverURL?.absoluteString
             },
+            httpService: URLSessionHttpService.ephemeralAnonymous(),
+            clock: clock,
             channel: AppChannelConfig.current.channel,
             platform: "ios",
             appVersion: Self.currentAppVersion,
-            osVersion: TelemetryReporter.defaultOSVersion(systemName: systemName),
+            osVersion: TelemetryReporter.defaultOSVersion(systemName: systemName, majorVersion: majorVersion),
             webviewMajor: nil,
-            formFactor: formFactor
+            formFactor: formFactor,
+            envProvider: { ProcessInfo.processInfo.environment }
         )
     }
 

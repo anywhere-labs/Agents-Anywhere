@@ -1460,7 +1460,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     ) {
         guard !payloads.isEmpty else { return }
         overlays.presentToast(message: "正在上传 \(payloads.count) 个文件…", tone: "info")
-        let uploader = AttachmentTransferService(auth: model.auth, tunnels: model.tunnels)
+        let uploader = AttachmentTransferService(
+            auth: model.auth,
+            tunnels: model.tunnels,
+            httpService: model.httpService,
+            clock: model.clockService
+        )
         Task { [weak self] in
             guard let self else { return }
             var succeeded = 0

@@ -32,6 +32,9 @@ public interface ClockService {
     public suspend fun sleep(ms: Long, scope: Scope? = null)
 }
 
+/** Formats [ClockService.nowMs] as an RFC-3339 / ISO-8601 UTC timestamp string. */
+public fun ClockService.nowIso(): String = java.time.Instant.ofEpochMilli(nowMs()).toString()
+
 public class SystemClockService : ClockService {
     override fun nowMs(): Long = System.currentTimeMillis()
 

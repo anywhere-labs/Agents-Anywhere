@@ -11,7 +11,6 @@
 // - Keep receipt/channel classification in pure helpers so `swift test` covers it on macOS/Linux.
 
 import Foundation
-import StoreKit
 
 /// Distribution channel of the running iOS binary, used to pick an App Store–policy-compliant
 /// update destination (never downloads or side-loads IPA files).
@@ -49,24 +48,6 @@ public enum AppInstallChannel: String, Sendable, Equatable, Hashable {
         default:
             return .direct
         }
-    }
-
-    /// Detects the live install channel via StoreKit 2 `AppTransaction.shared` (read-only,
-    /// never triggers an Apple ID login prompt).
-    public static func detectCurrentApp() async -> AppInstallChannel {
-        #if targetEnvironment(simulator)
-        return .direct
-        #else
-        do {
-            let result = try await AppTransaction.shared
-            switch result {
-            case .verified(let tx), .unverified(let tx, _):
-                return fromStoreKitEnvironment(tx.environment.rawValue)
-            }
-        } catch {
-            return .direct
-        }
-        #endif
     }
 }
 
@@ -261,10 +242,52 @@ public actor AppUpdateChecker {
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
+        httpService: any HttpService,
+        clock: any ClockService,
+        periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha
+    ) {
+        self.init(
+            currentVersion: currentVersion,
+            atomFeedURL: atomFeedURL,
+            preferences: preferences,
+            periodicInterval: periodicInterval,
+            alphaOnly: alphaOnly,
+            now: { clock.nowDate() },
+            fetchAtom: { url in
+                try await Self.fetchAtom(url, via: httpService)
+            }
+        )
+    }
+
+    public init(
+        currentVersion: String,
+        atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
         periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
         alphaOnly: Bool = AppChannelConfig.current.isAlpha,
-        now: @escaping Clock = Date.init,
-        fetchAtom: FetchAtomHandler? = nil
+        clock: any ClockService,
+        fetchAtom: @escaping FetchAtomHandler
+    ) {
+        self.init(
+            currentVersion: currentVersion,
+            atomFeedURL: atomFeedURL,
+            preferences: preferences,
+            periodicInterval: periodicInterval,
+            alphaOnly: alphaOnly,
+            now: { clock.nowDate() },
+            fetchAtom: fetchAtom
+        )
+    }
+
+    public init(
+        currentVersion: String,
+        atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
+        preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
+        periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha,
+        now: @escaping Clock,
+        fetchAtom: @escaping FetchAtomHandler
     ) {
         let trimmedVersion = currentVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         self.currentVersion = trimmedVersion
@@ -273,7 +296,7 @@ public actor AppUpdateChecker {
         self.periodicInterval = periodicInterval
         self.alphaOnly = alphaOnly
         self.now = now
-        self.fetchAtom = fetchAtom ?? Self.defaultFetchAtom
+        self.fetchAtom = fetchAtom
 
         let defaultPrerelease = alphaOnly
             ? true
@@ -641,16 +664,17 @@ public actor AppUpdateChecker {
         return trimmed.lowercased()
     }
 
-    private static func defaultFetchAtom(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 12
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/atom+xml, application/xml, text/xml, */*", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw AppUpdateError.httpStatus(http.statusCode)
+    private static func fetchAtom(_ url: URL, via httpService: any HttpService) async throws -> Data {
+        let req = HttpRequest(
+            method: "GET",
+            url: url.absoluteString,
+            headers: ["Accept": "application/atom+xml, application/xml, text/xml, */*"],
+            timeoutMs: 12_000
+        )
+        let response = try await httpService.request(req)
+        guard response.isSuccessful else {
+            throw AppUpdateError.httpStatus(response.status)
         }
-        return data
+        return response.body
     }
 }

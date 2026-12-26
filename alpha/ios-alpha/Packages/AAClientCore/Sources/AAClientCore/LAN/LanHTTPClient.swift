@@ -1,5 +1,5 @@
 // Direct LAN/VPN HTTP JSON client (`/lan/hello`, `/lan/pair/*`, `/lan/tunnel/open`)
-// with proxy-bypassing `URLSession` transport and automatic `timestamp_skew` clock calibration.
+// over injected `HttpService` / `LanHTTPTransport` with automatic `timestamp_skew` clock calibration.
 
 import Foundation
 
@@ -26,23 +26,15 @@ public protocol LanHTTPTransport: Sendable {
     ) async throws -> LanHTTPResponse
 }
 
-/// Direct-dial `URLSession` transport for LAN/VPN HTTP calls.
-/// Sets `connectionProxyDictionary = [:]` so system HTTP/SOCKS proxies configured for internet traffic
-/// never hijack local LAN or Tailscale/WireGuard VPN endpoints.
-public final class URLSessionLanHTTPTransport: LanHTTPTransport, @unchecked Sendable {
-    private let session: URLSession
+/// `HttpService`-backed transport for LAN/VPN HTTP calls.
+/// Platform roots compose this with `URLSessionHttpService.directLan()` and `SystemClockService()`.
+public final class HttpServiceLanHTTPTransport: LanHTTPTransport, Sendable {
+    private let httpService: any HttpService
+    private let clock: any ClockService
 
-    public init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.waitsForConnectivity = false
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        #if os(iOS) || os(macOS) || os(tvOS) || os(visionOS)
-        config.connectionProxyDictionary = [:]
-        #endif
-        self.session = URLSession(configuration: config)
+    public init(httpService: any HttpService, clock: any ClockService) {
+        self.httpService = httpService
+        self.clock = clock
     }
 
     public func send(
@@ -55,27 +47,26 @@ public final class URLSessionLanHTTPTransport: LanHTTPTransport, @unchecked Send
     ) async throws -> LanHTTPResponse {
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         let urlString = "\(LanCrypto.formatHTTPOrigin(host: host, port: port))\(normalizedPath)"
-        guard let url = URL(string: urlString) else {
+        guard URL(string: urlString) != nil else {
             throw LanError(.invalidEndpoints, "无效的内网地址：\(urlString)")
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.timeoutInterval = max(0.3, Double(timeoutMs) / 1000.0)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        var headers: [String: String] = ["Accept": "application/json"]
+        if body != nil {
+            headers["Content-Type"] = "application/json; charset=utf-8"
         }
+        let req = HttpRequest(
+            method: method,
+            url: urlString,
+            headers: headers,
+            body: body,
+            timeoutMs: Int64(max(300, timeoutMs))
+        )
 
-        let started = ContinuousClock.now
-        let (data, response) = try await session.data(for: request)
-        let elapsed = started.duration(to: .now)
-        let latencyMs = max(0, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
-        guard let http = response as? HTTPURLResponse else {
-            throw LanError(.httpError, "收到无效的 HTTP 响应")
-        }
-        return LanHTTPResponse(statusCode: http.statusCode, data: data, latencyMs: latencyMs)
+        let startedMs = clock.monotonicMs()
+        let response = try await httpService.request(req)
+        let latencyMs = Int(max(0, clock.monotonicMs() - startedMs))
+        return LanHTTPResponse(statusCode: response.status, data: response.body, latencyMs: latencyMs)
     }
 }
 
@@ -150,9 +141,16 @@ private struct LanHTTPErrorEnvelope: Decodable {
 /// Typed client for all `LanGateway` HTTP endpoints (Spec §5).
 public struct LanHTTPClient: Sendable {
     public let transport: any LanHTTPTransport
+    public let clock: any ClockService
 
-    public init(transport: any LanHTTPTransport = URLSessionLanHTTPTransport()) {
+    public init(transport: any LanHTTPTransport, clock: any ClockService) {
         self.transport = transport
+        self.clock = clock
+    }
+
+    public init(httpService: any HttpService, clock: any ClockService) {
+        self.transport = HttpServiceLanHTTPTransport(httpService: httpService, clock: clock)
+        self.clock = clock
     }
 
     public func fetchHello(
@@ -276,13 +274,14 @@ public struct LanHTTPClient: Sendable {
         clientPrivateKey: String,
         clientPublicKey: String,
         initialClockOffsetMs: Int64 = 0,
-        nowMsProvider: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) },
+        nowMsProvider: (@Sendable () -> Int64)? = nil,
         timeoutMs: Int = 8_000
     ) async throws -> (response: LanTunnelOpenResponse, updatedClockOffsetMs: Int64) {
+        let resolveNowMs: @Sendable () -> Int64 = nowMsProvider ?? { [clock] in clock.nowMs() }
         var clockOffsetMs = initialClockOffsetMs
 
         for attempt in 0..<2 {
-            let nowMs = nowMsProvider()
+            let nowMs = resolveNowMs()
             let timestampMs = nowMs + clockOffsetMs
             let nonce = LanCrypto.generateTunnelNonce()
             let proof = try LanCrypto.computeTunnelProof(
@@ -330,7 +329,7 @@ public struct LanHTTPClient: Sendable {
                lanErr.code == .timestampSkew,
                let serverTimeMs = lanErr.serverTimeMs
             {
-                clockOffsetMs = serverTimeMs - nowMsProvider()
+                clockOffsetMs = serverTimeMs - resolveNowMs()
                 continue
             }
             throw err

@@ -103,6 +103,7 @@ class AccountLifecycleCoordinatorTest {
             DeviceTopologyService(appScope = appScope, accountSession = accountSessionService) { FakeRpc() }
         val control = ControlPlaneClient(
             auth = auth,
+            clock = fakeClock,
             accessTokenProvider = { force -> accountSessionService.validAccessToken(forceRefresh = force) },
         )
 

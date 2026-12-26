@@ -13,6 +13,7 @@ import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.PairedClientInfo
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -92,6 +93,7 @@ class DeviceSharingTest {
             issuer = dummyIssuer,
             trustStore = TrustStore(store),
             identityStore = ClientIdentityStore(store),
+            clock = FakeClockService(),
             userDisplayNameProvider = { longName },
         )
         val meta = pool.clientMetadata()
@@ -102,6 +104,7 @@ class DeviceSharingTest {
             issuer = dummyIssuer,
             trustStore = TrustStore(store),
             identityStore = ClientIdentityStore(store),
+            clock = FakeClockService(),
             userDisplayNameProvider = { "   " },
         )
         assertNull(blankPool.clientMetadata()[DeviceTunnelPool.CLIENT_USER_NAME_METADATA_KEY])

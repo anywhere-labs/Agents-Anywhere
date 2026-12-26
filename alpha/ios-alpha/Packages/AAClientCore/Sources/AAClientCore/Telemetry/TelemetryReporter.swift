@@ -6,8 +6,8 @@
 //   `device_id`, `device_name`, `hostname`, paths, prompts, titles, or custom agent names.
 // - Monthly UTC rotating 32-hex `anon_id` stored via `LocalConfigDomain` (`telemetry.anon_id`),
 //   completely independent of any user or device identity.
-// - Sends ONLY to the currently configured control server (`${serverUrl}/telemetry/batch`) using an
-//   ephemeral `URLSessionConfiguration`, and silently swallows 404/422/5xx/offline failures.
+// - Sends ONLY to the currently configured control server (`${serverUrl}/telemetry/batch`) via an
+//   injected anonymous `HttpService` / `TelemetryHTTPTransport`, silently swallowing failures.
 
 import CryptoKit
 import Foundation
@@ -268,7 +268,7 @@ public final class LocalConfigTelemetryPreferencesStore: TelemetryPreferencesSto
         }
     }
 
-    public func getOrRotateAnonID(now: Date = Date()) -> String {
+    public func getOrRotateAnonID(now: Date) -> String {
         let currentMonth = TelemetryReporter.utcYearMonth(from: now)
         return lock.withLock {
             let storedID = config.get(ClientConfigKeys.telemetryAnonID)
@@ -291,30 +291,44 @@ public protocol TelemetryHTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, URLResponse)
 }
 
-/// Ephemeral `URLSession` transport with cookies, credential storage, and caching completely disabled.
-public final class EphemeralTelemetryHTTPTransport: TelemetryHTTPTransport, @unchecked Sendable {
-    private let session: URLSession
+/// `HttpService`-backed telemetry transport.
+/// Platform roots compose this with `URLSessionHttpService.ephemeralAnonymous(...)`.
+public final class HttpServiceTelemetryTransport: TelemetryHTTPTransport, Sendable {
+    private let httpService: any HttpService
 
-    public init(timeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds) {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.timeoutIntervalForRequest = max(1, timeoutSeconds)
-        config.timeoutIntervalForResource = max(2, timeoutSeconds + 2)
-        config.httpAdditionalHeaders = nil
-        self.session = URLSession(configuration: config)
-    }
-
-    deinit {
-        session.invalidateAndCancel()
+    public init(httpService: any HttpService) {
+        self.httpService = httpService
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        try await session.data(for: request)
+        guard let url = request.url else {
+            throw URLError(.badURL)
+        }
+        var headers = request.allHTTPHeaderFields ?? [:]
+        // Defense in depth: strip auth/cookie headers before leaving telemetry transport.
+        headers = headers.filter { key, _ in
+            let lower = key.lowercased()
+            return lower != "authorization" && lower != "cookie"
+        }
+        let timeoutMs: Int64? = request.timeoutInterval > 0
+            ? Int64((request.timeoutInterval * 1000.0).rounded())
+            : nil
+        let httpReq = HttpRequest(
+            method: request.httpMethod ?? "POST",
+            url: url.absoluteString,
+            headers: headers,
+            body: request.httpBody,
+            timeoutMs: timeoutMs,
+            followRedirects: false
+        )
+        let response = try await httpService.request(httpReq)
+        let urlResp = HTTPURLResponse(
+            url: url,
+            statusCode: response.status,
+            httpVersion: "HTTP/1.1",
+            headerFields: response.headers
+        ) ?? URLResponse(url: url, mimeType: nil, expectedContentLength: response.body.count, textEncodingName: nil)
+        return (response.body, urlResp)
     }
 }
 
@@ -342,15 +356,49 @@ public actor TelemetryReporter {
     public init(
         preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
         getServerURL: @escaping @Sendable () async -> String?,
-        transport: (any TelemetryHTTPTransport)? = nil,
+        httpService: any HttpService,
+        clock: any ClockService,
         channel: String = AppChannelConfig.current.channel,
         platform: String = "ios",
         appVersion: String = "unknown",
-        osVersion: String = TelemetryReporter.defaultOSVersion(),
+        osVersion: String = "unknown",
         webviewMajor: Int? = nil,
         formFactor: TelemetryFormFactor = .unknown,
-        envProvider: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
-        nowProvider: @escaping @Sendable () -> Date = { Date() },
+        envProvider: @escaping @Sendable () -> [String: String] = { [:] },
+        flushIntervalSeconds: TimeInterval = TelemetryContract.defaultFlushIntervalSeconds,
+        requestTimeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds,
+        activeDedupIntervalSeconds: TimeInterval = TelemetryContract.defaultActiveDedupIntervalSeconds
+    ) {
+        self.init(
+            preferences: preferences,
+            getServerURL: getServerURL,
+            transport: HttpServiceTelemetryTransport(httpService: httpService),
+            channel: channel,
+            platform: platform,
+            appVersion: appVersion,
+            osVersion: osVersion,
+            webviewMajor: webviewMajor,
+            formFactor: formFactor,
+            envProvider: envProvider,
+            nowProvider: { clock.nowDate() },
+            flushIntervalSeconds: flushIntervalSeconds,
+            requestTimeoutSeconds: requestTimeoutSeconds,
+            activeDedupIntervalSeconds: activeDedupIntervalSeconds
+        )
+    }
+
+    public init(
+        preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
+        getServerURL: @escaping @Sendable () async -> String?,
+        transport: any TelemetryHTTPTransport,
+        channel: String = AppChannelConfig.current.channel,
+        platform: String = "ios",
+        appVersion: String = "unknown",
+        osVersion: String = "unknown",
+        webviewMajor: Int? = nil,
+        formFactor: TelemetryFormFactor = .unknown,
+        envProvider: @escaping @Sendable () -> [String: String] = { [:] },
+        nowProvider: @escaping @Sendable () -> Date,
         flushIntervalSeconds: TimeInterval = TelemetryContract.defaultFlushIntervalSeconds,
         requestTimeoutSeconds: TimeInterval = TelemetryContract.defaultRequestTimeoutSeconds,
         activeDedupIntervalSeconds: TimeInterval = TelemetryContract.defaultActiveDedupIntervalSeconds
@@ -358,7 +406,7 @@ public actor TelemetryReporter {
         self.preferences = preferences
         self.getServerURL = getServerURL
         let clampedTimeout = max(0.5, requestTimeoutSeconds)
-        self.transport = transport ?? EphemeralTelemetryHTTPTransport(timeoutSeconds: clampedTimeout)
+        self.transport = transport
         self.channel = Self.normalizeChannel(channel)
         self.platform = platform
         self.appVersion = Self.sanitizeShortVersion(appVersion)
@@ -411,7 +459,7 @@ public actor TelemetryReporter {
     }
 
     public static func isTelemetryDisabledByEnv(
-        _ env: [String: String] = ProcessInfo.processInfo.environment
+        _ env: [String: String]
     ) -> Bool {
         if let aaRaw = env["AA_TELEMETRY"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !aaRaw.isEmpty,
@@ -449,7 +497,7 @@ public actor TelemetryReporter {
 
     public static func defaultOSVersion(
         systemName: String = "iOS",
-        majorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        majorVersion: Int
     ) -> String {
         let safePrefix = sanitizeShortVersion(systemName)
         guard majorVersion > 0 else { return safePrefix }

@@ -24,6 +24,14 @@ public extension ClockService {
     func sleep(ms: Int64) async throws {
         try await sleep(ms: ms, scope: nil)
     }
+
+    func nowDate() -> Date {
+        Date(timeIntervalSince1970: Double(nowMs()) / 1000.0)
+    }
+
+    func nowISO8601() -> String {
+        ISO8601DateFormatter().string(from: nowDate())
+    }
 }
 
 public final class SystemClockService: ClockService, Sendable {

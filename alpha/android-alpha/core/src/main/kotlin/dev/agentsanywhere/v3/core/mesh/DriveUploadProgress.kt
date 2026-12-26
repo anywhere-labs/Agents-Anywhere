@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
+import dev.agentsanywhere.v3.core.services.ClockService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -10,9 +11,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okhttp3.MediaType
-import okhttp3.RequestBody
-import okio.BufferedSink
 import java.net.URLEncoder
 import kotlin.math.roundToLong
 
@@ -151,11 +149,12 @@ object DriveUploadProtocol {
 class ThrottledDriveProgressReporter(
     totalBytes: Long,
     private val scope: CoroutineScope,
+    private val clock: ClockService,
     private val send: suspend (DriveProgressReportPayload) -> Unit,
     intervalMs: Long = DEFAULT_INTERVAL_MS,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val onError: (Throwable) -> Unit = {},
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     private val intervalMs: Long = intervalMs.coerceAtLeast(50L)
     private val totalBytes: Long = totalBytes.coerceAtLeast(0L)
     private val lock = Any()
@@ -265,36 +264,5 @@ class ThrottledDriveProgressReporter(
 
     companion object {
         const val DEFAULT_INTERVAL_MS: Long = 1000L
-    }
-}
-
-/**
- * Chunked OkHttp [RequestBody] that streams [bytes] in [chunkSizeBytes] slices and invokes
- * [onBytesWritten] monotonically after each chunk so presigned S3 PUT progress can be reported live.
- */
-class ProgressReportingRequestBody(
-    private val bytes: ByteArray,
-    private val mediaType: MediaType?,
-    private val chunkSizeBytes: Int = DEFAULT_CHUNK_SIZE_BYTES,
-    private val onBytesWritten: (Long) -> Unit,
-) : RequestBody() {
-    override fun contentType(): MediaType? = mediaType
-    override fun contentLength(): Long = bytes.size.toLong()
-
-    override fun writeTo(sink: BufferedSink) {
-        val total = bytes.size
-        var offset = 0
-        val step = chunkSizeBytes.coerceAtLeast(1024)
-        while (offset < total) {
-            val count = minOf(step, total - offset)
-            sink.write(bytes, offset, count)
-            sink.flush()
-            offset += count
-            onBytesWritten(offset.toLong())
-        }
-    }
-
-    companion object {
-        const val DEFAULT_CHUNK_SIZE_BYTES: Int = 32 * 1024
     }
 }

@@ -14,6 +14,7 @@ import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.push.LiveUpdateMultiState
 import dev.agentsanywhere.v3.core.push.LiveUpdatePlanner
 import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushCoordinator
@@ -147,7 +148,7 @@ class NotificationAndLiveUpdateCoordinatorTest {
         override var privacyConsented: Boolean = false
         override var pinnedLiveUpdateKey: String? = null
 
-        override val manualInterrupts: ManualInterruptTracker = ManualInterruptTracker()
+        override val manualInterrupts: ManualInterruptTracker = ManualInterruptTracker(clock = FakeClockService())
         override val watchNotificationTracker: SessionWatchNotificationTracker = SessionWatchNotificationTracker()
 
         val e2eeDeviceIds = mutableSetOf<String>()

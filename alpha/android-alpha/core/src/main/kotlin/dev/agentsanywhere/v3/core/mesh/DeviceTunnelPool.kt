@@ -78,6 +78,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import dev.agentsanywhere.v3.core.services.ClockService
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -274,9 +275,9 @@ class DeviceTunnelPool(
     private val issuer: TunnelIssuer,
     private val trustStore: TrustStore,
     private val identityStore: ClientIdentityStore,
+    private val clock: ClockService,
     private val okHttpClient: OkHttpClient? = null,
     private val meshFactory: ((String, MeshOptions) -> Mesh)? = null,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val userDisplayNameProvider: () -> String? = { null },
     private val lanRouteResolver: LanDeviceRouteResolver? = null,
     private val lanHttpClient: LanHttpClient? = null,
@@ -284,6 +285,7 @@ class DeviceTunnelPool(
     private val lanMeshHttpClient: OkHttpClient? = null,
     private val onConnectionResult: ((connection: String, outcome: String, latencyMs: Long, error: Throwable?) -> Unit)? = null,
 ) {
+    private fun nowMs(): Long = clock.nowMs()
     data class PooledTunnel(
         val id: String = UUID.randomUUID().toString(),
         val rpc: MeshCallRpc,
@@ -647,7 +649,9 @@ class DeviceTunnelPool(
     }
 
     private suspend fun openDirectLanTunnel(record: LanPeerRecord): PooledTunnel {
-        val http = lanHttpClient ?: LanHttpClient()
+        val http = requireNotNull(lanHttpClient) {
+            "LanHttpClient must be injected into DeviceTunnelPool when direct LAN routing is used"
+        }
         val prober = lanProber ?: LanEndpointProber(http)
         val deviceId = record.peerDeviceId
         val probe = prober.probe(

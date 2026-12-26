@@ -263,10 +263,24 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     private var stopped: Bool = false
     private var activeTask: Task<Void, Never>?
 
+    public convenience init(
+        totalBytes: Int,
+        clock: any ClockService,
+        intervalMs: Int64 = 1000,
+        send: @escaping SendHandler
+    ) {
+        self.init(
+            totalBytes: totalBytes,
+            intervalMs: intervalMs,
+            nowMs: { clock.monotonicMs() },
+            send: send
+        )
+    }
+
     public init(
         totalBytes: Int,
         intervalMs: Int64 = 1000,
-        nowMs: @escaping Clock = { Int64(Date().timeIntervalSince1970 * 1000) },
+        nowMs: @escaping Clock,
         send: @escaping SendHandler
     ) {
         self.totalBytes = max(0, totalBytes)
@@ -376,24 +390,6 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     }
 }
 
-private final class UploadProgressTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let reporter: ThrottledDriveUploadProgressReporter
-
-    init(reporter: ThrottledDriveUploadProgressReporter) {
-        self.reporter = reporter
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didSendBodyData bytesSent: Int64,
-        totalBytesSent: Int64,
-        totalBytesExpectedToSend: Int64
-    ) {
-        reporter.report(sentBytes: Int(max(0, totalBytesSent)), phase: .uploading)
-    }
-}
-
 public enum AttachmentCrypto {
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -442,19 +438,22 @@ public actor AttachmentTransferService {
 
     private let auth: AuthSession
     private let tunnels: DeviceTunnelPool
+    private let httpService: any HttpService
+    private let clock: any ClockService
     private let inlineMaxBytes: Int
-    private let urlSession: URLSession
 
     public init(
         auth: AuthSession,
         tunnels: DeviceTunnelPool,
-        inlineMaxBytes: Int = defaultInlineMaxBytes,
-        urlSession: URLSession = .shared
+        httpService: any HttpService,
+        clock: any ClockService,
+        inlineMaxBytes: Int = defaultInlineMaxBytes
     ) {
         self.auth = auth
         self.tunnels = tunnels
+        self.httpService = httpService
+        self.clock = clock
         self.inlineMaxBytes = inlineMaxBytes
-        self.urlSession = urlSession
     }
 
     private struct PresignedTarget: Decodable {
@@ -481,7 +480,7 @@ public actor AttachmentTransferService {
 
     private func makeProgressReporter(fileID: String, totalBytes: Int) -> ThrottledDriveUploadProgressReporter {
         let auth = self.auth
-        return ThrottledDriveUploadProgressReporter(totalBytes: totalBytes) { payload in
+        return ThrottledDriveUploadProgressReporter(totalBytes: totalBytes, clock: clock) { payload in
             let body = try JSONEncoder().encode(payload)
             _ = try await auth.authenticatedProxyRequest(
                 method: "POST",
@@ -588,22 +587,27 @@ public actor AttachmentTransferService {
         do {
             try Task.checkCancellation()
             // Direct PUT to presigned S3/R2 URL (never goes through control server).
-            guard let putURL = URL(string: created.upload.url) else {
+            guard URL(string: created.upload.url) != nil else {
                 throw ControlHTTPError.invalidServerURL(created.upload.url)
             }
-            var putReq = URLRequest(url: putURL)
-            putReq.httpMethod = "PUT"
-            for (k, v) in created.upload.headers ?? [:] {
-                putReq.setValue(v, forHTTPHeaderField: k)
-            }
-            let delegate = UploadProgressTaskDelegate(reporter: reporter)
-            let (_, putRawResp) = try await urlSession.upload(for: putReq, from: uploadBytes, delegate: delegate)
+            let putReq = HttpRequest(
+                method: "PUT",
+                url: created.upload.url,
+                headers: created.upload.headers ?? [:],
+                body: uploadBytes
+            )
+            let putResp = try await httpService.upload(
+                putReq,
+                onBytesSent: { sent, _ in
+                    reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
+                },
+                scope: nil
+            )
             reporter.stop()
-            guard let putHTTP = putRawResp as? HTTPURLResponse, (200..<300).contains(putHTTP.statusCode) else {
-                let code = (putRawResp as? HTTPURLResponse)?.statusCode ?? 0
-                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(code))")
+            guard putResp.isSuccessful else {
+                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(putResp.status))")
             }
-            let etag = putHTTP.value(forHTTPHeaderField: "ETag")
+            let etag = putResp.header("ETag")
 
             try Task.checkCancellation()
             let completeResp = try await auth.authenticatedProxyRequest(
@@ -689,22 +693,27 @@ public actor AttachmentTransferService {
 
         do {
             try Task.checkCancellation()
-            guard let putURL = URL(string: created.upload.url) else {
+            guard URL(string: created.upload.url) != nil else {
                 throw ControlHTTPError.invalidServerURL(created.upload.url)
             }
-            var putReq = URLRequest(url: putURL)
-            putReq.httpMethod = "PUT"
-            for (k, v) in created.upload.headers ?? [:] {
-                putReq.setValue(v, forHTTPHeaderField: k)
-            }
-            let delegate = UploadProgressTaskDelegate(reporter: reporter)
-            let (_, putRawResp) = try await urlSession.upload(for: putReq, from: data, delegate: delegate)
+            let putReq = HttpRequest(
+                method: "PUT",
+                url: created.upload.url,
+                headers: created.upload.headers ?? [:],
+                body: data
+            )
+            let putResp = try await httpService.upload(
+                putReq,
+                onBytesSent: { sent, _ in
+                    reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
+                },
+                scope: nil
+            )
             reporter.stop()
-            guard let putHTTP = putRawResp as? HTTPURLResponse, (200..<300).contains(putHTTP.statusCode) else {
-                let code = (putRawResp as? HTTPURLResponse)?.statusCode ?? 0
-                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(code))")
+            guard putResp.isSuccessful else {
+                throw ControlHTTPError.network("云盘直传文件失败 (HTTP \(putResp.status))")
             }
-            let etag = putHTTP.value(forHTTPHeaderField: "ETag")
+            let etag = putResp.header("ETag")
 
             try Task.checkCancellation()
             let completeResp = try await auth.authenticatedProxyRequest(

@@ -152,7 +152,11 @@ public final class TunnelDeviceRPC: MeshCallRPC, @unchecked Sendable {
             if classifiedFirst is PairingError {
                 throw classifiedFirst
             }
-            let isRefreshable = DeviceTunnelPool.isRefreshableTunnelError(classifiedFirst, pooled: first)
+            let isRefreshable = DeviceTunnelPool.isRefreshableTunnelError(
+                classifiedFirst,
+                pooled: first,
+                now: pool.clock.nowDate()
+            )
             let shouldRetry = preDispatchOnly
                 ? DeviceTunnelPool.isPreDispatchTunnelError(classifiedFirst)
                 : isRefreshable

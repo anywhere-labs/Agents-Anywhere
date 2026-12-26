@@ -9,7 +9,9 @@ import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.LocalConfigDomain
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateController
@@ -32,6 +34,7 @@ internal class AppUpdateCoordinator(
     private val app: Application,
     private val config: LocalConfigDomain,
     private val appScope: Scope,
+    private val clock: ClockService,
     private val ioDispatcher: CoroutineDispatcher,
     private val isDebugDemoActive: () -> Boolean,
     private val isAppForegrounded: () -> Boolean,
@@ -40,9 +43,13 @@ internal class AppUpdateCoordinator(
     private val onShowToast: (message: String, tone: String, actionLabel: String?, onAction: (() -> Unit)?) -> Unit,
     private val onCopyToClipboard: (String) -> Unit,
 ) {
-    private val appStartedAtMs: Long = System.currentTimeMillis()
+    private val appStartedAtMs: Long = clock.nowMs()
     private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
-    private val appUpdateClient: AppUpdateClient = AppUpdateClient(alphaOnly = AppChannelConfig.current.isAlpha)
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient(
+        httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+        clock = clock,
+        alphaOnly = AppChannelConfig.current.isAlpha,
+    )
     private val initialAppUpdateState: AppUpdateState = AppUpdateState(
         currentVersion = BuildConfig.VERSION_NAME,
         channel = installChannelClassification.channel,
@@ -118,6 +125,7 @@ internal class AppUpdateCoordinator(
         },
         onShowToast = onShowToast,
         onOpenUpdateSheet = { setUpdateSheetOpen(true) },
+        clock = clock,
         onCloseUpdateSheet = { setUpdateSheetOpen(false) },
         isUpdateSheetOpen = isUpdateSheetOpen,
     )

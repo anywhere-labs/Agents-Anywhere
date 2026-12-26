@@ -11,6 +11,10 @@ import dev.agentsanywhere.v3.core.mesh.DriveTransferSourceKind
 import dev.agentsanywhere.v3.core.mesh.DriveUploadAbortReason
 import dev.agentsanywhere.v3.core.mesh.DriveUploadProtocol
 import dev.agentsanywhere.v3.core.mesh.ThrottledDriveProgressReporter
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.HttpResponse
+import dev.agentsanywhere.v3.core.services.MockHttpService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -127,7 +131,10 @@ class DriveUploadProgressTest {
 
     @Test
     fun throttledProgressReporterEnforcesOneSecondIntervalInFlightDedupErrorIsolationAndStop() = runBlocking {
-        val fakeNow = AtomicLong(10_000L)
+        val fakeClock = FakeClockService(initialNowMs = 10_000L, initialMonotonicMs = 10_000L)
+        fun setClockMs(targetMs: Long) {
+            fakeClock.advanceBy(targetMs - fakeClock.monotonicMs())
+        }
         val received = Collections.synchronizedList(mutableListOf<DriveProgressReportPayload>())
         val errors = Collections.synchronizedList(mutableListOf<Throwable>())
         val gate = CompletableDeferred<Unit>()
@@ -141,8 +148,8 @@ class DriveUploadProgressTest {
             val reporter = ThrottledDriveProgressReporter(
                 totalBytes = 5_000_000L,
                 scope = scope,
+                clock = fakeClock,
                 intervalMs = 1000L,
-                nowMs = { fakeNow.get() },
                 onError = { errors.add(it) },
                 send = { payload ->
                     val idx = ++callIndex
@@ -164,14 +171,14 @@ class DriveUploadProgressTest {
             )
 
             // Under 1000ms: throttled
-            fakeNow.set(10_400L)
+            setClockMs(10_400L)
             reporter.report(200_000L)
-            fakeNow.set(10_999L)
+            setClockMs(10_999L)
             reporter.report(400_000L)
             assertEquals(0, received.size)
 
             // At 1000ms: first request fires with 500_000 B/s
-            fakeNow.set(11_000L)
+            setClockMs(11_000L)
             reporter.report(500_000L)
             firstStarted.await()
             assertEquals(1, received.size)
@@ -181,9 +188,9 @@ class DriveUploadProgressTest {
             assertEquals(500_000L, received[0].bytesPerSecond)
 
             // While request #1 is STILL in flight, ticks at 12_000ms and 13_000ms must be skipped!
-            fakeNow.set(12_000L)
+            setClockMs(12_000L)
             reporter.report(1_000_000L)
-            fakeNow.set(13_000L)
+            setClockMs(13_000L)
             reporter.report(1_500_000L)
             assertEquals(1, received.size)
 
@@ -192,7 +199,7 @@ class DriveUploadProgressTest {
             delay(40)
 
             // Next tick at 14_000ms fires request #2, which throws -> silently routed to onError, does NOT crash
-            fakeNow.set(14_000L)
+            setClockMs(14_000L)
             reporter.report(2_000_000L)
             secondDone.await()
             delay(40)
@@ -200,7 +207,7 @@ class DriveUploadProgressTest {
             assertEquals(1, errors.size)
 
             // After error, request #3 still succeeds
-            fakeNow.set(15_000L)
+            setClockMs(15_000L)
             reporter.report(3_000_000L, DriveTransferProgressPhase.COMPLETING)
             thirdDone.await()
             delay(40)
@@ -210,7 +217,7 @@ class DriveUploadProgressTest {
 
             // After stop(), no further requests may be sent
             reporter.stop()
-            fakeNow.set(20_000L)
+            setClockMs(20_000L)
             reporter.report(5_000_000L)
             reporter.flush()
             delay(40)
@@ -279,12 +286,20 @@ class DriveUploadProgressTest {
                 }
             }
 
+            val tickingClock = object : dev.agentsanywhere.v3.core.services.ClockService {
+                override fun nowMs(): Long = fakeNow.addAndGet(60L)
+                override fun monotonicMs(): Long = fakeNow.get()
+                override suspend fun sleep(ms: Long, scope: dev.agentsanywhere.v3.core.scope.Scope?) = Unit
+            }
             val svc1 = AttachmentTransferService(
                 controlHttp = transport1,
                 tunnels = null,
-                httpClient = OkHttpClient(),
+                httpService = MockHttpService { req ->
+                    assertEquals("PUT", req.method)
+                    HttpResponse(status = 200, headers = mapOf("ETag" to "\"etag-mobile-1\""))
+                },
+                clock = tickingClock,
                 progressIntervalMs = 50L,
-                nowMs = { fakeNow.addAndGet(60L) },
                 chunkSizeBytes = 8 * 1024,
             )
             val fileId = svc1.uploadToDriveFolder(
@@ -323,7 +338,12 @@ class DriveUploadProgressTest {
                     ProxiedHttpResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
                 }
             }
-            val svc2 = AttachmentTransferService(controlHttp = transport2, tunnels = null, httpClient = OkHttpClient())
+            val svc2 = AttachmentTransferService(
+                controlHttp = transport2,
+                tunnels = null,
+                httpService = MockHttpService { HttpResponse(status = 500) },
+                clock = FakeClockService(initialNowMs = 1_000L),
+            )
             assertFailsWith<ControlHttpException> {
                 svc2.uploadToDriveFolder("bad.bin", null, ByteArray(16 * 1024), "/")
             }
@@ -346,7 +366,12 @@ class DriveUploadProgressTest {
                     ProxiedHttpResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
                 }
             }
-            val svc3 = AttachmentTransferService(controlHttp = transport3, tunnels = null, httpClient = OkHttpClient())
+            val svc3 = AttachmentTransferService(
+                controlHttp = transport3,
+                tunnels = null,
+                httpService = OkHttpService(OkHttpClient()),
+                clock = FakeClockService(initialNowMs = 1_000L),
+            )
             val job = launch(Dispatchers.IO) {
                 svc3.uploadToDriveFolder("cancel.bin", null, ByteArray(16 * 1024), "/")
             }

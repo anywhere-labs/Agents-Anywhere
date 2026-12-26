@@ -8,6 +8,7 @@ import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.config.LocalConfigService
 import dev.agentsanywhere.v3.core.push.ChannelPolicyEvaluator
 import dev.agentsanywhere.v3.core.push.ChannelPolicyInput
+import dev.agentsanywhere.v3.core.services.SystemClockService
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
 import dev.agentsanywhere.v3.core.push.NotificationEventId
 import dev.agentsanywhere.v3.core.push.NotificationEventType
@@ -239,7 +240,7 @@ object NotificationPrefsStore {
  * Process-wide bridge connecting `AAJPushMessageReceiver`, `MainActivity`, `LiveUpdateManager`, and `AppState`.
  */
 object PushRuntimeBridge {
-    val dedup = NotificationEventDedup()
+    val dedup = NotificationEventDedup(clockService = SystemClockService())
     val pendingDestinations = PendingPushDestinationQueue()
 
     @Volatile private var attachedSnapshot: PushRuntimeSnapshot? = null

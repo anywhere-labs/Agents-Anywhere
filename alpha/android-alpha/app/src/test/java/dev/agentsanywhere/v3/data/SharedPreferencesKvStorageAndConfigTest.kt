@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.data
 
 import android.content.SharedPreferences
+import dev.agentsanywhere.v3.core.composer.ComposerDraftStore
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
 import dev.agentsanywhere.v3.core.config.ConfigScope
 import dev.agentsanywhere.v3.core.config.LocalConfigService
@@ -244,5 +245,53 @@ class SharedPreferencesKvStorageAndConfigTest {
         assertTrue(restoredNotifs.onlyWhenBackground)
 
         boot2Scope.disposeAsync()
+    }
+
+    @Test
+    fun composerDraftStoreMigratesLegacyDraftsPrefsOnceAndPreservesNewerDrafts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val mainPrefs = FakeSharedPreferences()
+        val legacyDrafts = FakeSharedPreferences().apply {
+            edit()
+                .putString("new_session", "legacy new draft")
+                .putString("conv:dev1:ses1", "legacy conv draft")
+                .apply()
+        }
+
+        val scope1 = Scope.root("drafts-boot1", dispatcher = dispatcher)
+        val storage = SharedPreferencesKvStorage(mainPrefs, ioDispatcher = dispatcher)
+        val config1 = LocalConfigService(
+            storage = storage,
+            appScope = scope1,
+            migrations = AndroidConfigMigrations.all(),
+            ioDispatcher = dispatcher,
+        ).also { it.hydrate() }
+
+        // Pre-existing canonical draft must NOT be overwritten by legacy draft migration.
+        val drafts1 = ComposerDraftStore(config1)
+        drafts1.save("new_session", "newer canonical draft")
+        AndroidConfigMigrations.migrateLegacyDraftsFromPrefsIfNeeded(legacyDrafts, config1)
+
+        assertEquals("newer canonical draft", drafts1.load("new_session"))
+        assertEquals("legacy conv draft", drafts1.load("conv:dev1:ses1"))
+        assertTrue(config1.get(AndroidConfigKeys.legacyDraftsMigrated))
+
+        // Clearing a draft removes it durably; second boot does NOT re-import from legacyPrefs.
+        drafts1.clear("conv:dev1:ses1")
+        scope1.dispose()
+
+        val scope2 = Scope.root("drafts-boot2", dispatcher = dispatcher)
+        val config2 = LocalConfigService(
+            storage = SharedPreferencesKvStorage(mainPrefs, ioDispatcher = dispatcher),
+            appScope = scope2,
+            migrations = AndroidConfigMigrations.all(),
+            ioDispatcher = dispatcher,
+        ).also { it.hydrate() }
+        AndroidConfigMigrations.migrateLegacyDraftsFromPrefsIfNeeded(legacyDrafts, config2)
+        val drafts2 = ComposerDraftStore(config2)
+        assertEquals("newer canonical draft", drafts2.load("new_session"))
+        assertEquals("", drafts2.load("conv:dev1:ses1"))
+
+        scope2.dispose()
     }
 }

@@ -18,7 +18,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.OkHttpClient
 import java.util.UUID
 
 @Serializable
@@ -50,29 +49,27 @@ sealed interface AuthState {
  */
 class AuthSession(
     private val secureStore: SecureStore,
-    private val httpClientFactory: (String) -> ControlHttpClient = { url -> ControlHttpClient(url) },
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val httpClientFactory: (String) -> ControlHttpClient,
+    private val clock: ClockService,
     private val storageKey: String = DEFAULT_STORAGE_KEY,
-    private val clock: ClockService? = null,
     private val secretStoreService: SecretStoreService? = null,
 ) {
     constructor(
         secureStore: SecureStore,
         httpService: HttpService,
-        clock: ClockService? = null,
+        clock: ClockService,
         secretStoreService: SecretStoreService? = null,
         storageKey: String = DEFAULT_STORAGE_KEY,
     ) : this(
         secureStore = secureStore,
         httpClientFactory = { url -> ControlHttpClient(url, httpService) },
-        nowMs = { clock?.nowMs() ?: System.currentTimeMillis() },
-        storageKey = storageKey,
         clock = clock,
+        storageKey = storageKey,
         secretStoreService = secretStoreService,
     )
 
     private val refreshMutex = Mutex()
-    private fun currentNowMs(): Long = clock?.nowMs() ?: nowMs()
+    private fun currentNowMs(): Long = clock.nowMs()
 
     @Volatile private var accessToken: String? = null
     @Volatile private var accessExpiresAtMs: Long = 0L
@@ -499,9 +496,6 @@ class AuthSession(
             get() = dev.agentsanywhere.v3.core.AppChannelConfig.current.oidcRedirectUri
         private const val CLIENT_ID_PREFIX = "aa.v3.client_id."
         private const val FRESH_MARGIN_MS = 60_000L
-
-        fun withOkHttp(secureStore: SecureStore, okHttpClient: OkHttpClient): AuthSession =
-            AuthSession(secureStore = secureStore, httpClientFactory = { url -> ControlHttpClient(url, okHttpClient) })
 
         /**
          * Resolves peripheral services ([PeripheralKeys.http], [PeripheralKeys.clock],

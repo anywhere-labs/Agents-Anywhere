@@ -92,7 +92,7 @@ public actor AuthSession {
         store: any SecretStore,
         identity: ClientIdentityStore,
         httpService: any HttpService,
-        clock: any ClockService = SystemClockService(),
+        clock: any ClockService,
         secretStoreService: (any SecretStoreService)? = nil
     ) {
         self.store = store
@@ -107,16 +107,6 @@ public actor AuthSession {
             self.user = saved.user
             self.refreshToken = saved.refreshToken
         }
-    }
-
-    public init(store: any SecretStore, identity: ClientIdentityStore, urlSession: URLSession = .shared) {
-        self.init(
-            store: store,
-            identity: identity,
-            httpService: URLSessionHttpService(session: urlSession),
-            clock: SystemClockService(),
-            secretStoreService: LegacySecretStoreAdapter(store: store)
-        )
     }
 
     /// Resolves peripheral services (`PeripheralKeys.http`, `PeripheralKeys.clock`, optional

@@ -212,6 +212,7 @@ internal class SettingsPreferencesCoordinator(
         SubscriptionUsageStore(
             scope = detachedUsageScope,
             cacheStore = store,
+            clockService = state.peripheralServices.clock,
             fetcher = { deviceId, agentId, refresh ->
                 val boundAccount = state.accountScope
                 val res = fetchSubscriptionUsage(deviceId, agentId, refresh)

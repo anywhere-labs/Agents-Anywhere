@@ -138,10 +138,17 @@ internal class AppStateAccountLifecycleHost(
         }
         accountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
         state.wireTunnelPoolRevocation()
-        state.sasCoordinator = SasPairingCoordinator(state.control, state.identityStore, state.trustStore)
+        state.sasCoordinator = SasPairingCoordinator(
+            state.control,
+            state.identityStore,
+            state.trustStore,
+            state.peripheralServices.clock,
+        )
         state.attachmentTransfer = AttachmentTransferService(
             auth = state.auth,
             tunnels = state.tunnelPool,
+            httpService = state.peripheralServices.http,
+            clock = state.peripheralServices.clock,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
         state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)
@@ -226,10 +233,17 @@ internal class AppStateAccountLifecycleHost(
         }
         accountScope.effect { withContext(ioDispatcher) { newTunnelPool.closeAll() } }
         state.wireTunnelPoolRevocation()
-        state.sasCoordinator = SasPairingCoordinator(state.control, state.identityStore, state.trustStore)
+        state.sasCoordinator = SasPairingCoordinator(
+            state.control,
+            state.identityStore,
+            state.trustStore,
+            state.peripheralServices.clock,
+        )
         state.attachmentTransfer = AttachmentTransferService(
             auth = state.auth,
             tunnels = state.tunnelPool,
+            httpService = state.peripheralServices.http,
+            clock = state.peripheralServices.clock,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
         state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)

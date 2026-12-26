@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.security
 
+import dev.agentsanywhere.v3.core.services.ClockService
+import dev.agentsanywhere.v3.core.services.nowIso
 import dev.agentsanywhere.v3.core.generated.PairingStartResponse
 import dev.agentsanywhere.v3.core.generated.PairingStatusResponse
 import io.github.t4wefan.meshcall.MeshCallException
@@ -84,6 +86,7 @@ class SasPairingCoordinator(
     private val relay: SasPairingRelay,
     private val identity: ClientIdentityStore,
     private val trustStore: TrustStore,
+    private val clock: ClockService,
     private val platform: String = "android",
 ) {
     private data class PendingNonce(
@@ -289,7 +292,7 @@ class SasPairingCoordinator(
             devicePub = devicePub,
             requireE2ee = true,
             trustTier = "verified_app",
-            pairedAt = Instant.now().toString(),
+            pairedAt = clock.nowIso(),
             deviceNameHint = deviceNameHint,
         )
         trustStore.save(record)

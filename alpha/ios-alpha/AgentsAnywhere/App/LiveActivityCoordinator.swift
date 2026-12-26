@@ -112,7 +112,7 @@ final class LiveActivityCoordinator {
     init(
         auth: AuthSession,
         appScope: Scope,
-        eventDedup: SharedNotificationEventDedup = SharedNotificationEventDedup()
+        eventDedup: SharedNotificationEventDedup
     ) {
         self.auth = auth
         self.coordinatorScope = try? appScope.fork("live-activity")

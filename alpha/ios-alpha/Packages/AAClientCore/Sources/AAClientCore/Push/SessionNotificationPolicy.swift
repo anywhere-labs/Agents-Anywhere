@@ -69,17 +69,21 @@ public struct SessionNotificationPreferences: Sendable, Equatable {
 public struct SessionInterruptTracker: Sendable {
     public static let suppressWindowSeconds: TimeInterval = 15.0
 
+    private let clock: any ClockService
     private var markedAtByKey: [String: Date] = [:]
 
-    public init() {}
+    public init(clock: any ClockService) {
+        self.clock = clock
+    }
 
     public mutating func markInterrupted(
         deviceID: String,
         sessionID: String,
-        now: Date = Date()
+        now: Date? = nil
     ) {
-        markedAtByKey[Self.key(deviceID: deviceID, sessionID: sessionID)] = now
-        pruneIfNeeded(now: now)
+        let resolvedNow = now ?? clock.nowDate()
+        markedAtByKey[Self.key(deviceID: deviceID, sessionID: sessionID)] = resolvedNow
+        pruneIfNeeded(now: resolvedNow)
     }
 
     public mutating func clear(deviceID: String, sessionID: String) {
@@ -90,11 +94,12 @@ public struct SessionInterruptTracker: Sendable {
     public func isRecentlyInterrupted(
         deviceID: String,
         sessionID: String,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
+        let resolvedNow = now ?? clock.nowDate()
         let k = Self.key(deviceID: deviceID, sessionID: sessionID)
         guard let ts = markedAtByKey[k] else { return false }
-        let elapsed = now.timeIntervalSince(ts)
+        let elapsed = resolvedNow.timeIntervalSince(ts)
         return elapsed >= 0 && elapsed < Self.suppressWindowSeconds
     }
 
@@ -103,13 +108,14 @@ public struct SessionInterruptTracker: Sendable {
     public mutating func consumeIfRecent(
         deviceID: String,
         sessionID: String,
-        now: Date = Date()
+        now: Date? = nil
     ) -> Bool {
+        let resolvedNow = now ?? clock.nowDate()
         let k = Self.key(deviceID: deviceID, sessionID: sessionID)
         guard let ts = markedAtByKey.removeValue(forKey: k) else {
             return false
         }
-        let elapsed = now.timeIntervalSince(ts)
+        let elapsed = resolvedNow.timeIntervalSince(ts)
         return elapsed >= 0 && elapsed < Self.suppressWindowSeconds
     }
 

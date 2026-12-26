@@ -18,7 +18,7 @@ public struct CachedAAPSnapshot: Codable, Sendable, Hashable {
         case savedAt = "saved_at"
     }
 
-    public init(deviceID: String, sessionID: String, snapshot: JSONValue, savedAt: Date = Date()) {
+    public init(deviceID: String, sessionID: String, snapshot: JSONValue, savedAt: Date) {
         self.deviceID = deviceID
         self.sessionID = sessionID
         self.snapshot = snapshot

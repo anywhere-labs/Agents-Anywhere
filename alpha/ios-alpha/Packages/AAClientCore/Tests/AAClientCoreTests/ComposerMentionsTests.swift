@@ -291,7 +291,8 @@ struct ComposerMentionsTests {
             ],
             activeFileDevice: mac,
             effectiveFileCwd: "/Users/me/repo",
-            agentDisplayName: { id, fallback in fallback ?? id }
+            agentDisplayName: { id, fallback in fallback ?? id },
+            now: Date(timeIntervalSince1970: 1_797_156_000)
         )
 
         let sessionItems = sections.first(where: { $0.kind == .session })?.items ?? []
@@ -383,7 +384,8 @@ struct ComposerMentionsTests {
             fileEntries: [],
             activeFileDevice: mac,
             effectiveFileCwd: "/Users/me/repo-0",
-            agentDisplayName: { id, fallback in fallback ?? id }
+            agentDisplayName: { id, fallback in fallback ?? id },
+            now: Date(timeIntervalSince1970: 1_797_206_400)
         )
         let filteredSections = MentionCandidateBuilder.buildSections(
             query: "Auth Fix",
@@ -398,7 +400,8 @@ struct ComposerMentionsTests {
             fileEntries: [],
             activeFileDevice: mac,
             effectiveFileCwd: "/Users/me/repo-0",
-            agentDisplayName: { id, fallback in fallback ?? id }
+            agentDisplayName: { id, fallback in fallback ?? id },
+            now: Date(timeIntervalSince1970: 1_797_206_400)
         )
         let elapsed = ContinuousClock.now - start
 

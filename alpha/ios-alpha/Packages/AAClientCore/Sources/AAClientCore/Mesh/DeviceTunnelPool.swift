@@ -205,7 +205,7 @@ public actor DeviceTunnelPool {
             self.pinnedPub = pinnedPub
         }
 
-        public func isExpiringSoon(margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+        public func isExpiringSoon(margin: TimeInterval = 60, now: Date) -> Bool {
             guard let expiresAt else { return false }
             return expiresAt.timeIntervalSince(now) <= margin
         }
@@ -242,6 +242,7 @@ public actor DeviceTunnelPool {
     private let issuer: any TunnelIssuer
     private let trust: TrustStore
     private let identity: ClientIdentityStore
+    internal let clock: any ClockService
     private let lanHTTP: LanHTTPClient
     private let lanProber: LanEndpointProber
     private let tunnelOpenerOverride: (@Sendable (String) async throws -> PooledTunnel)?
@@ -263,28 +264,48 @@ public actor DeviceTunnelPool {
         issuer: any TunnelIssuer,
         trust: TrustStore,
         identity: ClientIdentityStore,
-        lanTransport: any LanHTTPTransport = URLSessionLanHTTPTransport()
+        lanTransport: any LanHTTPTransport,
+        clock: any ClockService
     ) {
         self.issuer = issuer
         self.trust = trust
         self.identity = identity
-        let lanClient = LanHTTPClient(transport: lanTransport)
+        self.clock = clock
+        let lanClient = LanHTTPClient(transport: lanTransport, clock: clock)
         self.lanHTTP = lanClient
         self.lanProber = LanEndpointProber(client: lanClient)
         self.tunnelOpenerOverride = nil
+    }
+
+    public init(
+        issuer: any TunnelIssuer,
+        trust: TrustStore,
+        identity: ClientIdentityStore,
+        lanHttpService: any HttpService,
+        clock: any ClockService
+    ) {
+        self.init(
+            issuer: issuer,
+            trust: trust,
+            identity: identity,
+            lanTransport: HttpServiceLanHTTPTransport(httpService: lanHttpService, clock: clock),
+            clock: clock
+        )
     }
 
     internal init(
         issuer: any TunnelIssuer,
         trust: TrustStore,
         identity: ClientIdentityStore,
-        lanTransport: any LanHTTPTransport = URLSessionLanHTTPTransport(),
+        lanTransport: any LanHTTPTransport,
+        clock: any ClockService,
         tunnelOpener: @escaping @Sendable (String) async throws -> PooledTunnel
     ) {
         self.issuer = issuer
         self.trust = trust
         self.identity = identity
-        let lanClient = LanHTTPClient(transport: lanTransport)
+        self.clock = clock
+        let lanClient = LanHTTPClient(transport: lanTransport, clock: clock)
         self.lanHTTP = lanClient
         self.lanProber = LanEndpointProber(client: lanClient)
         self.tunnelOpenerOverride = tunnelOpener
@@ -426,7 +447,7 @@ public actor DeviceTunnelPool {
     // MARK: - Pooled Connections
 
     public func tunnel(for deviceID: String, forceRefresh: Bool = false) async throws -> PooledTunnel {
-        if !forceRefresh, let existing = pool[deviceID], !existing.isExpiringSoon() {
+        if !forceRefresh, let existing = pool[deviceID], !existing.isExpiringSoon(now: clock.nowDate()) {
             return existing
         }
         if !forceRefresh, let inFlight = opening[deviceID] {
@@ -518,7 +539,7 @@ public actor DeviceTunnelPool {
         return false
     }
 
-    internal static func isRefreshableTunnelError(_ error: Error, pooled: PooledTunnel) -> Bool {
+    internal static func isRefreshableTunnelError(_ error: Error, pooled: PooledTunnel, now: Date) -> Bool {
         guard let mc = error as? MeshCallError else { return false }
         // Never refresh/retry an explicit client revocation; let revocation handling clear local trust cleanly.
         if mc.reason == "client_revoked" || mc.reason == "client_not_paired" {
@@ -528,7 +549,7 @@ public actor DeviceTunnelPool {
         case .unauthenticated, .unavailable:
             return true
         case .deadlineExceeded:
-            return pooled.isExpiringSoon()
+            return pooled.isExpiringSoon(now: now)
         default:
             return false
         }
@@ -613,21 +634,17 @@ public actor DeviceTunnelPool {
             } else {
                 .cloud
             }
-        let started = ContinuousClock.now
+        let startedMs = clock.monotonicMs()
         do {
             let opened = try await openTunnelCore(deviceID: deviceID)
-            let elapsed = started.duration(to: ContinuousClock.now)
-            let ms = Double(elapsed.components.seconds) * 1000.0
-                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
-            connectionResultHandler?(connection, .ok, max(0, ms), nil)
+            let ms = Double(max(0, clock.monotonicMs() - startedMs))
+            connectionResultHandler?(connection, .ok, ms, nil)
             return opened
         } catch {
             if !(error is CancellationError) {
-                let elapsed = started.duration(to: ContinuousClock.now)
-                let ms = Double(elapsed.components.seconds) * 1000.0
-                    + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+                let ms = Double(max(0, clock.monotonicMs() - startedMs))
                 let code = TelemetryReporter.classifyError(error)
-                connectionResultHandler?(connection, .error, max(0, ms), code)
+                connectionResultHandler?(connection, .error, ms, code)
             }
             throw error
         }
@@ -997,7 +1014,7 @@ public actor DeviceTunnelPool {
             if classifiedFirst is PairingError {
                 throw classifiedFirst
             }
-            let isRefreshable = Self.isRefreshableTunnelError(classifiedFirst, pooled: first)
+            let isRefreshable = Self.isRefreshableTunnelError(classifiedFirst, pooled: first, now: clock.nowDate())
             let shouldRetry = preDispatchOnly
                 ? Self.isPreDispatchTunnelError(classifiedFirst)
                 : isRefreshable
@@ -1404,12 +1421,13 @@ public actor DeviceTunnelPool {
     @discardableResult
     public func checkAllConnections(timeout: Duration = .seconds(3)) async -> Set<String> {
         let entries = Array(pool)
+        let checkNow = clock.nowDate()
         var pruned: [(deviceID: String, tunnelID: UUID)] = []
         await withTaskGroup(of: (String, UUID, Bool).self) { group in
             for (deviceID, entry) in entries {
                 guard let mesh = entry.mesh else { continue }
                 group.addTask {
-                    if entry.isExpiringSoon() {
+                    if entry.isExpiringSoon(now: checkNow) {
                         return (deviceID, entry.id, false)
                     }
                     let alive = await mesh.checkConnection(timeout: timeout)

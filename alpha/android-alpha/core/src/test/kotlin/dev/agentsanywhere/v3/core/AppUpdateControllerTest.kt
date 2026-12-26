@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateController
@@ -107,12 +109,17 @@ class AppUpdateControllerTest {
             }
         }
 
-        val client = AppUpdateClient(allowInsecureLocalhost = true)
+        val client = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
+            allowInsecureLocalhost = true,
+        )
         val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.12-android.apk")
 
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -194,6 +201,7 @@ class AppUpdateControllerTest {
 
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -266,6 +274,7 @@ class AppUpdateControllerTest {
 
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -332,6 +341,7 @@ class AppUpdateControllerTest {
 
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -395,6 +405,7 @@ class AppUpdateControllerTest {
 
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -455,6 +466,7 @@ class AppUpdateControllerTest {
         val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -499,6 +511,7 @@ class AppUpdateControllerTest {
         val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
@@ -555,6 +568,7 @@ class AppUpdateControllerTest {
         val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val controller = AppUpdateController(
+                clock = FakeClockService(),
                 scope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",

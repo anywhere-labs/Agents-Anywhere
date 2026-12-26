@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.cache.InMemoryCacheStore
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
+import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
 import kotlinx.coroutines.CompletableDeferred
@@ -67,7 +68,7 @@ class SubscriptionUsageStoreTest {
 
     @Test
     fun `persisted ok snapshot hydrates instantly as cached and skips redundant refresh when fresh`(): Unit = runBlocking {
-        var now = 2_000_000L
+        val fakeClock = FakeClockService(initialNowMs = 2_000_000L)
         val disk = InMemoryCacheStore()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
 
@@ -75,41 +76,41 @@ class SubscriptionUsageStoreTest {
         val store1 = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
-            fetcher = { _, _, _ -> okUsage(queriedAt = now, cached = false, usedPercent = 42.0) },
-            clock = { now },
+            clockService = fakeClock,
+            fetcher = { _, _, _ -> okUsage(queriedAt = fakeClock.nowMs(), cached = false, usedPercent = 42.0) },
         )
         store1.load("dev1", "claude", force = false)?.join()
         val liveEntry = store1.get("dev1", "claude")
-        assertEquals(UsageFreshness.LIVE, liveEntry.freshness(now))
+        assertEquals(UsageFreshness.LIVE, liveEntry.freshness(fakeClock.nowMs()))
         assertEquals(42.0, liveEntry.usage!!.windows[0].usedPercent)
 
         // After 60 seconds, live entry naturally ages into CACHED on client clock.
-        assertEquals(UsageFreshness.CACHED, liveEntry.freshness(now + 60_000L))
+        assertEquals(UsageFreshness.CACHED, liveEntry.freshness(fakeClock.nowMs() + 60_000L))
 
         // Cold-start second store reads disk in 0ms before any RPC.
         val calls = mutableListOf<Boolean>()
         val store2 = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
+            clockService = fakeClock,
             fetcher = { _, _, refresh ->
                 calls += refresh
                 // Device cache is still fresh (< 10m old) -> must NOT follow up with refresh=true.
-                okUsage(queriedAt = now - 2 * 60_000L, cached = true, usedPercent = 42.0)
+                okUsage(queriedAt = fakeClock.nowMs() - 2 * 60_000L, cached = true, usedPercent = 42.0)
             },
-            clock = { now },
         )
         val warm = store2.get("dev1", "claude")
         assertNotNull(warm.usage)
         assertTrue(warm.response!!.cached)
-        assertEquals(UsageFreshness.CACHED, warm.freshness(now))
+        assertEquals(UsageFreshness.CACHED, warm.freshness(fakeClock.nowMs()))
 
         // Align with device cache once: only refresh=false is issued, zero follow-up refresh=true.
         store2.load("dev1", "claude", force = false)?.join()
         assertEquals(listOf(false), calls)
-        assertEquals(UsageFreshness.CACHED, store2.get("dev1", "claude").freshness(now))
+        assertEquals(UsageFreshness.CACHED, store2.get("dev1", "claude").freshness(fakeClock.nowMs()))
 
         // Within 10-minute in-memory TTL, re-opening issues 0 RPCs.
-        now += 5 * 60_000L
+        fakeClock.advanceBy(5 * 60_000L)
         assertNull(store2.load("dev1", "claude", force = false))
         assertEquals(listOf(false), calls)
     }
@@ -125,6 +126,7 @@ class SubscriptionUsageStoreTest {
         val store = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
+            clockService = FakeClockService(initialNowMs = now),
             fetcher = { _, _, refresh ->
                 calls += refresh
                 if (!refresh) {
@@ -134,7 +136,6 @@ class SubscriptionUsageStoreTest {
                     refreshGate.await()
                 }
             },
-            clock = { now },
         )
 
         val job = store.load("dev1", "claude", force = false)!!
@@ -166,11 +167,11 @@ class SubscriptionUsageStoreTest {
         val store = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
+            clockService = FakeClockService(initialNowMs = now),
             fetcher = { _, _, refresh ->
                 val n = rpcCount.incrementAndGet()
                 if (n == 1) gate.await() else error("upstream timeout")
             },
-            clock = { now },
         )
 
         val j1 = store.load("dev1", "claude", force = false)!!
@@ -199,8 +200,8 @@ class SubscriptionUsageStoreTest {
         val store = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
+            clockService = FakeClockService(initialNowMs = now),
             fetcher = { _, _, _ -> gate.await() },
-            clock = { now },
         )
 
         val job = store.load("dev1", "claude", force = true)!!
@@ -221,11 +222,11 @@ class SubscriptionUsageStoreTest {
         val store = SubscriptionUsageStore(
             scope = scope,
             cacheStore = disk,
+            clockService = FakeClockService(initialNowMs = now),
             fetcher = { _, _, _ ->
                 if (step++ == 0) okUsage(queriedAt = now, cached = false)
                 else statusUsage("signed_out", queriedAt = now)
             },
-            clock = { now },
         )
         store.load("dev1", "claude", force = false)?.join()
         assertNotNull(store.get("dev1", "claude").usage)
@@ -235,7 +236,7 @@ class SubscriptionUsageStoreTest {
         assertNull(store.get("dev1", "claude").freshness(now))
 
         // Fresh store sees no persisted ok snapshot after signed_out cleared it.
-        val store2 = SubscriptionUsageStore(scope = scope, cacheStore = disk, fetcher = { _, _, _ -> okUsage() }, clock = { now })
+        val store2 = SubscriptionUsageStore(scope = scope, cacheStore = disk, clockService = FakeClockService(initialNowMs = now), fetcher = { _, _, _ -> okUsage() })
         assertNull(store2.get("dev1", "claude").usage)
 
         assertEquals("刚刚", SubscriptionUsageStore.formatUsageAgeZh(now - 59_999L, now))

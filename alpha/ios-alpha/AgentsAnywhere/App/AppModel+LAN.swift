@@ -719,7 +719,8 @@ extension AppModel {
             cloudDeviceID: hello.cloudDeviceID,
             name: hello.deviceName,
             color: hello.deviceColor,
-            updateColor: true
+            updateColor: true,
+            nowISO: clockService.nowISO8601()
         ) {
             replaceLanDirectRecordInMemory(updated)
         }

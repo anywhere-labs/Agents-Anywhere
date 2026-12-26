@@ -17,7 +17,6 @@ package dev.agentsanywhere.v3.core.security
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import java.time.Instant
 
 @Serializable
 data class DeviceTrustRecord(
@@ -25,7 +24,7 @@ data class DeviceTrustRecord(
     @SerialName("device_pub") val devicePub: String,
     @SerialName("require_e2ee") val requireE2ee: Boolean = true,
     @SerialName("trust_tier") val trustTier: String = "verified_app",
-    @SerialName("paired_at") val pairedAt: String = Instant.now().toString(),
+    @SerialName("paired_at") val pairedAt: String = "",
     @SerialName("device_name_hint") val deviceNameHint: String? = null,
 )
 

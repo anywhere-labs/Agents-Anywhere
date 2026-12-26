@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.services.FakeClockService
+import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
 import dev.agentsanywhere.v3.core.update.AppUpdateException
 import dev.agentsanywhere.v3.core.update.AppUpdateState
@@ -297,6 +299,8 @@ class AppUpdateEngineTest {
         }
 
         val client = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
             atomUrl = "${baseUrl()}/releases.atom",
             downloadBaseUrl = "${baseUrl()}/releases/download",
             releasesWebUrl = "${baseUrl()}/releases",
@@ -362,7 +366,11 @@ class AppUpdateEngineTest {
             }
         }
 
-        val client = AppUpdateClient(allowInsecureLocalhost = true)
+        val client = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
+            allowInsecureLocalhost = true,
+        )
         val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.8-android.apk")
         var maxDownloaded = 0L
 
@@ -410,7 +418,11 @@ class AppUpdateEngineTest {
         }
 
         // 5. Rejects non-HTTPS URLs in production mode
-        val strictClient = AppUpdateClient(allowInsecureLocalhost = false)
+        val strictClient = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
+            allowInsecureLocalhost = false,
+        )
         assertFailsWith<AppUpdateException.InvalidUrl> {
             strictClient.downloadAndVerifyApk(
                 downloadUrl = "http://example.com/app.apk",
@@ -485,6 +497,8 @@ class AppUpdateEngineTest {
 
         // 1. SHA256SUMS.txt returns 404 -> PackageUnavailable (NOT UpToDate!)
         val client404 = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
             atomUrl = "${baseUrl()}/atom-404",
             downloadBaseUrl = "${baseUrl()}/releases/download",
             releasesWebUrl = "${baseUrl()}/releases",
@@ -502,6 +516,8 @@ class AppUpdateEngineTest {
 
         // 2. SHA256SUMS.txt exists without Android APK entry -> PackageUnavailable (NOT UpToDate!)
         val clientNoApk = AppUpdateClient(
+            httpClient = OkHttpService.defaultUpdateOkHttpClient(),
+            clock = FakeClockService(),
             atomUrl = "${baseUrl()}/atom-no-apk-entry",
             downloadBaseUrl = "${baseUrl()}/releases/download",
             releasesWebUrl = "${baseUrl()}/releases",
@@ -557,7 +573,11 @@ class AppUpdateEngineTest {
             }
             .build()
 
-        val client = AppUpdateClient(httpClient = trackingHttpClient, allowInsecureLocalhost = true)
+        val client = AppUpdateClient(
+            httpClient = trackingHttpClient,
+            clock = FakeClockService(),
+            allowInsecureLocalhost = true,
+        )
         val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.12-android.apk")
 
         var cancelled = false
