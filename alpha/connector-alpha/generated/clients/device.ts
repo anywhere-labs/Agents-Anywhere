@@ -3527,6 +3527,268 @@ export const DeviceWatchEventSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceWatchLoadRequest {
+}
+
+export interface DeviceLoadMemoryPart {
+  key: string;
+  bytes: number;
+}
+
+export interface DeviceLoadVolume {
+  id: string;
+  name: string;
+  mount: string;
+  used_bytes: number;
+  total_bytes: number;
+}
+
+export interface DeviceLoadNetInterface {
+  id: string;
+  name: string;
+  rx_bytes_per_sec: number;
+  tx_bytes_per_sec: number;
+  is_default: boolean;
+}
+
+export interface DeviceLoadGpu {
+  name: string;
+  utilization_percent: number;
+  memory_used_bytes?: number;
+  memory_total_bytes?: number;
+  temperature_c?: number;
+  power_watts?: number;
+  core_count?: number;
+}
+
+export interface DeviceLoadSample {
+  sampled_at: string;
+  interval_ms: number;
+  cpu_percent: number;
+  cpu_cores: Array<number>;
+  load_avg: Array<number> | null;
+  memory_total_bytes: number;
+  memory_used_bytes: number;
+  memory_breakdown?: Array<DeviceLoadMemoryPart>;
+  swap_used_bytes?: number;
+  swap_total_bytes?: number;
+  disks?: Array<DeviceLoadVolume>;
+  disk_read_bytes_per_sec?: number;
+  disk_write_bytes_per_sec?: number;
+  network?: Array<DeviceLoadNetInterface>;
+  gpus?: Array<DeviceLoadGpu>;
+}
+
+export const DeviceLoadSampleSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "sampled_at": {
+      "type": "string"
+    },
+    "interval_ms": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    },
+    "cpu_percent": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "cpu_cores": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+      }
+    },
+    "load_avg": {
+      "anyOf": [
+        {
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "memory_total_bytes": {
+      "type": "number",
+      "minimum": 0
+    },
+    "memory_used_bytes": {
+      "type": "number",
+      "minimum": 0
+    },
+    "memory_breakdown": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DeviceLoadMemoryPart"
+      }
+    },
+    "swap_used_bytes": {
+      "type": "number",
+      "minimum": 0
+    },
+    "swap_total_bytes": {
+      "type": "number",
+      "minimum": 0
+    },
+    "disks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DeviceLoadVolume"
+      }
+    },
+    "disk_read_bytes_per_sec": {
+      "type": "number",
+      "minimum": 0
+    },
+    "disk_write_bytes_per_sec": {
+      "type": "number",
+      "minimum": 0
+    },
+    "network": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DeviceLoadNetInterface"
+      }
+    },
+    "gpus": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DeviceLoadGpu"
+      }
+    }
+  },
+  "required": [
+    "sampled_at",
+    "interval_ms",
+    "cpu_percent",
+    "cpu_cores",
+    "load_avg",
+    "memory_total_bytes",
+    "memory_used_bytes"
+  ],
+  "$defs": {
+    "DeviceLoadMemoryPart": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "key",
+        "bytes"
+      ]
+    },
+    "DeviceLoadVolume": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "mount": {
+          "type": "string"
+        },
+        "used_bytes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "mount",
+        "used_bytes",
+        "total_bytes"
+      ]
+    },
+    "DeviceLoadNetInterface": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rx_bytes_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "tx_bytes_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "is_default": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rx_bytes_per_sec",
+        "tx_bytes_per_sec",
+        "is_default"
+      ]
+    },
+    "DeviceLoadGpu": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "utilization_percent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "memory_used_bytes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": "number",
+          "minimum": 0
+        },
+        "temperature_c": {
+          "type": "number"
+        },
+        "power_watts": {
+          "type": "number",
+          "minimum": 0
+        },
+        "core_count": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "utilization_percent"
+      ]
+    }
+  }
+};
+
 /**
  * Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management.
  */
@@ -4444,6 +4706,20 @@ export class DeviceClient {
       "watch",
       {},
       { idempotent: true, ...options, instance: this.#instance, itemSchema: DeviceWatchEventSchema },
+    );
+  }
+
+  /**
+   * Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches.
+   */
+  public watch_load(
+    options?: Omit<CallOptions, "instance">,
+  ): RpcStream<DeviceLoadSample> {
+    return this.rpc.serverStream<DeviceServiceWatchLoadRequest, DeviceLoadSample>(
+      "aa.v3.Device",
+      "watch_load",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, itemSchema: DeviceLoadSampleSchema },
     );
   }
 }

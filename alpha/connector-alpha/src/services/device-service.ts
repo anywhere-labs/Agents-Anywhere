@@ -148,6 +148,8 @@ import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
 import { AttachModeSchema } from "./terminals-service.js";
 import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
 import { isTelemetryDisabledByEnv } from "../runtime/telemetry/telemetry-reporter.js";
+import { DeviceLoadSampleSchema } from "../runtime/device/load-schemas.js";
+import { SystemLoadSampler, watchLoadSamples } from "../runtime/device/system-load.js";
 import type { StateDb } from "../storage/state-db.js";
 
 const LanRelayTerminalInputFrameSchema = z
@@ -421,6 +423,8 @@ export interface DeviceSettingsChangeHints {
 
 export interface DeviceServiceOptions {
   stateDb: StateDb;
+  /** Shared live load sampler for `watch_load` (tests inject one with fake readings). */
+  loadSampler?: SystemLoadSampler;
   dataDir: string;
   connectorVersion?: string;
   deviceName?: string;
@@ -519,9 +523,11 @@ export class DeviceService {
   private readonly watchers = new Set<DeviceWatcher>();
   private orchesSetupChain: Promise<void> = Promise.resolve();
   private inFlightOrchesStatus: Promise<OrchesSetupStatus> | null = null;
+  private readonly loadSampler: SystemLoadSampler;
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
+    this.loadSampler = options.loadSampler ?? new SystemLoadSampler();
     this.dataDir = options.dataDir;
     this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.deviceName = options.deviceName;
@@ -2182,5 +2188,16 @@ export class DeviceService {
       this.watchers.delete(watcher);
       ctx.signal.removeEventListener("abort", onAbort);
     }
+  }
+
+  @stream({
+    description:
+      "Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches.",
+    output: DeviceLoadSampleSchema,
+  })
+  async *watch_load(ctx: RpcContext) {
+    this.assertClientOrMcpAllowed(ctx);
+    if (ctx.signal.aborted) return;
+    yield* watchLoadSamples(this.loadSampler, ctx.signal);
   }
 }
