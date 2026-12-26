@@ -26,6 +26,11 @@ import {
   type DesktopProxyAuth,
   type ElectronProxySessionLike,
 } from "../network-proxy.js";
+import {
+  assertSafeConfigKey,
+  isReservedConfigMetaKey,
+  isSensitiveConfigKey,
+} from "../client-config-contract.js";
 import { SettingsStore } from "../settings-store.js";
 import {
   DesktopUpdateService,
@@ -54,6 +59,22 @@ export class DesktopSettingsService extends Service {
     this.store = config.store;
     this.builtInDefaultControlUrl = config.builtInDefaultControlUrl;
     this._bus = ctx.desktopBus;
+  }
+
+  get schemaVersion(): number {
+    return this.store.schemaVersion;
+  }
+
+  isSensitiveKey(keyId: string): boolean {
+    return isSensitiveConfigKey(keyId);
+  }
+
+  isReservedMetaKey(keyId: string): boolean {
+    return isReservedConfigMetaKey(keyId);
+  }
+
+  assertSafeKey(keyId: string): void {
+    assertSafeConfigKey(keyId);
   }
 
   get(): DesktopSettings {
