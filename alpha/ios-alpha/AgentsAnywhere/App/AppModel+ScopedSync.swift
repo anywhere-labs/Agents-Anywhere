@@ -102,26 +102,10 @@ extension AppModel {
 
     private func handleWorkspaceSyncEvent(_ event: WorkspaceSyncEvent) {
         switch event {
-        case .sessionWatchEventReceived(let deviceID, let watchEvent, let stateChanged):
-            var didSyncLive = false
-            switch watchEvent.type {
-            case "session_upsert":
-                if let session = watchEvent.session {
-                    let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
-                    didSyncLive = evaluateLiveSessionUpsert(deviceID: deviceID, session: item)
-                }
-            case "session_deleted", "session_delete":
-                if let sessionID = watchEvent.sessionID {
-                    removeObservedSessionState(deviceID: deviceID, sessionID: sessionID)
-                }
-            default:
-                break
-            }
-            if stateChanged && !didSyncLive { syncLiveActivity() }
-        case .sessionsHydrated(let deviceID, let sessions):
-            seedObservedSessionStates(sessions, deviceID: deviceID)
+        case .sessionWatchEventReceived, .sessionsHydrated, .liveActivitySyncRequested, .deviceAppearanceChanged:
+            // Handled directly by pure Core `AppKernel.notificationEngine`.
+            break
         case .deviceRemoved(let deviceID, let wasShared):
-            sessionNotificationTracker.removeDevice(deviceID)
             subscriptionUsageStore.invalidateDevice(deviceID)
             if wasShared {
                 localSharedDeviceColors.removeValue(forKey: deviceID)
@@ -137,14 +121,11 @@ extension AppModel {
             }
         case .lanDevicesRemoved(let removedIDs):
             for id in removedIDs {
-                sessionNotificationTracker.removeDevice(id)
                 subscriptionUsageStore.invalidateDevice(id)
             }
         case .deviceEncryptedModeConfirmed(let deviceID):
             dismissedNormalFallbackDeviceIDs.remove(deviceID)
             if normalModeFallbackPromptDeviceID == deviceID { normalModeFallbackPromptDeviceID = nil }
-        case .deviceAppearanceChanged:
-            break
         case .activeConversationClosed(let deviceID, let sessionID):
             if destination == .conversation(deviceID: deviceID, sessionID: sessionID) {
                 destination = .newSession(deviceID: deviceID)
@@ -161,8 +142,6 @@ extension AppModel {
             }
         case .connectivityEpochBumped:
             connectivityEpoch &+= 1
-        case .liveActivitySyncRequested:
-            syncLiveActivity()
         case .trustStateChanged:
             notifyTrustStateChanged()
         }
@@ -173,6 +152,7 @@ extension AppModel {
     func observeAccountScopeChanges(owner: AnyObject, _ handler: @escaping @MainActor (Scope) -> Void) {
         removeAccountScopeObserver(owner: owner)
         let entry = AccountScopeObserverEntry(owner: owner, handler: handler)
+        let rootScope = appScope
         let disposer = accountSessionService.onAccountScopeChanged { [weak self, weak entry] transition in
             guard let nextAccount = transition.accountScope else { return }
             let invoke: @MainActor () -> Void = {
@@ -185,7 +165,7 @@ extension AppModel {
                 entry.handler(nextAccount)
             }
             if Thread.isMainThread { MainActor.assumeIsolated { invoke() } }
-            else { Task { @MainActor in invoke() } }
+            else { _ = try? rootScope.launchMainActor { invoke() } }
         }
         entry.setDisposer(disposer)
         accountScopeObserverEntries.append(entry)
@@ -215,33 +195,7 @@ extension AppModel {
     // MARK: - Connected Session Bootstrap & Thin Sync Forwarders
 
     func startConnectedSession(boundAccount: Scope? = nil) async {
-        let activeAccount = boundAccount ?? accountScope
-        guard isSignedIn, !activeAccount.isDisposed else { return }
-        await tunnels.setClientUserName(currentUser?.displayName)
-        guard !activeAccount.isDisposed else { return }
-        _ = try? activeAccount.launch { @MainActor [weak self] in
-            guard let self, !activeAccount.isDisposed else { return }
-            if let fresh = try? await self.auth.refreshCurrentUser(force: false), !activeAccount.isDisposed {
-                self.currentUser = fresh
-                await self.tunnels.setClientUserName(fresh.displayName)
-            }
-        }
-        if let uid = currentUser?.id {
-            let resources = kernel.bindAccountResources(accountID: uid, accountScopeKey: uid, accountScope: activeAccount)
-            self.cache = resources.cache
-            self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
-            let localCache = resources.cache
-            _ = try? activeAccount.launch { await localCache.clearConversationSnapshots() }
-            await kernel.workspaceSyncEngine.hydrateOfflineCache(includeCloudDevices: true, boundAccount: activeAccount)
-            guard !activeAccount.isDisposed else { return }
-        }
-        await syncPushRegistration(ensureSystemPermission: true)
-        guard !activeAccount.isDisposed else { return }
-        _ = try? activeAccount.launch { @MainActor [weak self] in
-            guard let self, !activeAccount.isDisposed else { return }
-            await self.hydratePushPreferences()
-        }
-        startWatchingDevices()
+        await kernel.accountLifecycle.startConnectedSession(boundAccount: boundAccount)
     }
 
     func startWatchingDevices() { kernel.workspaceSyncEngine.startControlPlaneSync() }

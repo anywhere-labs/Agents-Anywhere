@@ -1,348 +1,112 @@
-// AppModel extension owning the single authoritative account lifecycle & authentication entrypoints.
-//
-// Invariants:
-// - All authentication and workspace-mode transitions (`bootstrap`, `signInLocal`, `registerLocal`,
-//   `completeOAuth`, `completeTokenLogin`, `enterSignedInWorkspace`, `enterLanWorkbench`,
-//   `disconnectLanPrimaryHost`, `signOut`, and out-of-band HTTP 401 revocation) flow through
-//   `accountSessionService`.
-// - `AppModel.isSignedIn`, `isCloudPending`, `isLanWorkbenchActive`, `isLanOnlyMode`, and
-//   `hasActiveWorkspace` are pure read-only properties derived from `accountLifecycle` (synced
-//   solely from `accountSessionService.onAccountScopeChanged`).
+// Thin UI shell adapter for Cordis-Lite Core `AppKernel.accountLifecycle`.
+// All cold-start restore, auth flows, LAN-only mode, sign-out/401 teardown, and account-scoped
+// resource binding live in pure Core `AAClientCore/Auth/AccountLifecycleEngine.swift`.
 
 import AAClientCore
 import Foundation
 
 @MainActor
 extension AppModel {
-    // MARK: - Authoritative Lifecycle Observer
-
     func installAccountLifecycleObserver() {
-        accountLifecycleObserverDisposer?.invokeIfNeeded()
-        let disposer = accountSessionService.onAccountScopeChanged { [weak self] transition in
-            let apply: @MainActor () -> Void = {
-                self?.handleAccountSessionTransition(transition)
-            }
+        let weakBox = WeakAppModelBox(self)
+        let rootScope = appScope
+        let dispatchMain: @Sendable (@escaping @MainActor (AppModel) -> Void) -> Void = { body in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { apply() }
+                MainActor.assumeIsolated { if let m = weakBox.value, !m.appScope.isDisposed { body(m) } }
             } else {
-                Task { @MainActor in apply() }
+                _ = try? rootScope.launchMainActor { if let m = weakBox.value, !m.appScope.isDisposed { body(m) } }
             }
         }
-        accountLifecycleObserverDisposer = AccountLifecycleDisposerBox(disposer)
+        _ = kernel.accountLifecycle.watch(scope: rootScope, emitCurrent: true) { s in dispatchMain { $0.applyAccountLifecycleSnapshot(s) } }
+        _ = kernel.accountLifecycle.watchEvents(scope: rootScope) { e in dispatchMain { $0.handleAccountLifecycleEvent(e) } }
     }
 
-    func handleAccountSessionTransition(_ transition: AccountScopeTransition) {
-        applyAccountLifecycleTransition(transition.snapshot, action: transition.action)
+    func applyAccountLifecycleSnapshot(_ snap: AccountLifecycleEngineSnapshot) {
+        guard snap.revision >= accountLifecycleSnapshot.revision else { return }
+        accountLifecycleSnapshot = snap
     }
 
-    func applyAccountLifecycleTransition(
-        _ snapshot: AccountLifecycleSnapshot,
-        action: AccountLifecycleAction? = nil
-    ) {
-        guard snapshot.accountEpoch >= lastHandledLifecycleEpoch else { return }
-        let epochAdvanced = snapshot.accountEpoch > lastHandledLifecycleEpoch
-        if epochAdvanced {
-            lastHandledLifecycleEpoch = snapshot.accountEpoch
-            authSessionEpoch &+= 1
-        }
-        self.accountLifecycle = snapshot
-        if !isDebugLifecyclePreview {
-            localConfigService.set(ClientConfigKeys.connectionLanOnlyMode, snapshot.status == .lan)
-        }
-        syncAccountConfigBinding(for: snapshot)
-        if epochAdvanced && action == .signedOut401 {
-            Task { @MainActor [weak self] in
-                await self?.cleanupAfterUnauthorizedSignOut()
-            }
-        }
-    }
-
-    private func syncAccountConfigBinding(for snapshot: AccountLifecycleSnapshot) {
-        if snapshot.status == .signedIn,
-           let accountKey = snapshot.accountScopeKey,
-           !accountKey.isEmpty,
-           let boundScope = accountSessionService.currentAccountScope,
-           !boundScope.isDisposed
-        {
-            if localConfigService.currentAccountID != accountKey || boundScope.get(DomainKeys.localConfig) == nil {
-                let accountConfig = kernel.bindAccountConfig(accountID: accountKey, accountScope: boundScope)
-                localSharedDeviceColors = accountConfig.get(ClientConfigKeys.workspaceSharedDeviceColors)
-                isHydratingPushPreferences = true
-                notifySharedActivity = accountConfig.get(ClientConfigKeys.notificationsSharedActivity)
-                isHydratingPushPreferences = false
-            }
-        } else {
-            if localConfigService.currentAccountID != nil {
-                kernel.unbindAccountConfig()
-            }
-            if !localSharedDeviceColors.isEmpty {
-                localSharedDeviceColors = [:]
-            }
-            if notifySharedActivity {
-                isHydratingPushPreferences = true
-                notifySharedActivity = false
-                isHydratingPushPreferences = false
-            }
+    private func handleAccountLifecycleEvent(_ event: AccountLifecycleEvent) {
+        switch event {
+        case .enteredSignedIn(_, _, let resources), .enteredLan(_, let resources):
+            cache = resources.cache
+            subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
+        case .accountConfigUpdated(let sharedDeviceColors):
+            if localSharedDeviceColors != sharedDeviceColors { localSharedDeviceColors = sharedDeviceColors }
+        case .enteredSignedOut(let unauthorized):
+            if unauthorized { _ = try? appScope.launchMainActor { [weak self] in await self?.liveActivity.handleSignOut() } }
+            cache = nil
+            remoteSharedDeviceColors = [:]
+            revokedRepairPrompt = nil
+            normalModeFallbackPromptDeviceID = nil
+            dismissedNormalFallbackDeviceIDs = []
+            trustRevision &+= 1
+            subscriptionUsageStore.clearAll()
+            showingSettings = false
+            deviceSettingsTarget = nil
+            showingLanConnectSheet = false
+            destination = .newSession()
+        case .toastMessage(let message, let tone):
+            showToast(message, tone: tone)
+        case .enteredCloudPending, .clearUiOverlays, .webOriginResolved:
+            break
         }
     }
-
-    // MARK: - Cold-Start Restore & Cloud Authentication Entrypoints
 
     func bootstrap() async {
-        defer { hasResolvedAuth = true }
         startTelemetryIfNeeded()
         startAppUpdateChecksIfNeeded()
         #if DEBUG
         if await DebugLaunch.apply(to: self) {
+            await kernel.accountLifecycle.bootstrap(skipRestore: true)
             return
         }
         #endif
-
-        let hasPersistedCloud = await auth.isSignedIn
-        let persistedLanFlag = localConfigService.get(ClientConfigKeys.connectionLanOnlyMode)
-        var shouldRestoreLan = false
-        if !hasPersistedCloud && persistedLanFlag {
-            await hydratePersistedLanDevices()
-            shouldRestoreLan = !lanDirectDevices.isEmpty
-            if !shouldRestoreLan {
-                localConfigService.set(ClientConfigKeys.connectionLanOnlyMode, false)
-            }
-        }
-
-        let restored = await accountSessionService.restorePersistedSession(
-            lanWorkbenchPersisted: shouldRestoreLan
-        )
-        applyAccountLifecycleTransition(restored)
-
-        switch restored.status {
-        case .signedIn:
-            self.currentUser = await auth.user
-            if let url = await auth.serverURL {
-                self.serverURLText = url.absoluteString
-            }
-            self.hasResolvedAuth = true
-            await tunnels.setClientUserName(currentUser?.displayName)
-            await startConnectedSession(boundAccount: accountSessionService.currentAccountScope)
-            #if DEBUG
-            DebugLaunch.applyPostAuthOptions(to: self)
-            #endif
-        case .lan:
-            self.hasResolvedAuth = true
-            await startLanOnlySession(boundAccount: accountSessionService.currentAccountScope)
-            #if DEBUG
-            DebugLaunch.applyPostAuthOptions(to: self)
-            #endif
-        case .cloudPending, .signedOut:
-            self.currentUser = await auth.user
-            if let url = await auth.serverURL {
-                self.serverURLText = url.absoluteString
-            }
-            self.hasResolvedAuth = true
-        }
+        await kernel.accountLifecycle.bootstrap()
+        #if DEBUG
+        if hasActiveWorkspace { DebugLaunch.applyPostAuthOptions(to: self) }
+        #endif
     }
 
-    func signInLocal(
-        serverURL: String,
-        email: String,
-        password: String,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
+    func signInLocal(serverURL: String, email: String, password: String, webOrigin: String? = nil, activateImmediately: Bool = true) async throws {
         isDebugLifecyclePreview = false
-        let user = try await accountSessionService.signInLocal(
-            serverURL: serverURL,
-            email: email,
-            password: password,
-            activateImmediately: activateImmediately
-        )
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
+        _ = try await kernel.accountLifecycle.signInLocal(serverURL: serverURL, email: email, password: password, webOrigin: webOrigin, activateImmediately: activateImmediately)
+        if activateImmediately && isSignedIn { destination = .newSession() }
     }
 
-    func registerLocal(
-        serverURL: String,
-        email: String,
-        password: String,
-        displayName: String = "",
-        setupToken: String? = nil,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
+    func registerLocal(serverURL: String, email: String, password: String, displayName: String = "", setupToken: String? = nil, webOrigin: String? = nil, activateImmediately: Bool = true) async throws {
         isDebugLifecyclePreview = false
-        let user = try await accountSessionService.registerLocal(
-            serverURL: serverURL,
-            email: email,
-            password: password,
-            displayName: displayName,
-            setupToken: setupToken,
-            activateImmediately: activateImmediately
-        )
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
+        _ = try await kernel.accountLifecycle.registerLocal(serverURL: serverURL, email: email, password: password, displayName: displayName, setupToken: setupToken, webOrigin: webOrigin, activateImmediately: activateImmediately)
+        if activateImmediately && isSignedIn { destination = .newSession() }
     }
 
-    func completeOAuth(
-        serverURL: String,
-        code: String,
-        redirectURI: String,
-        state: String,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
+    func completeOAuth(serverURL: String, code: String, redirectURI: String, state: String, webOrigin: String? = nil, activateImmediately: Bool = true) async throws {
         isDebugLifecyclePreview = false
-        let user = try await accountSessionService.completeOAuth(
-            serverURL: serverURL,
-            code: code,
-            redirectURI: redirectURI,
-            state: state,
-            activateImmediately: activateImmediately
-        )
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
+        _ = try await kernel.accountLifecycle.completeOAuth(serverURL: serverURL, code: code, redirectURI: redirectURI, state: state, webOrigin: webOrigin, activateImmediately: activateImmediately)
+        if activateImmediately && isSignedIn { destination = .newSession() }
     }
 
-    func completeTokenLogin(
-        serverURL: String,
-        response: AuthTokenResponse,
-        webOrigin: String? = nil,
-        activateImmediately: Bool = true
-    ) async throws {
+    func completeTokenLogin(serverURL: String, response: AuthTokenResponse, webOrigin: String? = nil, activateImmediately: Bool = true) async throws {
         isDebugLifecyclePreview = false
-        let user = try await accountSessionService.completeTokenLogin(
-            serverURL: serverURL,
-            response: response,
-            activateImmediately: activateImmediately
-        )
-        try await finalizeAuthenticatedLogin(
-            serverURL: serverURL,
-            webOrigin: webOrigin,
-            user: user,
-            activateImmediately: activateImmediately
-        )
+        _ = try await kernel.accountLifecycle.completeTokenLogin(serverURL: serverURL, response: response, webOrigin: webOrigin, activateImmediately: activateImmediately)
+        if activateImmediately && isSignedIn { destination = .newSession() }
     }
 
-    /// Transitions from the pre-sign-in `AuthResultView` ("登录成功", `cloud_pending`) into the
-    /// live `signed_in` cloud workspace shell via `accountSessionService`.
     func enterSignedInWorkspace() async {
-        let decision = await accountSessionService.enterSignedInWorkspace()
-        applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
-        guard decision.scopeRotated, decision.snapshot.status == .signedIn else { return }
-        if self.currentUser == nil {
-            self.currentUser = await auth.user
-        }
-        destination = .newSession()
-        await startConnectedSession(boundAccount: accountSessionService.currentAccountScope)
+        let decision = await kernel.accountLifecycle.enterSignedInWorkspace()
+        if decision.scopeRotated && decision.snapshot.status == .signedIn { destination = .newSession() }
     }
-
-    private func finalizeAuthenticatedLogin(
-        serverURL: String,
-        webOrigin: String? = nil,
-        user: UserView,
-        activateImmediately: Bool
-    ) async throws {
-        localConfigService.set(ClientConfigKeys.connectionServerURL, serverURL)
-        self.serverURLText = serverURL
-        let trimmedWebOrigin = webOrigin?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedWebOrigin, !trimmedWebOrigin.isEmpty {
-            localConfigService.set(ClientConfigKeys.connectionWebOrigin, trimmedWebOrigin)
-            self.serverWebOrigin = trimmedWebOrigin
-        } else {
-            localConfigService.remove(ClientConfigKeys.connectionWebOrigin)
-            self.serverWebOrigin = nil
-        }
-        self.currentUser = user
-        applyAccountLifecycleTransition(accountSessionService.snapshot)
-        await tunnels.setClientUserName(user.displayName)
-        if activateImmediately && isSignedIn {
-            self.destination = .newSession()
-            await startConnectedSession(boundAccount: accountSessionService.currentAccountScope)
-        }
-    }
-
-    // MARK: - Sign-Out & Out-of-Band 401 Cleanup
 
     func signOut() async {
         isDebugLifecyclePreview = false
-        if isSignedIn || isCloudPending, let cid = try? await auth.clientID() {
-            await push.unregister(clientID: cid)
-        }
-        await accountSessionService.signOut()
-        await tearDownSignedOutResources()
-    }
-
-    private func cleanupAfterUnauthorizedSignOut() async {
-        guard !isSignedIn && !isCloudPending else { return }
-        await tearDownSignedOutResources()
-    }
-
-    private func tearDownSignedOutResources() async {
         await liveActivity.handleSignOut()
-        await tunnels.setClientUserName(nil)
-        await tunnels.closeAll()
-        await control.close()
-        clearWorkspaceStateForSignOut()
-    }
-
-    private func clearWorkspaceStateForSignOut() {
-        self.currentUser = nil
-        self.serverWebOrigin = nil
-        localConfigService.remove(ClientConfigKeys.connectionWebOrigin)
-        self.localSharedDeviceColors = [:]
-        _ = kernel.lanTopology.resetForScopeRotation()
-        self.remoteSharedDeviceColors = [:]
-        kernel.workspaceSyncEngine.resetForAccountScopeRotation()
-        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
-        self.revokedRepairPrompt = nil
-        self.normalModeFallbackPromptDeviceID = nil
-        self.dismissedNormalFallbackDeviceIDs = []
-        self.trustRevision &+= 1
-        self.subscriptionUsageStore.clearAll()
-        self.interruptTracker.removeAll()
-        self.sessionNotificationTracker.removeAll()
-        self.notificationDedup.removeAll()
-        self.lastPublishedBadgeCount = nil
-        self.hasRecordedPushTelemetryThisSession = false
-        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
-        _ = try? appScope.launch {
-            await notifService.setBadgeCount(0)
-        }
-        self.destination = .newSession()
+        await kernel.accountLifecycle.signOut()
     }
 
     #if DEBUG
     func applyDebugLifecyclePreview(scopeLabel: String) {
         isDebugLifecyclePreview = true
-        _ = accountSessionService.rotateAccountScope(scopeLabel)
+        kernel.accountLifecycle.applyDebugLifecyclePreview(scopeLabel: scopeLabel)
     }
     #endif
-}
-
-final class AccountLifecycleDisposerBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var disposer: Disposable?
-
-    init(_ disposer: @escaping Disposable) {
-        self.disposer = disposer
-    }
-
-    func invokeIfNeeded() {
-        let fn = lock.withLock { () -> Disposable? in
-            let current = disposer
-            disposer = nil
-            return current
-        }
-        fn?()
-    }
 }

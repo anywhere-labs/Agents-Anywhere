@@ -61,6 +61,13 @@ public struct AppKernelDrivers: Sendable {
     public let lanDisplayNameResolver: (@Sendable (String) -> String?)?
     public let lanIsSuspendedProvider: (@Sendable () -> Bool)?
     public let workspaceSyncTransport: (any WorkspaceSyncTransport)?
+    public let pushRegistrar: (any PushTokenRegistrar)?
+    public let pushFallbackRoute: IosPushRoute
+    public let pushDeviceLabel: String
+    public let apnsBuildEnvironment: String
+    public let liveActivitiesEnabledKey: ConfigKey<Bool>
+    public let liveActivityPushToStartKey: ConfigKey<Bool>
+    public let liveActivityExpandOnProgressKey: ConfigKey<Bool>
 
     public init(
         http: any HttpService,
@@ -83,7 +90,14 @@ public struct AppKernelDrivers: Sendable {
         lanFetchJumpPeers: LanTopologyEngine.FetchLanJumpPeersHandler? = nil,
         lanDisplayNameResolver: (@Sendable (String) -> String?)? = nil,
         lanIsSuspendedProvider: (@Sendable () -> Bool)? = nil,
-        workspaceSyncTransport: (any WorkspaceSyncTransport)? = nil
+        workspaceSyncTransport: (any WorkspaceSyncTransport)? = nil,
+        pushRegistrar: (any PushTokenRegistrar)? = nil,
+        pushFallbackRoute: IosPushRoute = .disabled,
+        pushDeviceLabel: String = "iOS",
+        apnsBuildEnvironment: String = "production",
+        liveActivitiesEnabledKey: ConfigKey<Bool> = NotificationPolicyEngine.defaultLiveActivitiesEnabledKey,
+        liveActivityPushToStartKey: ConfigKey<Bool> = NotificationPolicyEngine.defaultLiveActivityPushToStartKey,
+        liveActivityExpandOnProgressKey: ConfigKey<Bool> = NotificationPolicyEngine.defaultLiveActivityExpandOnProgressKey
     ) {
         self.http = http
         self.lanHttp = lanHttp ?? http
@@ -106,6 +120,13 @@ public struct AppKernelDrivers: Sendable {
         self.lanDisplayNameResolver = lanDisplayNameResolver
         self.lanIsSuspendedProvider = lanIsSuspendedProvider
         self.workspaceSyncTransport = workspaceSyncTransport
+        self.pushRegistrar = pushRegistrar
+        self.pushFallbackRoute = pushFallbackRoute
+        self.pushDeviceLabel = pushDeviceLabel
+        self.apnsBuildEnvironment = apnsBuildEnvironment
+        self.liveActivitiesEnabledKey = liveActivitiesEnabledKey
+        self.liveActivityPushToStartKey = liveActivityPushToStartKey
+        self.liveActivityExpandOnProgressKey = liveActivityExpandOnProgressKey
     }
 }
 
@@ -178,6 +199,15 @@ public final class AppKernel: Sendable {
 
     /// Layer 4 multi-window active conversation lifecycle coordinator.
     public let conversationSync: any ConversationSyncDomain
+
+    /// Layer 4 dual-channel mobile push token coordinator (APNs + JPush).
+    public let pushCoordinator: PushCoordinator
+
+    /// Layer 4 pure Core notification policy, preferences, badge, and Live Activity engine.
+    public let notificationEngine: NotificationPolicyEngine
+
+    /// Layer 4 pure Core account & workspace lifecycle orchestration engine.
+    public let accountLifecycle: AccountLifecycleEngine
 
     /// All Layer 4 domain services mounted onto `appScope`.
     public let domains: MountedCoreDomains
@@ -327,6 +357,81 @@ public final class AppKernel: Sendable {
             trust: trust,
             clock: mountedPeripherals.clock
         )
+        let pushCoord = PushCoordinator(
+            registrar: drivers.pushRegistrar ?? AuthSessionPushRegistrar(auth: authSession),
+            fallbackRoute: drivers.pushFallbackRoute,
+            deviceLabel: drivers.pushDeviceLabel
+        )
+        let notifEngine = NotificationPolicyEngine(
+            appScope: rootScope,
+            accountSession: accountSessionService,
+            auth: authSession,
+            pushCoordinator: pushCoord,
+            localConfig: configService,
+            lanTopology: lanTopologyEngine,
+            workspaceSyncEngine: syncEngine,
+            notificationService: mountedPeripherals.notification,
+            appRuntime: mountedPeripherals.appRuntime,
+            eventDedup: dedup,
+            clock: mountedPeripherals.clock,
+            apnsBuildEnvironment: drivers.apnsBuildEnvironment,
+            liveActivitiesEnabledKey: drivers.liveActivitiesEnabledKey,
+            liveActivityPushToStartKey: drivers.liveActivityPushToStartKey,
+            liveActivityExpandOnProgressKey: drivers.liveActivityExpandOnProgressKey
+        )
+        let cacheStorageRef = mountedPeripherals.cacheStorage
+        let bindResourcesClosure: @Sendable (String?, String, Scope) -> BoundAccountResources = {
+            [configService, cacheStorageRef, syncEngine] accountID, accountScopeKey, targetScope in
+            let configView: any LocalConfigDomain
+            if let accountID, !accountID.isEmpty {
+                if configService.currentAccountID == accountID, let existing = targetScope.get(DomainKeys.localConfig) {
+                    configView = existing
+                } else {
+                    configView = configService.bindAccountScope(accountID: accountID, accountScope: targetScope)
+                }
+            } else {
+                if configService.currentAccountID != nil {
+                    configService.unbindAccountScope()
+                }
+                configView = configService
+            }
+            let namespace = CacheStorageKeyValidator.accountNamespace(for: accountScopeKey)
+            let cache = LocalCache(storage: cacheStorageRef, namespace: namespace)
+            syncEngine.bindAccountCache(cache)
+            let persistence = CacheStorageSubscriptionUsagePersistence(
+                storage: cacheStorageRef,
+                namespace: namespace
+            )
+            return BoundAccountResources(
+                accountScopeKey: accountScopeKey,
+                cacheNamespace: namespace,
+                cache: cache,
+                subscriptionUsagePersistence: persistence,
+                config: configView
+            )
+        }
+        let lifecycleEngine = AccountLifecycleEngine(
+            appScope: rootScope,
+            accountSession: accountSessionService,
+            auth: authSession,
+            control: controlClient,
+            tunnels: tunnelPool,
+            trustStore: trust,
+            localConfig: configService,
+            lanTopology: lanTopologyEngine,
+            workspaceSyncEngine: syncEngine,
+            notificationService: mountedPeripherals.notification,
+            notificationEngine: notifEngine,
+            httpService: mountedPeripherals.http,
+            clock: mountedPeripherals.clock,
+            bindAccountResources: bindResourcesClosure,
+            bindAccountConfig: { [configService] accountID, targetScope in
+                configService.bindAccountScope(accountID: accountID, accountScope: targetScope)
+            },
+            unbindAccountConfig: { [configService] in
+                configService.unbindAccountScope()
+            }
+        )
 
         self.appScope = rootScope
         self.legacySecrets = drivers.legacySecrets
@@ -349,6 +454,9 @@ public final class AppKernel: Sendable {
         self.workspaceSync = workspaceSyncService
         self.workspaceSyncEngine = syncEngine
         self.conversationSync = conversationSyncService
+        self.pushCoordinator = pushCoord
+        self.notificationEngine = notifEngine
+        self.accountLifecycle = lifecycleEngine
         self.domains = mountedDomains
 
         // Ensure kernel disposal cleanly shuts down active tunnels & control-plane socket.

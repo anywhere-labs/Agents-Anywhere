@@ -181,7 +181,9 @@ struct AppKernelIntegrationTests {
         #expect((try k.appScope.require(DomainKeys.localConfig) as AnyObject) === k.localConfig)
         #expect(k.lanTopology.snapshot.revision >= 1)
         #expect(k.workspaceSyncEngine.snapshot.mergedSessions.isEmpty)
-        #expect(k.workspaceSyncEngine.activeWatcherCount == 0)
+        #expect(k.workspaceSyncEngine.activeWatcherCount == 2)
+        #expect(k.accountLifecycle.activeWatcherCount == 0)
+        #expect(k.notificationEngine.activeWatcherCount == 0)
 
         await k.dispose()
     }
@@ -334,6 +336,8 @@ struct AppKernelIntegrationTests {
         let pushTokenEvents = KernelTestCounter()
         let topologyEvents = KernelTestCounter()
         let workspaceSyncEvents = KernelTestCounter()
+        let accountLifecycleEvents = KernelTestCounter()
+        let notificationPolicyEvents = KernelTestCounter()
 
         _ = h.appRuntime.watchLifecycle(scope: k.appScope) { _ in lifecycleEvents.increment() }
         _ = h.appRuntime.watchNetwork(scope: k.appScope) { _ in networkEvents.increment() }
@@ -341,12 +345,16 @@ struct AppKernelIntegrationTests {
         _ = h.notification.watchPushToken(scope: k.appScope) { _ in pushTokenEvents.increment() }
         _ = k.lanTopology.watch(scope: k.appScope) { _ in topologyEvents.increment() }
         _ = k.workspaceSyncEngine.watch(scope: k.appScope) { _ in workspaceSyncEvents.increment() }
+        _ = k.accountLifecycle.watch(scope: k.appScope) { _ in accountLifecycleEvents.increment() }
+        _ = k.notificationEngine.watch(scope: k.appScope) { _ in notificationPolicyEvents.increment() }
 
         #expect(h.appRuntime.activeWatcherCount == 2)
         #expect(h.lanDiscovery.activeBrowseCount == 1)
-        #expect(h.notification.activePushTokenWatcherCount == 1)
-        #expect(k.lanTopology.activeWatcherCount == 1)
-        #expect(k.workspaceSyncEngine.activeWatcherCount == 1)
+        #expect(h.notification.activePushTokenWatcherCount == 2)
+        #expect(k.lanTopology.activeWatcherCount == 2)
+        #expect(k.workspaceSyncEngine.activeWatcherCount == 3)
+        #expect(k.accountLifecycle.activeWatcherCount == 1)
+        #expect(k.notificationEngine.activeWatcherCount == 1)
 
         // Launch a long-lived child task on appScope to confirm deterministic cancellation on dispose().
         let taskStarted = KernelTestSignal()
@@ -377,6 +385,8 @@ struct AppKernelIntegrationTests {
         #expect(h.notification.activePushTokenWatcherCount == 0)
         #expect(k.lanTopology.activeWatcherCount == 0)
         #expect(k.workspaceSyncEngine.activeWatcherCount == 0)
+        #expect(k.accountLifecycle.activeWatcherCount == 0)
+        #expect(k.notificationEngine.activeWatcherCount == 0)
 
         // Post-dispose mutations on all fake drivers must deliver ZERO late callbacks.
         let beforeLifecycle = lifecycleEvents.value
@@ -385,6 +395,8 @@ struct AppKernelIntegrationTests {
         let beforeToken = pushTokenEvents.value
         let beforeTopology = topologyEvents.value
         let beforeWorkspaceSync = workspaceSyncEvents.value
+        let beforeAccountLifecycle = accountLifecycleEvents.value
+        let beforeNotificationPolicy = notificationPolicyEvents.value
 
         h.appRuntime.setLifecycle(.background)
         h.appRuntime.setNetwork(.offline)
@@ -399,6 +411,8 @@ struct AppKernelIntegrationTests {
         h.notification.emitPushToken(PushTokenUpdate(provider: .apns, token: "late-token"))
         _ = k.lanTopology.recomputeUnifiedDevices()
         k.workspaceSyncEngine.setDevicesLoaded(true)
+        k.accountLifecycle.recordServerWebOrigin(serverURL: "https://late.example", webOrigin: "https://late.example")
+        k.notificationEngine.updateNotifySound(false)
 
         #expect(lifecycleEvents.value == beforeLifecycle)
         #expect(networkEvents.value == beforeNetwork)
@@ -406,6 +420,8 @@ struct AppKernelIntegrationTests {
         #expect(pushTokenEvents.value == beforeToken)
         #expect(topologyEvents.value == beforeTopology)
         #expect(workspaceSyncEvents.value == beforeWorkspaceSync)
+        #expect(accountLifecycleEvents.value == beforeAccountLifecycle)
+        #expect(notificationPolicyEvents.value == beforeNotificationPolicy)
 
         // Unflushed config mutation was durably flushed to backing InMemoryKvStorage during dispose().
         #expect(

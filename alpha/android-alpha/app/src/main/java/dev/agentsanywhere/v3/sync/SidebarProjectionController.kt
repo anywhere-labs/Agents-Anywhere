@@ -67,14 +67,12 @@ internal class SidebarProjectionController(
             is WorkspaceSyncEvent.ControlDevicesEvent -> state.applyDeviceEvent(event.event)
             is WorkspaceSyncEvent.ControlDevicesSnapshot -> state.applyDevicesSnapshot(event.devices)
             is WorkspaceSyncEvent.DeviceModeHintFlipped -> state.applyDeviceUpsert(event.device)
-            is WorkspaceSyncEvent.SessionWatchEventReceived ->
-                state.observeWatchSessionNotification(event.deviceId, event.event)
-            WorkspaceSyncEvent.LiveUpdateSyncRequested -> state.syncLiveUpdateFromMerged()
+            is WorkspaceSyncEvent.SessionWatchEventReceived -> Unit
+            WorkspaceSyncEvent.LiveUpdateSyncRequested -> Unit
             is WorkspaceSyncEvent.DeviceAppearanceChanged -> {
                 if (event.name != null) state.updateTrustNameHintAsync(event.deviceId, event.name)
                 if (event.notifyWebViews) {
                     state.pushDevicesToActiveWebViews()
-                    state.refreshLiveUpdatesForDeviceChange()
                 }
             }
             is WorkspaceSyncEvent.ActiveConversationClosed -> {

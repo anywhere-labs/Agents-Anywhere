@@ -11,12 +11,14 @@
  */
 package dev.agentsanywhere.v3.core.kernel
 
+import dev.agentsanywhere.v3.core.auth.AccountLifecycleEngine
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.cache.CacheStore
 import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.composer.ComposerDraftStore
 import dev.agentsanywhere.v3.core.config.ClientConfigMigrations
+import dev.agentsanywhere.v3.core.config.ConfigKey
 import dev.agentsanywhere.v3.core.config.ConfigMigration
 import dev.agentsanywhere.v3.core.config.LocalConfigService
 import dev.agentsanywhere.v3.core.generated.LanListPeersResponse
@@ -28,7 +30,13 @@ import dev.agentsanywhere.v3.core.lan.LanPeerStore
 import dev.agentsanywhere.v3.core.mesh.ControlPlaneClient
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.LanDeviceRouteResolver
+import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
+import dev.agentsanywhere.v3.core.push.NoOpPushTokenProvider
 import dev.agentsanywhere.v3.core.push.NotificationEventDedup
+import dev.agentsanywhere.v3.core.push.NotificationPolicyEngine
+import dev.agentsanywhere.v3.core.push.PushCoordinator
+import dev.agentsanywhere.v3.core.push.PushTokenProvider
+import dev.agentsanywhere.v3.core.push.PushTokenRegistrar
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
 import dev.agentsanywhere.v3.core.security.DeviceTrustService
@@ -136,6 +144,14 @@ public class AppKernelDrivers(
     public val workspaceSyncTransport: WorkspaceSyncTransport? = null,
     public val onWorkspaceSyncInfoLog: ((String) -> Unit)? = null,
     public val onWorkspaceSyncWarnLog: ((String) -> Unit)? = null,
+    public val pushRegistrar: PushTokenRegistrar? = null,
+    public val pushTokenProvider: PushTokenProvider = NoOpPushTokenProvider,
+    public val pushDeviceLabel: String = "Android",
+    public val liveUpdatesEnabledConfigKey: ConfigKey<Boolean> = NotificationPolicyEngine.DEFAULT_LIVE_UPDATES_KEY,
+    public val notifySharedActivityLatestConfigKey: ConfigKey<Boolean> = NotificationPolicyEngine.DEFAULT_SHARED_LATEST_KEY,
+    public val onAccountDebugLog: ((String) -> Unit)? = null,
+    public val onNotificationDebugLog: ((String) -> Unit)? = null,
+    public val onNotificationWarnLog: ((String) -> Unit)? = null,
 )
 
 /**
@@ -236,6 +252,15 @@ public class AppKernel(
 
     /** Layer 4 pure Core workspace sync, persistence, and optimistic mutations engine. */
     public val workspaceSyncEngine: WorkspaceSyncEngine
+
+    /** Layer 4 push token registration & preference coordinator. */
+    public val pushCoordinator: PushCoordinator
+
+    /** Layer 4 pure Core notification preference, watch-banner, and Live Updates policy engine. */
+    public val notificationEngine: NotificationPolicyEngine
+
+    /** Layer 4 pure Core account authentication & workspace lifecycle engine. */
+    public val accountLifecycle: AccountLifecycleEngine
 
     /** Layer 4 multi-window active conversation lifecycle coordinator. */
     public val conversationSync: ConversationSyncDomain
@@ -359,6 +384,49 @@ public class AppKernel(
         )
 
         subscriptionUsageStore = createSubscriptionUsageStore(accountCacheStore(initialAccountKey))
+
+        pushCoordinator = PushCoordinator(
+            registrar = drivers.pushRegistrar ?: AuthSessionPushRegistrar(auth),
+            tokenProvider = drivers.pushTokenProvider,
+            deviceLabel = drivers.pushDeviceLabel,
+        )
+        notificationEngine = NotificationPolicyEngine(
+            appScope = appScope,
+            accountSession = accountSession,
+            auth = auth,
+            localConfig = localConfig,
+            lanTopology = lanTopology,
+            workspaceSyncEngine = workspaceSyncEngine,
+            notificationService = peripherals.notification,
+            appRuntime = peripherals.appRuntime,
+            clock = peripherals.clock,
+            pushCoordinator = pushCoordinator,
+            tunnelsProvider = { if (tunnelsReady) tunnels else null },
+            liveUpdatesEnabledKey = drivers.liveUpdatesEnabledConfigKey,
+            notifySharedActivityLatestKey = drivers.notifySharedActivityLatestConfigKey,
+            onError = drivers.onScopeError,
+            onDebugLog = drivers.onNotificationDebugLog,
+            onWarnLog = drivers.onNotificationWarnLog,
+        )
+        accountLifecycle = AccountLifecycleEngine(
+            appScope = appScope,
+            accountSession = accountSession,
+            auth = auth,
+            localConfig = localConfig,
+            lanTopology = lanTopology,
+            workspaceSyncEngine = workspaceSyncEngine,
+            notificationEngine = notificationEngine,
+            control = control,
+            tunnelsProvider = { if (tunnelsReady) tunnels else null },
+            notificationService = peripherals.notification,
+            identityStore = identityStore,
+            clock = peripherals.clock,
+            ioDispatcher = drivers.ioDispatcher,
+            bindAccountResources = ::bindAccountResources,
+            unbindAccountConfig = ::unbindAccountConfig,
+            onError = drivers.onScopeError,
+            onDebugLog = drivers.onAccountDebugLog,
+        )
 
         // Ensure kernel disposal cleanly shuts down active tunnels & control-plane socket on IO.
         appScope.effect {

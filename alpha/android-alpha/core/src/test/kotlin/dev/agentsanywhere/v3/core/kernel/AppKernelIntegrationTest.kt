@@ -184,7 +184,11 @@ class AppKernelIntegrationTest {
             assertTrue(k.lanTopology.snapshot.revision >= 1L)
             assertNotNull(k.workspaceSyncEngine)
             assertTrue(k.workspaceSyncEngine.snapshot.mergedSessions.isEmpty())
-            assertEquals(0, k.workspaceSyncEngine.activeWatcherCount)
+            assertEquals(1, k.workspaceSyncEngine.activeWatcherCount)
+            assertNotNull(k.accountLifecycle)
+            assertEquals(0, k.accountLifecycle.activeWatcherCount)
+            assertNotNull(k.notificationEngine)
+            assertEquals(0, k.notificationEngine.activeWatcherCount)
         } finally {
             k.dispose()
         }
@@ -325,6 +329,8 @@ class AppKernelIntegrationTest {
         val pushTokenEvents = AtomicInteger(0)
         val topologyEvents = AtomicInteger(0)
         val workspaceSyncEvents = AtomicInteger(0)
+        val accountLifecycleEvents = AtomicInteger(0)
+        val notificationPolicyEvents = AtomicInteger(0)
 
         h.appRuntime.watchLifecycle(k.appScope) { lifecycleEvents.incrementAndGet() }
         h.appRuntime.watchNetwork(k.appScope) { networkEvents.incrementAndGet() }
@@ -332,12 +338,16 @@ class AppKernelIntegrationTest {
         h.notification.watchPushToken(k.appScope) { pushTokenEvents.incrementAndGet() }
         k.lanTopology.watch(k.appScope) { topologyEvents.incrementAndGet() }
         k.workspaceSyncEngine.watch(k.appScope) { workspaceSyncEvents.incrementAndGet() }
+        k.accountLifecycle.watch(k.appScope) { accountLifecycleEvents.incrementAndGet() }
+        k.notificationEngine.watch(k.appScope) { notificationPolicyEvents.incrementAndGet() }
 
         assertEquals(2, h.appRuntime.activeWatcherCount)
         assertEquals(1, h.lanDiscovery.activeBrowseCount)
-        assertEquals(1, h.notification.activePushTokenWatcherCount)
+        assertEquals(2, h.notification.activePushTokenWatcherCount)
         assertEquals(1, k.lanTopology.activeWatcherCount)
-        assertEquals(1, k.workspaceSyncEngine.activeWatcherCount)
+        assertEquals(2, k.workspaceSyncEngine.activeWatcherCount)
+        assertEquals(1, k.accountLifecycle.activeWatcherCount)
+        assertEquals(1, k.notificationEngine.activeWatcherCount)
 
         // Launch a long-lived child task on appScope to confirm deterministic cancellation on dispose().
         val taskStarted = CompletableDeferred<Unit>()
@@ -370,6 +380,8 @@ class AppKernelIntegrationTest {
         assertEquals(0, h.notification.activePushTokenWatcherCount)
         assertEquals(0, k.lanTopology.activeWatcherCount)
         assertEquals(0, k.workspaceSyncEngine.activeWatcherCount)
+        assertEquals(0, k.accountLifecycle.activeWatcherCount)
+        assertEquals(0, k.notificationEngine.activeWatcherCount)
 
         // Post-dispose mutations on all fake drivers must deliver ZERO late callbacks.
         val beforeLifecycle = lifecycleEvents.get()
@@ -378,6 +390,8 @@ class AppKernelIntegrationTest {
         val beforeToken = pushTokenEvents.get()
         val beforeTopology = topologyEvents.get()
         val beforeWorkspaceSync = workspaceSyncEvents.get()
+        val beforeAccountLifecycle = accountLifecycleEvents.get()
+        val beforeNotificationPolicy = notificationPolicyEvents.get()
 
         h.appRuntime.setLifecycle(AppLifecycleState.BACKGROUND)
         h.appRuntime.setNetwork(NetworkConnectivityState.OFFLINE)
@@ -392,6 +406,8 @@ class AppKernelIntegrationTest {
         h.notification.emitPushToken(PushTokenUpdate(provider = PushTokenProviderKind.JPUSH, token = "late-token"))
         k.lanTopology.recomputeUnifiedDevices()
         k.workspaceSyncEngine.setDevicesLoaded(true)
+        k.accountLifecycle.recordServerWebOrigin("https://late.example", "https://late.example")
+        k.notificationEngine.updateNotifySound(false)
 
         assertEquals(beforeLifecycle, lifecycleEvents.get())
         assertEquals(beforeNetwork, networkEvents.get())
@@ -399,6 +415,8 @@ class AppKernelIntegrationTest {
         assertEquals(beforeToken, pushTokenEvents.get())
         assertEquals(beforeTopology, topologyEvents.get())
         assertEquals(beforeWorkspaceSync, workspaceSyncEvents.get())
+        assertEquals(beforeAccountLifecycle, accountLifecycleEvents.get())
+        assertEquals(beforeNotificationPolicy, notificationPolicyEvents.get())
 
         // Unflushed config mutation was durably flushed to backing InMemoryKvStorage during dispose().
         assertEquals(

@@ -13,7 +13,7 @@ struct ArchitectureRatchetTests {
 
     private static let legacyCeilings: [String: Int] = [
         "AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift": 2820,
-        "AgentsAnywhere/App/AppModel.swift": 1515,
+        "AgentsAnywhere/App/AppModel.swift": 1460,
         "AgentsAnywhere/Views/AccountSettingsSheet.swift": 2300,
         "Packages/AAClientCore/Sources/AAClientCore/Push/LiveActivityModels.swift": 2280,
         "AgentsAnywhere/Web/WebViewPool.swift": 2250,
@@ -836,8 +836,7 @@ struct ArchitectureRatchetTests {
         var violations: [String] = []
         var observedFileCacheDriver = false
         var observedAppModelMount = false
-        var observedScopedSyncResolve = false
-        var observedLanResolve = false
+        var observedShellAccountResourcesEvent = false
 
         for (rel, url) in appFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
@@ -852,15 +851,11 @@ struct ArchitectureRatchetTests {
             {
                 observedAppModelMount = true
             }
-            if rel == "AgentsAnywhere/App/AppModel+ScopedSync.swift" &&
-                stripped.contains("kernel.bindAccountResources(")
+            if rel == "AgentsAnywhere/App/AppModel+AccountLifecycle.swift" &&
+                stripped.contains("resources.cache") &&
+                stripped.contains("resources.subscriptionUsagePersistence")
             {
-                observedScopedSyncResolve = true
-            }
-            if rel == "AgentsAnywhere/App/AppModel+LAN.swift" &&
-                stripped.contains("kernel.bindAccountResources(")
-            {
-                observedLanResolve = true
+                observedShellAccountResourcesEvent = true
             }
             let ns = stripped as NSString
             if forbiddenLegacyCacheRegex.firstMatch(in: stripped, range: NSRange(location: 0, length: ns.length)) != nil {
@@ -869,11 +864,15 @@ struct ArchitectureRatchetTests {
                 )
             }
         }
+        let lifecycleCore = Self.stripSwiftComments(
+            try String(contentsOf: root.appendingPathComponent("Packages/AAClientCore/Sources/AAClientCore/Auth/AccountLifecycleEngine.swift"), encoding: .utf8)
+        )
+        let observedCoreAccountResources = lifecycleCore.contains("bindAccountResourcesHandler(")
 
         #expect(observedFileCacheDriver, "Guard must observe AgentsAnywhere/Data/FileCacheStorageService.swift")
         #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting FileCacheStorageService")
-        #expect(observedScopedSyncResolve, "Guard must observe AppModel+ScopedSync.swift routing cache via kernel.bindAccountResources(...)")
-        #expect(observedLanResolve, "Guard must observe AppModel+LAN.swift routing cache via kernel.bindAccountResources(...)")
+        #expect(observedCoreAccountResources, "Guard must observe Core AccountLifecycleEngine binding isolated account cache resources")
+        #expect(observedShellAccountResourcesEvent, "Guard must observe AppModel+AccountLifecycle receiving BoundAccountResources from Core")
         #expect(
             violations.isEmpty,
             "iOS Wave B-1 CacheStorageService boundary violated:\n\(violations.joined(separator: "\n"))"
@@ -932,8 +931,6 @@ struct ArchitectureRatchetTests {
         var violations: [String] = []
         var observedDriver = false
         var observedAppModelMount = false
-        var observedNotificationsExtension = false
-        var observedAccountLifecycle = false
         var observedAppModelFileCount = 0
         var observedAuditedViewCount = 0
 
@@ -948,26 +945,16 @@ struct ArchitectureRatchetTests {
             if rel == "AgentsAnywhere/App/AppModel.swift" &&
                 stripped.contains("IOSNotificationService(") &&
                 stripped.contains("AppKernel(drivers:") &&
-                stripped.contains("LiveActivitySyncBinding") &&
-                stripped.contains("watchPushToken(")
+                stripped.contains("LiveActivitySyncBinding")
             {
                 observedAppModelMount = true
             }
-            if rel == "AgentsAnywhere/App/AppModel+Notifications.swift" {
-                if stripped.contains("PeripheralKeys.notification") &&
-                    stripped.contains("notifService.syncLiveActivity(") &&
-                    stripped.contains("notifService.dismissLiveActivity(")
-                {
-                    observedNotificationsExtension = true
-                }
-                if stripped.contains("Task {") {
-                    violations.append("\(rel): forbidden unmanaged `Task {` — bind notification tasks to appScope.launch / launchMainActor")
-                }
-            }
-            if rel == "AgentsAnywhere/App/AppModel+AccountLifecycle.swift" &&
-                stripped.contains("PeripheralKeys.notification")
+            if rel == "AgentsAnywhere/App/AppModel+Notifications.swift" ||
+                rel == "AgentsAnywhere/App/AppModel+AccountLifecycle.swift"
             {
-                observedAccountLifecycle = true
+                if stripped.contains("Task {") {
+                    violations.append("\(rel): forbidden unmanaged `Task {` — bind notification/lifecycle tasks to appScope.launch / launchMainActor")
+                }
             }
 
             let isAppModelFile = rel.hasPrefix("AgentsAnywhere/App/AppModel")
@@ -987,11 +974,21 @@ struct ArchitectureRatchetTests {
                 violations.append("\(rel): forbidden downcast to concrete IOSNotificationService — use NotificationService / PushTokenPublishing / LiveActivitySyncBinding")
             }
         }
+        let notifEngineText = Self.stripSwiftComments(
+            try String(contentsOf: root.appendingPathComponent("Packages/AAClientCore/Sources/AAClientCore/Push/NotificationPolicyEngine.swift"), encoding: .utf8)
+        )
+        let accountEngineText = Self.stripSwiftComments(
+            try String(contentsOf: root.appendingPathComponent("Packages/AAClientCore/Sources/AAClientCore/Auth/AccountLifecycleEngine.swift"), encoding: .utf8)
+        )
+        let observedCoreNotificationUsage = notifEngineText.contains("notificationService.watchPushToken(")
+            && notifEngineText.contains("notificationService.deliverLocal(")
+            && notifEngineText.contains("notificationService.syncLiveActivity(")
+            && notifEngineText.contains("notificationService.dismissLiveActivity(")
+            && accountEngineText.contains("notificationService.setBadgeCount(0)")
 
         #expect(observedDriver, "Guard must observe AgentsAnywhere/App/IOSNotificationService.swift")
-        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting IOSNotificationService and watchPushToken")
-        #expect(observedNotificationsExtension, "Guard must observe AppModel+Notifications.swift resolving PeripheralKeys.notification")
-        #expect(observedAccountLifecycle, "Guard must observe AppModel+AccountLifecycle.swift resolving PeripheralKeys.notification")
+        #expect(observedAppModelMount, "Guard must observe AppModel.swift mounting IOSNotificationService and LiveActivitySyncBinding")
+        #expect(observedCoreNotificationUsage, "Guard must observe Core NotificationPolicyEngine & AccountLifecycleEngine routing via NotificationService")
         #expect(observedAppModelFileCount >= 5, "Guard must observe AppModel*.swift files (non-vacuous check)")
         #expect(observedAuditedViewCount == auditedViews.count, "Guard must observe audited notification settings views")
         #expect(
@@ -1017,26 +1014,38 @@ struct ArchitectureRatchetTests {
         let snapshotHubRel = "Packages/AAClientCore/Sources/AAClientCore/Scope/ScopedSnapshotHub.swift"
         let lanEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Topology/LanTopologyEngine.swift"
         let workspaceEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Sync/WorkspaceSyncEngine.swift"
+        let accountLifecycleEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Auth/AccountLifecycleEngine.swift"
+        let notificationEngineRel = "Packages/AAClientCore/Sources/AAClientCore/Push/NotificationPolicyEngine.swift"
         let appModelRel = "AgentsAnywhere/App/AppModel.swift"
         let appModelLanRel = "AgentsAnywhere/App/AppModel+LAN.swift"
         let appModelScopedSyncRel = "AgentsAnywhere/App/AppModel+ScopedSync.swift"
         let appModelMutationsRel = "AgentsAnywhere/App/AppModel+WorkspaceMutations.swift"
+        let appModelAccountRel = "AgentsAnywhere/App/AppModel+AccountLifecycle.swift"
+        let appModelNotificationsRel = "AgentsAnywhere/App/AppModel+Notifications.swift"
         let kernelURL = root.appendingPathComponent(kernelRel)
         let snapshotHubURL = root.appendingPathComponent(snapshotHubRel)
         let lanEngineURL = root.appendingPathComponent(lanEngineRel)
         let workspaceEngineURL = root.appendingPathComponent(workspaceEngineRel)
+        let accountLifecycleEngineURL = root.appendingPathComponent(accountLifecycleEngineRel)
+        let notificationEngineURL = root.appendingPathComponent(notificationEngineRel)
         let appModelURL = root.appendingPathComponent(appModelRel)
         let appModelLanURL = root.appendingPathComponent(appModelLanRel)
         let appModelScopedSyncURL = root.appendingPathComponent(appModelScopedSyncRel)
         let appModelMutationsURL = root.appendingPathComponent(appModelMutationsRel)
+        let appModelAccountURL = root.appendingPathComponent(appModelAccountRel)
+        let appModelNotificationsURL = root.appendingPathComponent(appModelNotificationsRel)
         #expect(fm.fileExists(atPath: kernelURL.path), "Gate 5 requires pure Core AppKernel at \(kernelRel)")
         #expect(fm.fileExists(atPath: snapshotHubURL.path), "Gate 5 (Wave C-3a) requires shared Layer 1 ScopedSnapshotHub at \(snapshotHubRel)")
         #expect(fm.fileExists(atPath: lanEngineURL.path), "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at \(lanEngineRel)")
         #expect(fm.fileExists(atPath: workspaceEngineURL.path), "Gate 5 (Wave C-3a) requires pure Core WorkspaceSyncEngine at \(workspaceEngineRel)")
+        #expect(fm.fileExists(atPath: accountLifecycleEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core AccountLifecycleEngine at \(accountLifecycleEngineRel)")
+        #expect(fm.fileExists(atPath: notificationEngineURL.path), "Gate 5 (Wave C-3b) requires pure Core NotificationPolicyEngine at \(notificationEngineRel)")
         #expect(fm.fileExists(atPath: appModelURL.path), "Expected AppModel.swift at \(appModelRel)")
         #expect(fm.fileExists(atPath: appModelLanURL.path), "Expected AppModel+LAN.swift at \(appModelLanRel)")
         #expect(fm.fileExists(atPath: appModelScopedSyncURL.path), "Expected AppModel+ScopedSync.swift at \(appModelScopedSyncRel)")
         #expect(fm.fileExists(atPath: appModelMutationsURL.path), "Expected AppModel+WorkspaceMutations.swift at \(appModelMutationsRel)")
+        #expect(fm.fileExists(atPath: appModelAccountURL.path), "Expected AppModel+AccountLifecycle.swift at \(appModelAccountRel)")
+        #expect(fm.fileExists(atPath: appModelNotificationsURL.path), "Expected AppModel+Notifications.swift at \(appModelNotificationsRel)")
 
         let scanRoots = [
             "AgentsAnywhere",
@@ -1080,13 +1089,16 @@ struct ArchitectureRatchetTests {
             pattern: #"\bfunc\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\("#
         )
         let forbiddenShellDomainInstantiationRegex = try NSRegularExpression(
-            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncEngine|WorkspaceSyncService|ConversationSyncService|SessionMerger|DeviceProjectsStore)\s*\("#
+            pattern: #"\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncEngine|AccountLifecycleEngine|NotificationPolicyEngine|PushCoordinator|WorkspaceSyncService|ConversationSyncService|SessionMerger|DeviceProjectsStore)\s*\("#
         )
         let forbiddenShellLanCalcRegex = try NSRegularExpression(
             pattern: #"\bfunc\s+(?:computeReconciledRelayedPeers|rebuildUnifiedDevicesList)\s*\("#
         )
         let forbiddenDuplicateHubDeclRegex = try NSRegularExpression(
             pattern: #"\b(?:class|struct|actor)\s+ScopedTopologyWatcherHub\b"#
+        )
+        let forbiddenMainThreadShortCircuitRegex = try NSRegularExpression(
+            pattern: #"\bguard\s+Thread\.isMainThread\b"#
         )
 
         func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
@@ -1099,13 +1111,17 @@ struct ArchitectureRatchetTests {
         var observedKernelDomainsMount = false
         var observedKernelLanTopologyMount = false
         var observedKernelWorkspaceSyncEngineMount = false
+        var observedKernelAccountLifecycleMount = false
+        var observedKernelNotificationEngineMount = false
         var observedLanUsesSnapshotHub = false
         var observedWorkspaceUsesSnapshotHub = false
+        var observedAccountLifecycleUsesSnapshotHub = false
+        var observedNotificationUsesSnapshotHub = false
         var observedAppModelKernelConstruction = false
-        var observedScopedSyncBindAccountResources = false
-        var observedLanBindAccountResources = false
         var observedLanTopologyWatch = false
         var observedWorkspaceSyncWatch = false
+        var observedAccountLifecycleWatch = false
+        var observedNotificationPolicyWatch = false
 
         for (rel, url) in allProdFiles {
             let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
@@ -1118,25 +1134,23 @@ struct ArchitectureRatchetTests {
                 if stripped.contains("public let workspaceSyncEngine: WorkspaceSyncEngine") && stripped.contains("WorkspaceSyncEngine(") {
                     observedKernelWorkspaceSyncEngineMount = true
                 }
+                if stripped.contains("public let accountLifecycle: AccountLifecycleEngine") && stripped.contains("AccountLifecycleEngine(") {
+                    observedKernelAccountLifecycleMount = true
+                }
+                if stripped.contains("public let notificationEngine: NotificationPolicyEngine") && stripped.contains("NotificationPolicyEngine(") {
+                    observedKernelNotificationEngineMount = true
+                }
                 continue
             }
-            if rel == lanEngineRel && stripped.contains("ScopedSnapshotHub<") {
-                observedLanUsesSnapshotHub = true
-            }
-            if rel == workspaceEngineRel && stripped.contains("ScopedSnapshotHub<") {
-                observedWorkspaceUsesSnapshotHub = true
-            }
-            if rel == appModelRel && stripped.contains("AppKernel(drivers:") {
-                observedAppModelKernelConstruction = true
-            }
-            if rel == appModelScopedSyncRel {
-                if stripped.contains("kernel.bindAccountResources(") { observedScopedSyncBindAccountResources = true }
-                if stripped.contains("kernel.workspaceSyncEngine.watch(") { observedWorkspaceSyncWatch = true }
-            }
-            if rel == appModelLanRel {
-                if stripped.contains("kernel.bindAccountResources(") { observedLanBindAccountResources = true }
-                if stripped.contains("kernel.lanTopology.watch(") { observedLanTopologyWatch = true }
-            }
+            if rel == lanEngineRel && stripped.contains("ScopedSnapshotHub<") { observedLanUsesSnapshotHub = true }
+            if rel == workspaceEngineRel && stripped.contains("ScopedSnapshotHub<") { observedWorkspaceUsesSnapshotHub = true }
+            if rel == accountLifecycleEngineRel && stripped.contains("ScopedSnapshotHub<") { observedAccountLifecycleUsesSnapshotHub = true }
+            if rel == notificationEngineRel && stripped.contains("ScopedSnapshotHub<") { observedNotificationUsesSnapshotHub = true }
+            if rel == appModelRel && stripped.contains("AppKernel(drivers:") { observedAppModelKernelConstruction = true }
+            if rel == appModelScopedSyncRel && stripped.contains("kernel.workspaceSyncEngine.watch(") { observedWorkspaceSyncWatch = true }
+            if rel == appModelLanRel && stripped.contains("kernel.lanTopology.watch(") { observedLanTopologyWatch = true }
+            if rel == appModelAccountRel && stripped.contains("kernel.accountLifecycle.watch(") { observedAccountLifecycleWatch = true }
+            if rel == appModelNotificationsRel && stripped.contains("kernel.notificationEngine.watch(") { observedNotificationPolicyWatch = true }
 
             let nsStripped = stripped as NSString
             let withoutMountDecls = mountDeclRegex.stringByReplacingMatches(
@@ -1166,72 +1180,60 @@ struct ArchitectureRatchetTests {
                     )
                 }
             }
+            if rel.hasPrefix("AgentsAnywhere/App/") && matches(forbiddenMainThreadShortCircuitRegex, in: stripped) {
+                violations.append(
+                    "\(rel): forbidden `guard Thread.isMainThread` short-circuit callback — push state into thread-safe Core setters or hop asynchronously"
+                )
+            }
         }
 
         let appModelCeiling = try #require(Self.legacyCeilings[appModelRel])
         #expect(
-            appModelCeiling <= 1515,
-            "Gate 5 (Wave C-3a) requires AppModel.swift ceiling (\(appModelCeiling)) <= 1515 (down from 1803 -> 1780 -> 1765)"
+            appModelCeiling <= 1460,
+            "Gate 5 (Wave C-3b) requires AppModel.swift ceiling (\(appModelCeiling)) <= 1460 (down from 1803 -> 1780 -> 1765 -> 1515)"
         )
-        let appModelContent = try String(contentsOf: appModelURL, encoding: .utf8)
-        let appModelLines = appModelContent.split(separator: "\n", omittingEmptySubsequences: false).count
-        if appModelLines > appModelCeiling {
-            violations.append("\(appModelRel): \(appModelLines) lines exceeds Gate 5 ceiling of \(appModelCeiling)")
-        }
-
-        let appModelLanCeiling = 360
-        let appModelLanContent = try String(contentsOf: appModelLanURL, encoding: .utf8)
-        let appModelLanLines = appModelLanContent.split(separator: "\n", omittingEmptySubsequences: false).count
-        if appModelLanLines > appModelLanCeiling {
-            violations.append(
-                "\(appModelLanRel): \(appModelLanLines) lines exceeds Wave C-2 Gate 5 ceiling of \(appModelLanCeiling) (down from 909)"
-            )
-        }
-
-        let appModelScopedSyncCeiling = 280
-        let appModelScopedSyncContent = try String(contentsOf: appModelScopedSyncURL, encoding: .utf8)
-        let appModelScopedSyncLines = appModelScopedSyncContent.split(separator: "\n", omittingEmptySubsequences: false).count
-        if appModelScopedSyncLines > appModelScopedSyncCeiling {
-            violations.append(
-                "\(appModelScopedSyncRel): \(appModelScopedSyncLines) lines exceeds Wave C-3a Gate 5 ceiling of \(appModelScopedSyncCeiling) (down from 817)"
-            )
-        }
-
-        let appModelMutationsCeiling = 180
-        let appModelMutationsContent = try String(contentsOf: appModelMutationsURL, encoding: .utf8)
-        let appModelMutationsLines = appModelMutationsContent.split(separator: "\n", omittingEmptySubsequences: false).count
-        if appModelMutationsLines > appModelMutationsCeiling {
-            violations.append(
-                "\(appModelMutationsRel): \(appModelMutationsLines) lines exceeds Wave C-3a Gate 5 ceiling of \(appModelMutationsCeiling) (down from 536)"
-            )
+        let lineChecks: [(String, URL, Int, String)] = [
+            (appModelRel, appModelURL, appModelCeiling, "Gate 5"),
+            (appModelLanRel, appModelLanURL, 315, "Wave C-3b Gate 5 (down from 909 -> 344)"),
+            (appModelScopedSyncRel, appModelScopedSyncURL, 220, "Wave C-3b Gate 5 (down from 817 -> 257)"),
+            (appModelMutationsRel, appModelMutationsURL, 180, "Wave C-3a Gate 5 (down from 536)"),
+            (appModelAccountRel, appModelAccountURL, 120, "Wave C-3b Gate 5 (down from 348)"),
+            (appModelNotificationsRel, appModelNotificationsURL, 160, "Wave C-3b Gate 5 (down from 521)"),
+        ]
+        for (rel, url, ceiling, label) in lineChecks {
+            let content = try String(contentsOf: url, encoding: .utf8)
+            let count = content.split(separator: "\n", omittingEmptySubsequences: false).count
+            if count > ceiling {
+                violations.append("\(rel): \(count) lines exceeds \(label) ceiling of \(ceiling)")
+            }
         }
 
         #expect(
             observedKernelPeripheralsMount
                 && observedKernelDomainsMount
                 && observedKernelLanTopologyMount
-                && observedKernelWorkspaceSyncEngineMount,
-            "Gate 5 must observe AppKernel.swift mounting peripherals, core domains, lanTopology, and workspaceSyncEngine (non-vacuous check)"
+                && observedKernelWorkspaceSyncEngineMount
+                && observedKernelAccountLifecycleMount
+                && observedKernelNotificationEngineMount,
+            "Gate 5 must observe AppKernel.swift mounting peripherals, core domains, lanTopology, workspaceSyncEngine, accountLifecycle, and notificationEngine (non-vacuous check)"
         )
         #expect(
-            observedLanUsesSnapshotHub && observedWorkspaceUsesSnapshotHub,
-            "Gate 5 (Wave C-3a) must observe both LanTopologyEngine and WorkspaceSyncEngine using shared ScopedSnapshotHub<...> (non-vacuous check)"
+            observedLanUsesSnapshotHub
+                && observedWorkspaceUsesSnapshotHub
+                && observedAccountLifecycleUsesSnapshotHub
+                && observedNotificationUsesSnapshotHub,
+            "Gate 5 (Wave C-3b) must observe all 4 Core engines using shared ScopedSnapshotHub<...> (non-vacuous check)"
         )
         #expect(
             observedAppModelKernelConstruction,
             "Gate 5 must observe AppModel.swift constructing AppKernel(drivers:) (non-vacuous check)"
         )
         #expect(
-            observedScopedSyncBindAccountResources && observedLanBindAccountResources,
-            "Gate 5 must observe AppModel+ScopedSync and AppModel+LAN calling kernel.bindAccountResources(...) (non-vacuous check)"
-        )
-        #expect(
-            observedLanTopologyWatch,
-            "Gate 5 (Wave C-2) must observe AppModel+LAN.swift subscribing to kernel.lanTopology.watch(...) (non-vacuous check)"
-        )
-        #expect(
-            observedWorkspaceSyncWatch,
-            "Gate 5 (Wave C-3a) must observe AppModel+ScopedSync.swift subscribing to kernel.workspaceSyncEngine.watch(...) (non-vacuous check)"
+            observedLanTopologyWatch
+                && observedWorkspaceSyncWatch
+                && observedAccountLifecycleWatch
+                && observedNotificationPolicyWatch,
+            "Gate 5 (Wave C-3b) must observe iOS shell subscribing to all 4 Core engine watch(...) streams (non-vacuous check)"
         )
         #expect(
             violations.isEmpty,

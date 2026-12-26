@@ -126,61 +126,20 @@ extension AppModel {
 
     func enterLanWorkbench() async {
         isDebugLifecyclePreview = false
-        let decision = accountSessionService.enterLanMode()
-        applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
-        guard decision.snapshot.status == .lan else { return }
-        await startLanOnlySession(boundAccount: accountSessionService.currentAccountScope)
+        _ = await kernel.accountLifecycle.enterLanMode(autoStartSession: true)
     }
 
     func disconnectLanPrimaryHost() async {
         isDebugLifecyclePreview = false
-        let decision = accountSessionService.exitLanMode()
-        applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
         for dev in devices {
-            clearCachedDeviceState(deviceID: dev.id)
-            await cache?.deleteSessionSlice(deviceID: dev.id)
+            subscriptionUsageStore.invalidateDevice(dev.id)
         }
-        let directIDs = lanDirectDevices.map(\.deviceID)
-        for id in directIDs { try? trust.remove(deviceID: id) }
-        _ = await kernel.lanTopology.clearAllDirectPeers()
-
-        kernel.workspaceSyncEngine.resetForAccountScopeRotation()
-        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
-        sessionNotificationTracker.removeAll()
-        notificationDedup.removeAll()
-        interruptTracker.removeAll()
-        showingSettings = false
-        deviceSettingsTarget = nil
-        showingLanConnectSheet = false
-        destination = .newSession()
+        await kernel.accountLifecycle.exitLanMode(clearTrust: true)
         notifyTrustStateChanged()
-        let notifService = (try? appScope.require(PeripheralKeys.notification)) ?? notificationService
-        _ = await notifService.dismissLiveActivity()
     }
 
     func startLanOnlySession(boundAccount: Scope? = nil) async {
-        let activeAccount = boundAccount ?? accountScope
-        guard isLanOnlyMode, !activeAccount.isDisposed else { return }
-        await hydratePersistedLanDevices()
-        guard !activeAccount.isDisposed else { return }
-        let resources = kernel.bindAccountResources(
-            accountID: nil,
-            accountScopeKey: "lan-local",
-            accountScope: activeAccount
-        )
-        let localCache = resources.cache
-        self.cache = localCache
-        self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
-        await kernel.workspaceSyncEngine.hydrateOfflineCache(
-            includeCloudDevices: false,
-            boundAccount: activeAccount
-        )
-        guard !activeAccount.isDisposed else { return }
-        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
-        if pushEnabledByUser {
-            onEnsureLocalNotificationPermission?()
-        }
-        await probeAndRefreshAllLanDirectDevices()
+        await kernel.accountLifecycle.startLanOnlySession(boundAccount: boundAccount)
     }
 
     func replaceLanDirectRecordInMemory(_ record: LanDirectDeviceRecord) {
@@ -215,11 +174,9 @@ extension AppModel {
 
         if activateImmediately {
             isDebugLifecyclePreview = false
-            let decision = accountSessionService.enterLanMode()
-            applyAccountLifecycleTransition(decision.snapshot, action: decision.action)
-            if cache == nil {
-                await startLanOnlySession(boundAccount: accountSessionService.currentAccountScope)
-            } else {
+            let wasCached = (cache != nil)
+            _ = await kernel.accountLifecycle.enterLanMode(autoStartSession: !wasCached)
+            if wasCached {
                 await refreshLanDirectDevice(deviceID: record.deviceID)
             }
         }
