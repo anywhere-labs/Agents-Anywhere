@@ -50,12 +50,7 @@ struct AgentsAnywhereApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
-                    model.liveActivity.setAppForeground(newPhase == .active, destination: model.destination)
-                    if newPhase == .active {
-                        Task { await model.handleForegroundWake() }
-                    } else if newPhase == .background {
-                        model.handleDidEnterBackground()
-                    }
+                    model.reportScenePhase(newPhase)
                 }
         }
     }

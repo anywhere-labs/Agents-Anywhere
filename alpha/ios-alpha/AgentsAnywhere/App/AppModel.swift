@@ -1,7 +1,6 @@
 import AAClientCore
 import Foundation
 import MeshCall
-import Network
 import Observation
 import SwiftUI
 import UserNotifications
@@ -191,7 +190,7 @@ struct SidebarProjectGroup: Identifiable, Hashable {
     let pinned: Bool
 }
 
-private nonisolated final class WeakAppModelBox: @unchecked Sendable {
+nonisolated final class WeakAppModelBox: @unchecked Sendable {
     @MainActor weak var value: AppModel?
     @MainActor init(_ value: AppModel) { self.value = value }
 }
@@ -262,14 +261,12 @@ final class AppModel {
     @ObservationIgnored var isDebugLifecyclePreview = false
     @ObservationIgnored let lanPeerScopes = ScopedKeyedRegistry<String>()
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
-    @ObservationIgnored private let reconnectDebounceSlot = ScopedTaskSlot()
     private var hasStartedUpdateChecks = false
     var isAppInForeground = true
-    private var backgroundedAt: Date?
+    var backgroundedAt: Date?
     private var lastSidebarProjectsRefreshAt: Date = .distantPast
-    private let pathMonitor = NWPathMonitor()
-    private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
-    private var lastNetworkSignature: String?
+    @ObservationIgnored let appRuntime: any AppRuntimeService
+    @ObservationIgnored let lanDiscovery: any LanDiscoveryService
     @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
     @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
@@ -627,7 +624,9 @@ final class AppModel {
 
     init(
         secrets: any SecretStore = KeychainStore(),
-        kvStorage: (any KvStorageService)? = nil
+        kvStorage: (any KvStorageService)? = nil,
+        appRuntime: (any AppRuntimeService)? = nil,
+        lanDiscovery: (any LanDiscoveryService)? = nil
     ) {
         self.secrets = secrets
         let appScope = Scope.root("app")
@@ -635,12 +634,25 @@ final class AppModel {
         let httpService = URLSessionHttpService()
         let lanHttpService = URLSessionHttpService.directLan()
         let activeKvStorage = kvStorage ?? UserDefaultsKvStorage()
+        let initialLifecycle: AppLifecycleState = switch UIApplication.shared.applicationState {
+        case .active: .foreground
+        case .background: .background
+        default: .unknown
+        }
+        let activeAppRuntime: any AppRuntimeService = appRuntime ?? {
+            let driver = IOSAppRuntimeService(initialLifecycle: initialLifecycle)
+            driver.attach(to: appScope)
+            return driver
+        }()
+        let activeLanDiscovery: any LanDiscoveryService = lanDiscovery ?? IOSLanDiscoveryService()
         _ = try? mountPeripheralServices(
             appScope,
             http: httpService,
             secretStore: LegacySecretStoreAdapter(store: secrets),
             clock: clock,
-            kvStorage: activeKvStorage
+            kvStorage: activeKvStorage,
+            appRuntime: activeAppRuntime,
+            lanDiscovery: activeLanDiscovery
         )
         let localConfigService = LocalConfigService(
             storage: activeKvStorage,
@@ -698,6 +710,9 @@ final class AppModel {
 
         self.httpService = httpService
         self.clockService = clock
+        self.appRuntime = activeAppRuntime
+        self.lanDiscovery = activeLanDiscovery
+        self.isAppInForeground = activeAppRuntime.snapshot.isForeground
         self.interruptTracker = SessionInterruptTracker(clock: clock)
         self.subscriptionUsageStore = SubscriptionUsageStore(ownerScope: appScope, clock: clock)
         self.identity = identity
@@ -793,7 +808,7 @@ final class AppModel {
                 }
             }
         }
-        startNetworkMonitor()
+        attachAppRuntimeObservers()
     }
 
     deinit {
@@ -952,26 +967,7 @@ final class AppModel {
     }
     #endif
 
-    private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            let interfaces = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
-            let signature = "\(path.status == .satisfied ? "up" : "down"):\(interfaces)"
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let previous = self.lastNetworkSignature
-                self.lastNetworkSignature = signature
-                guard self.hasActiveWorkspace, path.status == .satisfied, let previous, previous != signature else {
-                    return
-                }
-                self.reconnectDebounceSlot.replace(under: self.appScope, name: "network-reconnect-debounce") { @MainActor [weak self] slotScope in
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    guard !Task.isCancelled, !slotScope.isDisposed, let self else { return }
-                    await self.handleConnectivityRestored()
-                }
-            }
-        }
-        pathMonitor.start(queue: pathMonitorQueue)
-    }
+    // AppRuntime observers & lifecycle transitions live in `AppModel+Runtime.swift`.
 
     // Authentication & cold-start restore live in `AppModel+AccountLifecycle.swift`.
 
@@ -1060,72 +1056,7 @@ final class AppModel {
         }
     }
 
-    // Sign-out lives in `AppModel+AccountLifecycle.swift`.
-
-    func handleDidEnterBackground() {
-        isAppInForeground = false
-        backgroundedAt = Date()
-        // Pause live watch loops only; preserve queued/in-flight per-device `cacheSave` writes.
-        workspaceSyncService.pauseAllWatchLoopsForBackground()
-        handleTelemetryDidEnterBackground()
-    }
-
-    func handleForegroundWake() async {
-        isAppInForeground = true
-        handleTelemetryForegroundWake()
-        let awayDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
-        backgroundedAt = nil
-        Task { [weak self] in
-            guard let self else { return }
-            if await self.updateChecker.isPeriodicCheckDue() {
-                await self.checkForAppUpdates(manual: false)
-            }
-        }
-        guard hasActiveWorkspace else { return }
-        observedConversation?.prepareForForegroundResume(awayDuration: awayDuration)
-        await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
-        if isSignedIn {
-            await syncPushRegistration(ensureSystemPermission: true)
-        } else if isLanOnlyMode, pushEnabledByUser {
-            onEnsureLocalNotificationPermission?()
-        }
-    }
-
-    private func handleConnectivityRestored() async {
-        guard hasActiveWorkspace, isAppInForeground else { return }
-        await recoverConnections(forceWatcherRestart: true, awayDuration: 0)
-    }
-
-    private func recoverConnections(forceWatcherRestart: Bool = false, awayDuration: TimeInterval = 0) async {
-        async let prunedDevicesTask = tunnels.checkAllConnections(timeout: .seconds(4))
-        var controlAlive = true
-        if isSignedIn {
-            controlAlive = await control.checkConnection(timeout: .seconds(4))
-        }
-        let prunedDevices = await prunedDevicesTask
-
-        if isSignedIn {
-            if !controlAlive || !workspaceSyncService.isControlWatchActive || devicesError != nil {
-                startWatchingDevices()
-            }
-            if !controlAlive || !prunedDevices.isEmpty {
-                refreshSessionLists()
-            }
-            Task { await self.refreshCloudRelayedPeers() }
-        }
-        if isLanOnlyMode && !lanDirectDevices.isEmpty {
-            await probeAndRefreshAllLanDirectDevices()
-        }
-        syncDeviceSessionWatchers(forceRestart: forceWatcherRestart || !prunedDevices.isEmpty)
-        refreshAllAccessibleDeviceProjects(force: forceWatcherRestart)
-        if let conv = observedConversation {
-            conv.handleConnectivityRecovery(
-                deviceTunnelPruned: prunedDevices.contains(conv.deviceID),
-                awayDuration: awayDuration
-            )
-        }
-        connectivityEpoch &+= 1
-    }
+    // Sign-out lives in `AppModel+AccountLifecycle.swift`; foreground/background & connectivity live in `AppModel+Runtime.swift`.
 
     /// Lightweight refresh triggered when the user opens the sidebar drawer on compact layouts.
     func refreshSidebarMetadataIfStale() {
@@ -1134,7 +1065,7 @@ final class AppModel {
         refreshAllAccessibleDeviceProjects(force: false)
     }
 
-    private func refreshAllAccessibleDeviceProjects(force: Bool) {
+    func refreshAllAccessibleDeviceProjects(force: Bool) {
         let now = Date()
         guard force || now.timeIntervalSince(lastSidebarProjectsRefreshAt) >= 15 else { return }
         lastSidebarProjectsRefreshAt = now
