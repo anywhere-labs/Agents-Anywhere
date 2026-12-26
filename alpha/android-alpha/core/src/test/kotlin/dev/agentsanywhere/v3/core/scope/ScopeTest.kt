@@ -485,4 +485,46 @@ class ScopeTest {
 
         root.dispose()
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `16 root dispose cancels internalRunner while child dispose keeps sibling scopes alive`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val root = Scope.root("app", dispatcher = dispatcher)
+        val childA = root.fork("child-a")
+        val childB = root.fork("child-b")
+        val siblingKey = ServiceKey<String>("sibling-svc")
+        val watcherHits = AtomicInteger(0)
+        val effectRan = AtomicInteger(0)
+
+        assertTrue(root.isInternalRunnerActiveForTest)
+
+        // Disposing childA MUST NOT cancel root's shared internalRunner; childB keeps running.
+        childA.dispose()
+        assertTrue(root.isInternalRunnerActiveForTest, "Child disposal must never cancel root internalRunner")
+
+        childB.whenReady(siblingKey) { sub, _ ->
+            watcherHits.incrementAndGet()
+            sub.effect { effectRan.incrementAndGet() }
+        }
+        childB.provide(siblingKey, "ok")
+        childB.settle()
+        assertEquals(1, watcherHits.get())
+
+        // Disposing root runs all effects first and then explicitly cancels root's internalRunner.
+        val rootEffectRan = AtomicInteger(0)
+        root.effect { rootEffectRan.incrementAndGet() }
+        root.dispose()
+        advanceUntilIdle()
+
+        assertEquals(1, effectRan.get())
+        assertEquals(1, rootEffectRan.get())
+        assertFalse(root.isInternalRunnerActiveForTest, "Root disposal must cancel root internalRunner")
+
+        // Even after root internalRunner is cancelled, a late effect on the disposed root still executes cleanly.
+        val lateEffectDone = CompletableDeferred<Unit>()
+        root.effect { lateEffectDone.complete(Unit) }
+        advanceUntilIdle()
+        assertTrue(lateEffectDone.isCompleted)
+    }
 }

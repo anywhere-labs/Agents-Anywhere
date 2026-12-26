@@ -70,7 +70,7 @@ internal class ScopedLocalConfigView(
         scope: Scope?,
         onChange: (T) -> Unit,
     ): Disposable {
-        ConfigKeySecurity.assertSafeKeyId(key.securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(key.id)
         val targetScope = scope ?: boundScope
         return root.watchGroupInternal(
             keys = listOf(key),

@@ -49,31 +49,34 @@ public class LocalConfigService(
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class MigrationRunResult(val mutated: Boolean, val completed: Boolean)
 
     private val lock = Any()
     private val flushMutex = Mutex()
     private val accountBindingGen = AtomicLong(0L)
     private val watcherRegistry = LocalConfigWatcherRegistry(lock, onError)
 
-    private val deviceMigrations: List<ConfigMigration> = migrations
-        .filter { it.scope == ConfigScope.Device }
-        .sortedWith(compareBy<ConfigMigration>({ it.fromVersion }, { it.toVersion }))
-    private val accountMigrations: List<ConfigMigration> = migrations
-        .filter { it.scope == ConfigScope.Account }
-        .sortedWith(compareBy<ConfigMigration>({ it.fromVersion }, { it.toVersion }))
+    private val deviceMigrations: List<ConfigMigration>
+    private val accountMigrations: List<ConfigMigration>
 
     private val deviceCache: MutableMap<String, KvValue> = LinkedHashMap()
     private val accountCaches: MutableMap<String, MutableMap<String, KvValue>> = LinkedHashMap()
-    private val hydratedAccounts: MutableSet<String> = LinkedHashSet()
+    private val loadedAccounts: MutableSet<String> = LinkedHashSet()
+    private val migratedAccounts: MutableSet<String> = LinkedHashSet()
+    private val liveAccountScopes: MutableMap<String, MutableList<Scope>> = LinkedHashMap()
     private val pendingOps: ArrayDeque<PendingOp> = ArrayDeque()
 
-    @Volatile private var hydrated: Boolean = false
+    @Volatile private var deviceLoaded: Boolean = false
+    @Volatile private var deviceMigrated: Boolean = false
     @Volatile private var syncHydrateUnsupported: Boolean = false
     @Volatile private var activeAccountId: String? = null
     private var accountAbortDisposable: Disposable? = null
     private var drainJob: Job? = null
 
     init {
+        val (validatedDevice, validatedAccount) = ConfigMigrationValidator.validateAll(migrations)
+        deviceMigrations = validatedDevice
+        accountMigrations = validatedAccount
         appScope?.effect { flush() }
     }
 
@@ -104,7 +107,7 @@ public class LocalConfigService(
     override fun hydrateSync() {
         val loaded = storage.loadAllSync(DEVICE_NAMESPACE)
         if (loaded == null) {
-            // Purely asynchronous storage driver (e.g. DataStore / ArkData): NEVER mark hydrated,
+            // Purely asynchronous storage driver (e.g. DataStore / ArkData): NEVER mark loaded/migrated,
             // run migrations, or advance `__config.schema_version` on an empty pre-load snapshot.
             syncHydrateUnsupported = true
             return
@@ -114,15 +117,14 @@ public class LocalConfigService(
         val accountsToRefresh: List<String> = synchronized(lock) {
             mergeLoadedInto(deviceCache, loaded)
             replayPendingOpsLocked(DEVICE_NAMESPACE, deviceCache)
-            hydrated = true
+            deviceLoaded = true
             syncHydrateUnsupported = false
-            if (runMigrationsLocked(ConfigScope.Device, DEVICE_NAMESPACE, null, deviceCache, errors)) {
-                needsDrain = true
+            if (!deviceMigrated) {
+                val res = runMigrationsLocked(ConfigScope.Device, DEVICE_NAMESPACE, null, deviceCache, errors)
+                if (res.mutated) needsDrain = true
+                if (res.completed) deviceMigrated = true
             }
-            LinkedHashSet<String>().apply {
-                activeAccountId?.let(::add)
-                addAll(accountCaches.keys)
-            }.toList()
+            collectActiveAccountsForHydrateLocked()
         }
         for (aid in accountsToRefresh) {
             val ns = accountNamespace(aid)
@@ -131,9 +133,11 @@ public class LocalConfigService(
                 val map = accountCaches.getOrPut(aid) { LinkedHashMap() }
                 mergeLoadedInto(map, loadedAccount)
                 replayPendingOpsLocked(ns, map)
-                hydratedAccounts.add(aid)
-                if (runMigrationsLocked(ConfigScope.Account, ns, aid, map, errors)) {
-                    needsDrain = true
+                loadedAccounts.add(aid)
+                if (aid !in migratedAccounts && canAccountRunMigrationLocked(aid)) {
+                    val res = runMigrationsLocked(ConfigScope.Account, ns, aid, map, errors)
+                    if (res.mutated) needsDrain = true
+                    if (res.completed) migratedAccounts.add(aid)
                 }
             }
         }
@@ -148,15 +152,14 @@ public class LocalConfigService(
         val accountsToRefresh: List<String> = synchronized(lock) {
             mergeLoadedInto(deviceCache, loaded)
             replayPendingOpsLocked(DEVICE_NAMESPACE, deviceCache)
-            hydrated = true
+            deviceLoaded = true
             syncHydrateUnsupported = false
-            if (runMigrationsLocked(ConfigScope.Device, DEVICE_NAMESPACE, null, deviceCache, errors)) {
-                needsFlush = true
+            if (!deviceMigrated) {
+                val res = runMigrationsLocked(ConfigScope.Device, DEVICE_NAMESPACE, null, deviceCache, errors)
+                if (res.mutated) needsFlush = true
+                if (res.completed) deviceMigrated = true
             }
-            LinkedHashSet<String>().apply {
-                activeAccountId?.let(::add)
-                addAll(accountCaches.keys)
-            }.toList()
+            collectActiveAccountsForHydrateLocked()
         }
         for (aid in accountsToRefresh) {
             val ns = accountNamespace(aid)
@@ -165,9 +168,11 @@ public class LocalConfigService(
                 val map = accountCaches.getOrPut(aid) { LinkedHashMap() }
                 mergeLoadedInto(map, loadedAccount)
                 replayPendingOpsLocked(ns, map)
-                hydratedAccounts.add(aid)
-                if (runMigrationsLocked(ConfigScope.Account, ns, aid, map, errors)) {
-                    needsFlush = true
+                loadedAccounts.add(aid)
+                if (aid !in migratedAccounts && canAccountRunMigrationLocked(aid)) {
+                    val res = runMigrationsLocked(ConfigScope.Account, ns, aid, map, errors)
+                    if (res.mutated) needsFlush = true
+                    if (res.completed) migratedAccounts.add(aid)
                 }
             }
         }
@@ -178,7 +183,7 @@ public class LocalConfigService(
     override suspend fun hydrateAccount(accountId: String) {
         val trimmed = accountId.trim()
         require(trimmed.isNotEmpty()) { "accountId must not be blank" }
-        if (!hydrated) {
+        if (!deviceLoaded || !deviceMigrated) {
             hydrate()
         }
         val ns = accountNamespace(trimmed)
@@ -189,9 +194,11 @@ public class LocalConfigService(
             val map = accountCaches.getOrPut(trimmed) { LinkedHashMap() }
             mergeLoadedInto(map, loadedAccount)
             replayPendingOpsLocked(ns, map)
-            hydratedAccounts.add(trimmed)
-            if (runMigrationsLocked(ConfigScope.Account, ns, trimmed, map, errors)) {
-                needsFlush = true
+            loadedAccounts.add(trimmed)
+            if (trimmed !in migratedAccounts && canAccountRunMigrationLocked(trimmed)) {
+                val res = runMigrationsLocked(ConfigScope.Account, ns, trimmed, map, errors)
+                if (res.mutated) needsFlush = true
+                if (res.completed) migratedAccounts.add(trimmed)
             }
         }
         reportErrors(errors)
@@ -210,11 +217,12 @@ public class LocalConfigService(
     override fun forAccount(accountId: String, accountScope: Scope): LocalConfigDomain {
         val trimmed = accountId.trim()
         require(trimmed.isNotEmpty()) { "accountId must not be blank" }
-        ensureHydratedSyncIfNeeded()
+        ensureDeviceLoadedAndRetryMigrationIfNeeded()
 
         val view = ScopedLocalConfigView(this, accountScope, trimmed, prefix = null)
         if (accountScope.isDisposed) return view
 
+        trackLiveAccountScope(trimmed, accountScope)
         ensureAccountHydratedAndMigrated(trimmed)
         try {
             accountScope.provide(DomainKeys.localConfig, view)
@@ -228,7 +236,7 @@ public class LocalConfigService(
     override fun bindAccountScope(accountId: String, accountScope: Scope): LocalConfigDomain {
         val trimmed = accountId.trim()
         require(trimmed.isNotEmpty()) { "accountId must not be blank" }
-        ensureHydratedSyncIfNeeded()
+        ensureDeviceLoadedAndRetryMigrationIfNeeded()
 
         if (accountScope.isDisposed) {
             unbindAccountScope()
@@ -285,7 +293,7 @@ public class LocalConfigService(
     override fun clearScoped() = Unit
 
     override fun <T> watch(key: ConfigKey<T>, scope: Scope?, onChange: (T) -> Unit): Disposable {
-        ConfigKeySecurity.assertSafeKeyId(key.securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(key.id)
         val targetScope = scope ?: appScope ?: return {}
         return watchGroupInternal(listOf(key), targetScope, null, null, null) { _ -> onChange(get(key)) }
     }
@@ -300,41 +308,85 @@ public class LocalConfigService(
     }
 
     override suspend fun flush() {
-        flushMutex.withLock {
-            while (true) {
-                val batch: List<PendingOp> = synchronized(lock) {
-                    if (pendingOps.isEmpty()) emptyList() else ArrayList(pendingOps).also { pendingOps.clear() }
+        flushInternal()
+    }
+
+    private suspend fun flushInternal(): Boolean = flushMutex.withLock {
+        var hadFailures = false
+        while (true) {
+            val batch: List<PendingOp> = synchronized(lock) {
+                if (pendingOps.isEmpty()) emptyList() else ArrayList(pendingOps).also { pendingOps.clear() }
+            }
+            if (batch.isEmpty()) break
+            val failedNamespaces = HashSet<String>()
+            val failedOpsToRequeue = ArrayList<PendingOp>()
+            for (idx in batch.indices) {
+                val op = batch[idx]
+                if (op.key == SCHEMA_VERSION_KEY &&
+                    (op.namespace in failedNamespaces || DEVICE_NAMESPACE in failedNamespaces)
+                ) {
+                    // Never commit a schema version bump to durable storage if an earlier write
+                    // in this namespace (or a device claim marker) failed in the same flush batch;
+                    // re-queue it behind the failed ops so the next flush/write retries cleanly.
+                    failedOpsToRequeue.add(op)
+                    continue
                 }
-                if (batch.isEmpty()) break
-                val failedNamespaces = HashSet<String>()
-                for (op in batch) {
-                    if (op.key == SCHEMA_VERSION_KEY &&
-                        (op.namespace in failedNamespaces || DEVICE_NAMESPACE in failedNamespaces)
-                    ) {
-                        // Never commit a schema version bump to durable storage if an earlier write
-                        // in this namespace (or a device claim marker) failed in the same flush batch;
-                        // next cold boot will re-run the idempotent migration cleanly.
-                        continue
+                try {
+                    when (op) {
+                        is PendingOp.Set -> storage.set(op.namespace, op.key, op.value)
+                        is PendingOp.Remove -> storage.remove(op.namespace, op.key)
                     }
-                    try {
-                        when (op) {
-                            is PendingOp.Set -> storage.set(op.namespace, op.key, op.value)
-                            is PendingOp.Remove -> storage.remove(op.namespace, op.key)
-                        }
-                    } catch (err: CancellationException) {
-                        throw err
-                    } catch (err: Throwable) {
-                        failedNamespaces.add(op.namespace)
-                        onError?.invoke(err, "LocalConfigService.flush(${op.namespace}/${op.key})")
-                    }
+                } catch (err: CancellationException) {
+                    val remaining = ArrayList<PendingOp>(failedOpsToRequeue.size + (batch.size - idx))
+                    remaining.addAll(failedOpsToRequeue)
+                    for (j in idx until batch.size) remaining.add(batch[j])
+                    requeueFailedOps(remaining)
+                    throw err
+                } catch (err: Throwable) {
+                    failedNamespaces.add(op.namespace)
+                    failedOpsToRequeue.add(op)
+                    onError?.invoke(err, "LocalConfigService.flush(${op.namespace}/${op.key})")
                 }
             }
-            try {
-                storage.flush(null)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                onError?.invoke(err, "LocalConfigService.storage.flush")
+            if (failedOpsToRequeue.isNotEmpty()) {
+                hadFailures = true
+                requeueFailedOps(failedOpsToRequeue)
+                break
+            }
+        }
+        try {
+            storage.flush(null)
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            hadFailures = true
+            onError?.invoke(err, "LocalConfigService.storage.flush")
+        }
+        hadFailures
+    }
+
+    private fun requeueFailedOps(failedOps: List<PendingOp>) {
+        if (failedOps.isEmpty()) return
+        synchronized(lock) {
+            val existingKeys = HashSet<Pair<String, String>>(pendingOps.size)
+            for (op in pendingOps) {
+                existingKeys.add(op.namespace to op.key)
+            }
+            val dataOps = ArrayList<PendingOp>()
+            val versionOps = ArrayList<PendingOp>()
+            for (op in failedOps) {
+                if ((op.namespace to op.key) in existingKeys) continue
+                if (op.key == SCHEMA_VERSION_KEY) {
+                    versionOps.add(op)
+                } else {
+                    dataOps.add(op)
+                }
+            }
+            for (i in dataOps.lastIndex downTo 0) {
+                pendingOps.addFirst(dataOps[i])
+            }
+            for (op in versionOps) {
+                pendingOps.addLast(op)
             }
         }
     }
@@ -363,7 +415,7 @@ public class LocalConfigService(
         prefix: String?,
         viewScope: Scope?,
     ): T {
-        ConfigKeySecurity.assertSafeKeyId(key.securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(key.id)
         if (key.scope == ConfigScope.Scoped) {
             ConfigKeySecurity.assertSafeKeyId(qualifiedScopedKey(prefix, key.id))
         }
@@ -393,10 +445,22 @@ public class LocalConfigService(
                     val targetMap = accountCaches.getOrPut(accountId) { LinkedHashMap() }
                     targetMap[key.id]?.let { return@synchronized key.decodeRaw(it) ?: key.defaultValue }
                     for (legacyKey in key.dynamicLegacyKeys?.invoke(accountId).orEmpty()) {
-                        val decoded = (targetMap[legacyKey] ?: deviceCache[legacyKey])?.let(key::decodeRaw) ?: continue
+                        val fromAccount = targetMap[legacyKey]
+                        val claimMarkerKey = "$CLAIMED_LEGACY_PREFIX$legacyKey"
+                        val fromDevice = if (fromAccount == null && deviceCache[claimMarkerKey]?.asBool != true) {
+                            deviceCache[legacyKey]
+                        } else {
+                            null
+                        }
+                        val decoded = (fromAccount ?: fromDevice)?.let(key::decodeRaw) ?: continue
                         key.encode(decoded)?.let { enc ->
                             targetMap[key.id] = enc
                             enqueueOpLocked(PendingOp.Set(ns, key.id, enc))
+                            if (fromDevice != null) {
+                                val markerVal = KvValue.BoolValue(true)
+                                deviceCache[claimMarkerKey] = markerVal
+                                enqueueOpLocked(PendingOp.Set(DEVICE_NAMESPACE, claimMarkerKey, markerVal))
+                            }
                             needsDrain = true
                         }
                         return@synchronized decoded
@@ -453,7 +517,7 @@ public class LocalConfigService(
         prefix: String?,
         viewScope: Scope?,
     ) {
-        ConfigKeySecurity.assertSafeKeyId(key.securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(key.id)
         if (key.scope == ConfigScope.Scoped) {
             ConfigKeySecurity.assertSafeKeyId(qualifiedScopedKey(prefix, key.id))
         }
@@ -505,7 +569,7 @@ public class LocalConfigService(
         prefix: String?,
         viewScope: Scope?,
     ) {
-        ConfigKeySecurity.assertSafeKeyId(key.securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(key.id)
         if (key.scope == ConfigScope.Scoped) {
             ConfigKeySecurity.assertSafeKeyId(qualifiedScopedKey(prefix, key.id))
         }
@@ -595,12 +659,92 @@ public class LocalConfigService(
 
     // ── Private helpers ──
 
+    private fun trackLiveAccountScope(accountId: String, accountScope: Scope) {
+        synchronized(lock) {
+            if (accountScope.isDisposed) return
+            val list = liveAccountScopes.getOrPut(accountId) { ArrayList() }
+            if (list.none { it === accountScope }) {
+                list.add(accountScope)
+            }
+        }
+        accountScope.onAbort {
+            synchronized(lock) {
+                val list = liveAccountScopes[accountId] ?: return@synchronized
+                list.removeAll { it === accountScope || it.isDisposed }
+                if (list.isEmpty()) liveAccountScopes.remove(accountId)
+            }
+        }
+    }
+
+    private fun collectActiveAccountsForHydrateLocked(): List<String> {
+        val result = LinkedHashSet<String>()
+        activeAccountId?.let(result::add)
+        val iter = liveAccountScopes.entries.iterator()
+        while (iter.hasNext()) {
+            val (aid, scopes) = iter.next()
+            scopes.removeAll { it.isDisposed }
+            if (scopes.isEmpty()) {
+                iter.remove()
+            } else {
+                result.add(aid)
+            }
+        }
+        return result.toList()
+    }
+
+    private fun canAccountRunMigrationLocked(accountId: String): Boolean {
+        if (activeAccountId == accountId) return true
+        val scopes = liveAccountScopes[accountId]
+        if (scopes != null) {
+            scopes.removeAll { it.isDisposed }
+            if (scopes.isEmpty()) {
+                liveAccountScopes.remove(accountId)
+            } else {
+                return true
+            }
+        }
+        if (activeAccountId != null) return false
+        for (list in liveAccountScopes.values) {
+            if (list.any { !it.isDisposed }) return false
+        }
+        return true
+    }
+
+    private fun ensureDeviceLoadedAndRetryMigrationIfNeeded() {
+        val (loaded, migrated, unsupported) = synchronized(lock) {
+            Triple(deviceLoaded, deviceMigrated, syncHydrateUnsupported)
+        }
+        if (!loaded) {
+            if (!unsupported) hydrateSync()
+            return
+        }
+        if (!migrated) {
+            val errors = mutableListOf<Pair<Throwable, String>>()
+            var needsDrain = false
+            synchronized(lock) {
+                if (deviceLoaded && !deviceMigrated) {
+                    val res = runMigrationsLocked(ConfigScope.Device, DEVICE_NAMESPACE, null, deviceCache, errors)
+                    if (res.mutated) needsDrain = true
+                    if (res.completed) deviceMigrated = true
+                }
+            }
+            reportErrors(errors)
+            if (needsDrain) scheduleDrain()
+        }
+    }
+
     private fun ensureAccountHydratedAndMigrated(accountId: String) {
-        val alreadyHydrated = synchronized(lock) { accountId in hydratedAccounts }
-        if (alreadyHydrated) return
+        val (alreadyLoaded, alreadyMigrated) = synchronized(lock) {
+            (accountId in loadedAccounts) to (accountId in migratedAccounts)
+        }
+        if (alreadyLoaded && alreadyMigrated) return
 
         val ns = accountNamespace(accountId)
-        val loaded = storage.loadAllSync(ns)
+        val loaded: Map<String, KvValue>? = if (alreadyLoaded) {
+            emptyMap()
+        } else {
+            storage.loadAllSync(ns)
+        }
         if (loaded == null) {
             // Purely asynchronous storage driver: register the account namespace so `await hydrate()`
             // or `await hydrateAccount(accountId)` loads and migrates real data without prematurely
@@ -614,10 +758,16 @@ public class LocalConfigService(
         var needsDrain = false
         synchronized(lock) {
             val map = accountCaches.getOrPut(accountId) { LinkedHashMap() }
-            mergeLoadedInto(map, loaded)
-            replayPendingOpsLocked(ns, map)
-            hydratedAccounts.add(accountId)
-            if (runMigrationsLocked(ConfigScope.Account, ns, accountId, map, errors)) needsDrain = true
+            if (!alreadyLoaded) {
+                mergeLoadedInto(map, loaded)
+                replayPendingOpsLocked(ns, map)
+                loadedAccounts.add(accountId)
+            }
+            if (accountId !in migratedAccounts && canAccountRunMigrationLocked(accountId)) {
+                val res = runMigrationsLocked(ConfigScope.Account, ns, accountId, map, errors)
+                if (res.mutated) needsDrain = true
+                if (res.completed) migratedAccounts.add(accountId)
+            }
         }
         reportErrors(errors)
         if (needsDrain) scheduleDrain()
@@ -646,26 +796,33 @@ public class LocalConfigService(
         accountId: String?,
         targetMap: MutableMap<String, KvValue>,
         errorsOut: MutableList<Pair<Throwable, String>>,
-    ): Boolean {
+    ): MigrationRunResult {
         val applicable = when (scope) {
             ConfigScope.Device -> deviceMigrations
             ConfigScope.Account -> accountMigrations
             ConfigScope.Scoped -> emptyList()
         }
-        if (applicable.isEmpty()) return false
+        if (applicable.isEmpty()) return MigrationRunResult(mutated = false, completed = true)
         val targetVersion = applicable.maxOf { it.toVersion }
         var storedVersion = targetMap[SCHEMA_VERSION_KEY]?.asInt64?.toInt() ?: 0
-        if (storedVersion >= targetVersion) return false
+        if (storedVersion >= targetVersion) return MigrationRunResult(mutated = false, completed = true)
 
         var mutated = false
-        for (migration in applicable) {
-            if (storedVersion >= migration.toVersion) continue
+        while (storedVersion < targetVersion) {
+            val migration = applicable.firstOrNull { it.fromVersion == storedVersion }
+            if (migration == null) {
+                val err = InvalidConfigMigrationChainException(
+                    "No migration step found in $scope scope for storedVersion=$storedVersion (target=$targetVersion)",
+                )
+                errorsOut.add(err to "LocalConfigService.migrate($namespace:v$storedVersion->v$targetVersion)")
+                return MigrationRunResult(mutated = mutated, completed = false)
+            }
             val tx = MigrationTx(scope, accountId, targetMap, deviceCache)
             try {
                 migration.migrate(tx)
             } catch (err: Throwable) {
                 errorsOut.add(err to "LocalConfigService.migrate($namespace:${migration.fromVersion}->${migration.toVersion})")
-                break
+                return MigrationRunResult(mutated = mutated, completed = false)
             }
             for ((claimKey, claimVal) in tx.stagedDeviceClaims) {
                 deviceCache[claimKey] = claimVal
@@ -685,7 +842,7 @@ public class LocalConfigService(
             enqueueOpLocked(PendingOp.Set(namespace, SCHEMA_VERSION_KEY, versionVal))
             mutated = true
         }
-        return mutated
+        return MigrationRunResult(mutated = mutated, completed = true)
     }
 
     private fun reportErrors(errors: List<Pair<Throwable, String>>) {
@@ -694,7 +851,7 @@ public class LocalConfigService(
     }
 
     private fun ensureHydratedSyncIfNeeded() {
-        if (!hydrated && !syncHydrateUnsupported) hydrateSync()
+        if (!deviceLoaded && !syncHydrateUnsupported) hydrateSync()
     }
 
     private fun unbindIfMatchingGeneration(expectedGen: Long) {
@@ -725,13 +882,14 @@ public class LocalConfigService(
             if (drainJob?.isActive == true) return
             drainJob = try {
                 scope.launch(ioDispatcher) {
+                    var hadFailures = false
                     try {
-                        flush()
+                        hadFailures = flushInternal()
                     } finally {
                         var hasMore = false
                         synchronized(lock) {
                             drainJob = null
-                            hasMore = pendingOps.isNotEmpty()
+                            hasMore = !hadFailures && pendingOps.isNotEmpty()
                         }
                         if (hasMore && !scope.isDisposed) scheduleDrain()
                     }

@@ -85,8 +85,10 @@ public class MigrationTx internal constructor(
      * the previous account's legacy device-global state.
      */
     public fun claimDeviceLegacyKey(claimKey: String): Boolean {
-        require(claimKey.isNotBlank()) { "claimKey must not be blank" }
-        val markerKey = "${LocalConfigService.CLAIMED_LEGACY_PREFIX}$claimKey"
+        val trimmed = claimKey.trim()
+        require(trimmed.isNotEmpty()) { "claimKey must not be blank" }
+        ConfigKeySecurity.assertSafeKeyId(trimmed)
+        val markerKey = "${LocalConfigService.CLAIMED_LEGACY_PREFIX}$trimmed"
         if (deviceView[markerKey]?.asBool == true) return false
         val markerVal = KvValue.BoolValue(true)
         deviceView[markerKey] = markerVal
@@ -110,12 +112,21 @@ public class MigrationTx internal constructor(
 
             ConfigScope.Account -> {
                 val aid = accountId ?: return false
-                // 1) Per-account dynamic legacy keys (isolated per accountId, never cross-bleed).
+                // 1) Per-account dynamic legacy keys: account namespace first, then single-claim
+                // from device namespace so hashCode-colliding accounts (e.g. "Aa" vs "BB") never cross-bleed.
                 for (dynamicKey in key.dynamicLegacyKeys?.invoke(aid).orEmpty()) {
-                    val raw = get(dynamicKey) ?: deviceGet(dynamicKey) ?: continue
-                    val decoded = key.decodeRaw(raw) ?: continue
+                    val fromAccount = get(dynamicKey)
+                    if (fromAccount != null) {
+                        val decoded = key.decodeRaw(fromAccount) ?: continue
+                        val encoded = key.encode(decoded) ?: continue
+                        return setIfAbsent(key.id, encoded)
+                    }
+                    val fromDevice = deviceGet(dynamicKey) ?: continue
+                    val decoded = key.decodeRaw(fromDevice) ?: continue
                     val encoded = key.encode(decoded) ?: continue
-                    return setIfAbsent(key.id, encoded)
+                    if (claimDeviceLegacyKey(dynamicKey)) {
+                        return setIfAbsent(key.id, encoded)
+                    }
                 }
                 // 2) Flat legacy keys: account namespace first, then single-claim from device namespace.
                 for (legacyKey in key.legacyKeys) {
@@ -159,9 +170,59 @@ public class MigrationTx internal constructor(
 
     private fun assertWritableKey(rawKey: String) {
         require(rawKey.isNotBlank()) { "Migration key must not be blank" }
-        require(!ConfigKeySecurity.isReservedMetaKeyId(rawKey)) {
-            "Migrations must not write reserved meta key '$rawKey' directly"
+        ConfigKeySecurity.assertSafeKeyId(rawKey)
+    }
+}
+
+/** Thrown when a migration chain has duplicate versions, gaps, invalid scope, or missing next step. */
+public class InvalidConfigMigrationChainException(
+    message: String,
+) : IllegalArgumentException(message)
+
+/** Validates strict contiguous migration chains per scope (`fromVersion -> toVersion`). */
+public object ConfigMigrationValidator {
+    public fun validateAll(migrations: List<ConfigMigration>): Pair<List<ConfigMigration>, List<ConfigMigration>> {
+        val scoped = migrations.filter { it.scope == ConfigScope.Scoped }
+        if (scoped.isNotEmpty()) {
+            throw InvalidConfigMigrationChainException(
+                "Migrations cannot target ConfigScope.Scoped directly; register under Device or Account scope",
+            )
         }
+        val device = validateScopeChain(migrations.filter { it.scope == ConfigScope.Device }, ConfigScope.Device)
+        val account = validateScopeChain(migrations.filter { it.scope == ConfigScope.Account }, ConfigScope.Account)
+        return device to account
+    }
+
+    public fun validateScopeChain(
+        migrations: List<ConfigMigration>,
+        scope: ConfigScope,
+    ): List<ConfigMigration> {
+        if (migrations.isEmpty()) return emptyList()
+        val seenFrom = HashSet<Int>()
+        val seenTo = HashSet<Int>()
+        for (m in migrations) {
+            if (!seenFrom.add(m.fromVersion)) {
+                throw InvalidConfigMigrationChainException(
+                    "Duplicate migration fromVersion=${m.fromVersion} in $scope scope",
+                )
+            }
+            if (!seenTo.add(m.toVersion)) {
+                throw InvalidConfigMigrationChainException(
+                    "Duplicate migration toVersion=${m.toVersion} in $scope scope",
+                )
+            }
+        }
+        val sorted = migrations.sortedBy { it.fromVersion }
+        for (i in 0 until sorted.lastIndex) {
+            val current = sorted[i]
+            val next = sorted[i + 1]
+            if (current.toVersion != next.fromVersion) {
+                throw InvalidConfigMigrationChainException(
+                    "Discontiguous migration chain in $scope scope: ${current.fromVersion}->${current.toVersion} followed by ${next.fromVersion}->${next.toVersion}",
+                )
+            }
+        }
+        return sorted
     }
 }
 

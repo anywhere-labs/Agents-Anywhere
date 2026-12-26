@@ -59,7 +59,7 @@ final class LocalConfigWatcherRegistry: @unchecked Sendable {
         targets.reserveCapacity(keys.count)
         for k in keys {
             do {
-                try ConfigKeySecurity.assertSafeKeyID(k.securityCheckID)
+                try ConfigKeySecurity.assertSafeKeyID(k.id)
             } catch {
                 onError?(error, "LocalConfigService.watchGroup")
                 return {}

@@ -654,7 +654,7 @@ final class AppModel {
             appRuntime: activeAppRuntime,
             lanDiscovery: activeLanDiscovery
         )
-        let localConfigService = LocalConfigService(
+        let localConfigService = try! LocalConfigService(
             storage: activeKvStorage,
             appScope: appScope,
             migrations: IOSConfigMigrations.all()

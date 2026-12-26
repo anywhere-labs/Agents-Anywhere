@@ -98,7 +98,6 @@ public interface AnyConfigKey {
     public val storageDomain: ConfigStorageDomain
     public val legacyKeys: List<String>
     public val isChromePref: Boolean
-    public val securityCheckId: String
 }
 
 /**
@@ -116,14 +115,15 @@ public class ConfigKey<T>(
     override val legacyKeys: List<String> = emptyList(),
     public val dynamicLegacyKeys: ((accountId: String) -> List<String>)? = null,
     override val isChromePref: Boolean = false,
-    override val securityCheckId: String = id,
     public val decode: (KvValue) -> T?,
     public val encode: (T) -> KvValue?,
     public val normalize: (T) -> T = { it },
 ) : AnyConfigKey {
+    internal val securityCheckId: String get() = id
+
     init {
         require(id.isNotBlank()) { "ConfigKey.id must not be blank" }
-        ConfigKeySecurity.assertSafeKeyId(securityCheckId)
+        ConfigKeySecurity.assertSafeKeyId(id)
     }
 
     public fun decodeRaw(raw: KvValue): T? = decode(raw)?.let(normalize)
@@ -140,7 +140,6 @@ public class ConfigKey<T>(
             legacyKeys: List<String> = emptyList(),
             dynamicLegacyKeys: ((String) -> List<String>)? = null,
             isChromePref: Boolean = false,
-            securityCheckId: String = id,
             normalize: (String) -> String = { it },
         ): ConfigKey<String> = ConfigKey(
             id = id,
@@ -150,7 +149,6 @@ public class ConfigKey<T>(
             legacyKeys = legacyKeys,
             dynamicLegacyKeys = dynamicLegacyKeys,
             isChromePref = isChromePref,
-            securityCheckId = securityCheckId,
             decode = { raw -> raw.asString },
             encode = { value -> KvValue.StringValue(value) },
             normalize = normalize,
@@ -164,7 +162,6 @@ public class ConfigKey<T>(
             legacyKeys: List<String> = emptyList(),
             dynamicLegacyKeys: ((String) -> List<String>)? = null,
             isChromePref: Boolean = false,
-            securityCheckId: String = id,
             normalize: (String?) -> String? = { it?.trim()?.takeIf(String::isNotEmpty) },
         ): ConfigKey<String?> = ConfigKey(
             id = id,
@@ -174,7 +171,6 @@ public class ConfigKey<T>(
             legacyKeys = legacyKeys,
             dynamicLegacyKeys = dynamicLegacyKeys,
             isChromePref = isChromePref,
-            securityCheckId = securityCheckId,
             decode = { raw -> raw.asString?.trim()?.takeIf(String::isNotEmpty) },
             encode = { value -> value?.trim()?.takeIf(String::isNotEmpty)?.let(KvValue::StringValue) },
             normalize = normalize,
@@ -216,7 +212,6 @@ public class ConfigKey<T>(
             legacyKeys: List<String> = emptyList(),
             dynamicLegacyKeys: ((String) -> List<String>)? = null,
             isChromePref: Boolean = false,
-            securityCheckId: String = id,
         ): ConfigKey<Boolean> = ConfigKey(
             id = id,
             scope = scope,
@@ -225,7 +220,6 @@ public class ConfigKey<T>(
             legacyKeys = legacyKeys,
             dynamicLegacyKeys = dynamicLegacyKeys,
             isChromePref = isChromePref,
-            securityCheckId = securityCheckId,
             decode = { raw ->
                 when (raw) {
                     is KvValue.BoolValue -> raw.value
@@ -394,7 +388,7 @@ public class ConfigKey<T>(
             legacyKeys = legacyKeys,
         )
 
-        /** Dynamic boolean key validated against [prefix] so arbitrary runtime suffixes never false-positive. */
+        /** Dynamic boolean key validated against both [prefix] and the assembled `id`. */
         public fun dynamicBoolean(
             prefix: String,
             suffix: String,
@@ -407,11 +401,10 @@ public class ConfigKey<T>(
                 defaultValue = defaultValue,
                 scope = ConfigScope.Device,
                 legacyKeys = legacyKeys,
-                securityCheckId = prefix,
             )
         }
 
-        /** Dynamic string key validated against [prefix] so arbitrary runtime suffixes never false-positive. */
+        /** Dynamic string key validated against both [prefix] and the assembled `id`. */
         public fun dynamicString(
             prefix: String,
             suffix: String,
@@ -424,7 +417,6 @@ public class ConfigKey<T>(
                 defaultValue = defaultValue,
                 scope = ConfigScope.Device,
                 legacyKeys = legacyKeys,
-                securityCheckId = prefix,
             )
         }
 

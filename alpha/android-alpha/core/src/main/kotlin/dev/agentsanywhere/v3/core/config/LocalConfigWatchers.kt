@@ -44,7 +44,7 @@ internal class LocalConfigWatcherRegistry(
         if (keys.isEmpty() || scope.isDisposed || viewScope?.isDisposed == true) return {}
         val targets = ArrayList<WatchedConfigTarget>(keys.size)
         for (k in keys) {
-            ConfigKeySecurity.assertSafeKeyId(k.securityCheckId)
+            ConfigKeySecurity.assertSafeKeyId(k.id)
             val target = when (k.scope) {
                 ConfigScope.Device -> WatchedConfigTarget(
                     namespace = LocalConfigService.DEVICE_NAMESPACE,

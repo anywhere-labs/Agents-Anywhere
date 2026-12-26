@@ -31,25 +31,8 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         return "\(prefix).\(keyID)"
     }
 
-    private enum PendingOp: Sendable {
-        case set(namespace: String, key: String, value: KvValue)
-        case remove(namespace: String, key: String)
-
-        var namespace: String {
-            switch self {
-            case .set(let ns, _, _), .remove(let ns, _): return ns
-            }
-        }
-
-        var key: String {
-            switch self {
-            case .set(_, let k, _), .remove(_, let k): return k
-            }
-        }
-    }
-
-    private actor FlushSerializer {
-        func run(_ work: @Sendable () async -> Void) async { await work() }
+    private struct WeakScopeBox {
+        weak var scope: Scope?
     }
 
     private let storage: any KvStorageService
@@ -62,30 +45,40 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     private let watcherRegistry: LocalConfigWatcherRegistry
     private var deviceCache: [String: KvValue] = [:]
     private var accountCaches: [String: [String: KvValue]] = [:]
-    private var hydratedAccounts: Set<String> = []
-    private var pendingOps: [PendingOp] = []
+    private var loadedAccounts: Set<String> = []
+    private var migratedAccounts: Set<String> = []
+    private var liveAccountScopes: [String: [WeakScopeBox]] = [:]
+    private var pendingOps: [LocalConfigPendingOp] = []
     private var accountBindingGen: UInt64 = 0
-    private var hydrated: Bool = false
+    private var deviceLoaded: Bool = false
+    private var deviceMigrated: Bool = false
     private var syncHydrateUnsupported: Bool = false
     private var activeAccountID: String?
     private var accountAbortDisposable: Disposable?
     private var drainTask: Task<Void, Never>?
-    private let flushSerializer = FlushSerializer()
+    private let flushSerializer = LocalConfigFlushSerializer()
 
+    /// Non-throwing convenience initializer when no schema migrations are supplied.
+    public convenience init(
+        storage: any KvStorageService,
+        appScope: Scope? = nil,
+        onError: (@Sendable (any Error, String) -> Void)? = nil
+    ) {
+        try! self.init(storage: storage, appScope: appScope, migrations: [], onError: onError)
+    }
+
+    /// Designated initializer validating contiguous migration chains per scope (`fromVersion -> toVersion`).
     public init(
         storage: any KvStorageService,
         appScope: Scope? = nil,
-        migrations: [ConfigMigration] = [],
+        migrations: [ConfigMigration],
         onError: (@Sendable (any Error, String) -> Void)? = nil
-    ) {
+    ) throws {
+        let validated = try ConfigMigrationValidator.validateAll(migrations)
         self.storage = storage
         self.appScope = appScope
-        self.deviceMigrations = migrations
-            .filter { $0.scope == .device }
-            .sorted { ($0.fromVersion, $0.toVersion) < ($1.fromVersion, $1.toVersion) }
-        self.accountMigrations = migrations
-            .filter { $0.scope == .account }
-            .sorted { ($0.fromVersion, $0.toVersion) < ($1.fromVersion, $1.toVersion) }
+        self.deviceMigrations = validated.device
+        self.accountMigrations = validated.account
         self.onError = onError
         self.watcherRegistry = LocalConfigWatcherRegistry(lock: lock, onError: onError)
 
@@ -122,7 +115,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
 
     public func hydrateSync() {
         guard let loaded = storage.loadAllSync(namespace: Self.deviceNamespace) else {
-            // Purely asynchronous storage driver (e.g. ArkData / DataStore): NEVER mark hydrated,
+            // Purely asynchronous storage driver (e.g. ArkData / DataStore): NEVER mark loaded/migrated,
             // run migrations, or advance `__config.schema_version` on an empty pre-load snapshot.
             lock.withLock { syncHydrateUnsupported = true }
             return
@@ -131,15 +124,15 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         var needsDrain = false
         let accountsToRefresh: [String] = lock.withLock {
             mergeLoaded(loaded, into: &deviceCache)
-            replayPendingOpsLocked(namespace: Self.deviceNamespace, into: &deviceCache)
-            hydrated = true
+            LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: Self.deviceNamespace, into: &deviceCache)
+            deviceLoaded = true
             syncHydrateUnsupported = false
-            if runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors) {
-                needsDrain = true
+            if !deviceMigrated {
+                let res = runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors)
+                if res.mutated { needsDrain = true }
+                if res.completed { deviceMigrated = true }
             }
-            var ids = Set(accountCaches.keys)
-            if let aid = activeAccountID { ids.insert(aid) }
-            return Array(ids)
+            return collectActiveAccountsForHydrateLocked()
         }
         for aid in accountsToRefresh {
             let ns = Self.accountNamespace(aid)
@@ -147,11 +140,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             lock.withLock {
                 var map = accountCaches[aid] ?? [:]
                 mergeLoaded(loadedAccount, into: &map)
-                replayPendingOpsLocked(namespace: ns, into: &map)
+                LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: ns, into: &map)
                 accountCaches[aid] = map
-                hydratedAccounts.insert(aid)
-                if runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors) {
-                    needsDrain = true
+                loadedAccounts.insert(aid)
+                if !migratedAccounts.contains(aid) && canAccountRunMigrationLocked(aid) {
+                    let res = runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors)
+                    if res.mutated { needsDrain = true }
+                    if res.completed { migratedAccounts.insert(aid) }
                 }
             }
         }
@@ -165,15 +160,15 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         var needsFlush = false
         let accountsToRefresh: [String] = lock.withLock {
             mergeLoaded(loaded, into: &deviceCache)
-            replayPendingOpsLocked(namespace: Self.deviceNamespace, into: &deviceCache)
-            hydrated = true
+            LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: Self.deviceNamespace, into: &deviceCache)
+            deviceLoaded = true
             syncHydrateUnsupported = false
-            if runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors) {
-                needsFlush = true
+            if !deviceMigrated {
+                let res = runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors)
+                if res.mutated { needsFlush = true }
+                if res.completed { deviceMigrated = true }
             }
-            var ids = Set(accountCaches.keys)
-            if let aid = activeAccountID { ids.insert(aid) }
-            return Array(ids)
+            return collectActiveAccountsForHydrateLocked()
         }
         for aid in accountsToRefresh {
             let ns = Self.accountNamespace(aid)
@@ -181,11 +176,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             lock.withLock {
                 var map = accountCaches[aid] ?? [:]
                 mergeLoaded(loadedAccount, into: &map)
-                replayPendingOpsLocked(namespace: ns, into: &map)
+                LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: ns, into: &map)
                 accountCaches[aid] = map
-                hydratedAccounts.insert(aid)
-                if runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors) {
-                    needsFlush = true
+                loadedAccounts.insert(aid)
+                if !migratedAccounts.contains(aid) && canAccountRunMigrationLocked(aid) {
+                    let res = runMigrationsLocked(scope: .account, namespace: ns, accountID: aid, errors: &errors)
+                    if res.mutated { needsFlush = true }
+                    if res.completed { migratedAccounts.insert(aid) }
                 }
             }
         }
@@ -196,8 +193,8 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     public func hydrateAccount(_ accountID: String) async {
         let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let deviceHydrated = lock.withLock { hydrated }
-        if !deviceHydrated {
+        let needsDeviceHydrate = lock.withLock { !deviceLoaded || !deviceMigrated }
+        if needsDeviceHydrate {
             await hydrate()
         }
         let ns = Self.accountNamespace(trimmed)
@@ -207,11 +204,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         lock.withLock {
             var map = accountCaches[trimmed] ?? [:]
             mergeLoaded(loadedAccount, into: &map)
-            replayPendingOpsLocked(namespace: ns, into: &map)
+            LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: ns, into: &map)
             accountCaches[trimmed] = map
-            hydratedAccounts.insert(trimmed)
-            if runMigrationsLocked(scope: .account, namespace: ns, accountID: trimmed, errors: &errors) {
-                needsFlush = true
+            loadedAccounts.insert(trimmed)
+            if !migratedAccounts.contains(trimmed) && canAccountRunMigrationLocked(trimmed) {
+                let res = runMigrationsLocked(scope: .account, namespace: ns, accountID: trimmed, errors: &errors)
+                if res.mutated { needsFlush = true }
+                if res.completed { migratedAccounts.insert(trimmed) }
             }
         }
         reportErrors(errors)
@@ -220,13 +219,13 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
 
     /// Throwing variant enforcing the sensitive-key & reserved-meta-key guards (used by tests).
     public func getValidated<T>(_ key: ConfigKey<T>) throws -> T {
-        try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+        try ConfigKeySecurity.assertSafeKeyID(key.id)
         return get(key)
     }
 
     /// Throwing variant enforcing the sensitive-key & reserved-meta-key guards (used by tests).
     public func setValidated<T>(_ key: ConfigKey<T>, _ value: T) throws {
-        try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+        try ConfigKeySecurity.assertSafeKeyID(key.id)
         set(key, value)
     }
 
@@ -246,11 +245,12 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     public func forAccount(accountID: String, accountScope: Scope) -> any LocalConfigDomain {
         let trimmed = accountID.trimmingCharacters(in: .whitespacesAndNewlines)
         precondition(!trimmed.isEmpty, "accountID must not be blank")
-        ensureHydratedSyncIfNeeded()
+        ensureDeviceLoadedAndRetryMigrationIfNeeded()
 
         let view = ScopedLocalConfigView(root: self, boundScope: accountScope, boundAccountID: trimmed, prefix: nil)
         if accountScope.isDisposed { return view }
 
+        trackLiveAccountScope(accountID: trimmed, accountScope: accountScope)
         ensureAccountHydratedAndMigrated(trimmed)
         _ = try? accountScope.provide(DomainKeys.localConfig, view)
         _ = accountScope.effect { [weak self] in await self?.flush() }
@@ -263,7 +263,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         guard !trimmed.isEmpty else {
             return ScopedLocalConfigView(root: self, boundScope: accountScope, boundAccountID: nil, prefix: nil)
         }
-        ensureHydratedSyncIfNeeded()
+        ensureDeviceLoadedAndRetryMigrationIfNeeded()
 
         if accountScope.isDisposed {
             unbindAccountScope()
@@ -337,7 +337,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         onChange: @escaping @Sendable (T) -> Void
     ) -> Disposable {
         do {
-            try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            try ConfigKeySecurity.assertSafeKeyID(key.id)
         } catch {
             reportSecurityError(error, context: "LocalConfigService.watch")
             return {}
@@ -360,25 +360,28 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     }
 
     public func flush() async {
+        _ = await flushInternal()
+    }
+
+    private func flushInternal() async -> Bool {
         await flushSerializer.run { [self] in
-            while true {
-                let batch: [PendingOp] = self.lock.withLock {
-                    guard !self.pendingOps.isEmpty else { return [] }
-                    let copy = self.pendingOps
-                    self.pendingOps.removeAll(keepingCapacity: true)
-                    return copy
-                }
-                if batch.isEmpty { break }
-                for op in batch {
-                    switch op {
-                    case .set(let ns, let key, let value):
-                        await self.storage.set(namespace: ns, key: key, value: value)
-                    case .remove(let ns, let key):
-                        await self.storage.remove(namespace: ns, key: key)
+            await LocalConfigFlushHelper.executeFlush(
+                storage: self.storage,
+                drainBatch: { [self] in
+                    self.lock.withLock {
+                        guard !self.pendingOps.isEmpty else { return [] }
+                        let copy = self.pendingOps
+                        self.pendingOps.removeAll(keepingCapacity: true)
+                        return copy
                     }
-                }
-            }
-            await self.storage.flush(namespace: nil)
+                },
+                requeue: { [self] ops in
+                    self.lock.withLock {
+                        LocalConfigFlushHelper.requeueFailedOps(ops, into: &self.pendingOps)
+                    }
+                },
+                onError: self.onError
+            )
         }
     }
 
@@ -422,7 +425,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         viewScope: Scope?
     ) -> T {
         do {
-            try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            try ConfigKeySecurity.assertSafeKeyID(key.id)
             if key.scope == .scoped {
                 try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
             }
@@ -444,7 +447,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                     guard let decoded = deviceCache[legacyKey].flatMap(key.decodeRaw) else { continue }
                     if let encoded = key.encode(decoded) {
                         deviceCache[key.id] = encoded
-                        enqueueOpLocked(.set(namespace: Self.deviceNamespace, key: key.id, value: encoded))
+                        LocalConfigFlushHelper.enqueue(.set(namespace: Self.deviceNamespace, key: key.id, value: encoded), into: &pendingOps)
                         needsDrain = true
                     }
                     return decoded
@@ -460,11 +463,21 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                 }
                 if let dynamicKeys = key.dynamicLegacyKeys?(accountID) {
                     for legacyKey in dynamicKeys {
-                        guard let decoded = (targetMap[legacyKey] ?? deviceCache[legacyKey]).flatMap(key.decodeRaw) else { continue }
+                        let fromAccount = targetMap[legacyKey]
+                        let claimMarkerKey = "\(Self.claimedLegacyPrefix)\(legacyKey)"
+                        let fromDevice: KvValue? = (fromAccount == nil && deviceCache[claimMarkerKey]?.asBool != true)
+                            ? deviceCache[legacyKey]
+                            : nil
+                        guard let decoded = (fromAccount ?? fromDevice).flatMap(key.decodeRaw) else { continue }
                         if let encoded = key.encode(decoded) {
                             targetMap[key.id] = encoded
                             accountCaches[accountID] = targetMap
-                            enqueueOpLocked(.set(namespace: ns, key: key.id, value: encoded))
+                            LocalConfigFlushHelper.enqueue(.set(namespace: ns, key: key.id, value: encoded), into: &pendingOps)
+                            if fromDevice != nil {
+                                let markerVal = KvValue.bool(true)
+                                deviceCache[claimMarkerKey] = markerVal
+                                LocalConfigFlushHelper.enqueue(.set(namespace: Self.deviceNamespace, key: claimMarkerKey, value: markerVal), into: &pendingOps)
+                            }
                             needsDrain = true
                         }
                         return decoded
@@ -480,11 +493,11 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                     if let encoded = key.encode(decoded) {
                         targetMap[key.id] = encoded
                         accountCaches[accountID] = targetMap
-                        enqueueOpLocked(.set(namespace: ns, key: key.id, value: encoded))
+                        LocalConfigFlushHelper.enqueue(.set(namespace: ns, key: key.id, value: encoded), into: &pendingOps)
                         if fromDevice != nil {
                             let markerVal = KvValue.bool(true)
                             deviceCache[claimMarkerKey] = markerVal
-                            enqueueOpLocked(.set(namespace: Self.deviceNamespace, key: claimMarkerKey, value: markerVal))
+                            LocalConfigFlushHelper.enqueue(.set(namespace: Self.deviceNamespace, key: claimMarkerKey, value: markerVal), into: &pendingOps)
                         }
                         needsDrain = true
                     }
@@ -502,7 +515,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                     guard let decoded = (targetMap[legacyKey] ?? deviceCache[legacyKey]).flatMap(key.decodeRaw) else { continue }
                     if let encoded = key.encode(decoded) {
                         writeScopedPartitionLocked(boundAccountID: boundAccountID, key: physicalKey, value: encoded)
-                        enqueueOpLocked(.set(namespace: ns, key: physicalKey, value: encoded))
+                        LocalConfigFlushHelper.enqueue(.set(namespace: ns, key: physicalKey, value: encoded), into: &pendingOps)
                         needsDrain = true
                     }
                     return decoded
@@ -522,7 +535,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         viewScope: Scope?
     ) {
         do {
-            try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            try ConfigKeySecurity.assertSafeKeyID(key.id)
             if key.scope == .scoped {
                 try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
             }
@@ -569,7 +582,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             }
             let changed = previousEncoded == nil || previousEncoded.flatMap(key.decodeRaw) != normalized
             if previousEncoded != encoded {
-                enqueueOpLocked(.set(namespace: ns, key: physicalKey, value: encoded))
+                LocalConfigFlushHelper.enqueue(.set(namespace: ns, key: physicalKey, value: encoded), into: &pendingOps)
                 didScheduleWrite = true
             }
             if changed {
@@ -591,7 +604,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         viewScope: Scope?
     ) {
         do {
-            try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            try ConfigKeySecurity.assertSafeKeyID(key.id)
             if key.scope == .scoped {
                 try ConfigKeySecurity.assertSafeKeyID(Self.qualifiedScopedKey(prefix: prefix, keyID: key.id))
             }
@@ -608,11 +621,11 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             switch key.scope {
             case .device:
                 let hadCanonical = deviceCache.removeValue(forKey: key.id) != nil
-                enqueueOpLocked(.remove(namespace: Self.deviceNamespace, key: key.id))
+                LocalConfigFlushHelper.enqueue(.remove(namespace: Self.deviceNamespace, key: key.id), into: &pendingOps)
                 var hadLegacy = false
                 for legacyKey in key.legacyKeys where deviceCache.removeValue(forKey: legacyKey) != nil {
                     hadLegacy = true
-                    enqueueOpLocked(.remove(namespace: Self.deviceNamespace, key: legacyKey))
+                    LocalConfigFlushHelper.enqueue(.remove(namespace: Self.deviceNamespace, key: legacyKey), into: &pendingOps)
                 }
                 if hadCanonical || hadLegacy {
                     matching = watcherRegistry.collectMatchingLocked(
@@ -627,21 +640,21 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                 let ns = Self.accountNamespace(accountID)
                 var map = accountCaches[accountID] ?? [:]
                 let hadCanonical = map.removeValue(forKey: key.id) != nil
-                enqueueOpLocked(.remove(namespace: ns, key: key.id))
+                LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: key.id), into: &pendingOps)
                 var hadLegacy = false
                 for legacyKey in key.legacyKeys where map.removeValue(forKey: legacyKey) != nil {
                     hadLegacy = true
-                    enqueueOpLocked(.remove(namespace: ns, key: legacyKey))
+                    LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: legacyKey), into: &pendingOps)
                 }
                 if let dynamicKeys = key.dynamicLegacyKeys?(accountID) {
                     for dynamicKey in dynamicKeys {
                         if map.removeValue(forKey: dynamicKey) != nil {
                             hadLegacy = true
-                            enqueueOpLocked(.remove(namespace: ns, key: dynamicKey))
+                            LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: dynamicKey), into: &pendingOps)
                         }
                         if deviceCache.removeValue(forKey: dynamicKey) != nil {
                             hadLegacy = true
-                            enqueueOpLocked(.remove(namespace: Self.deviceNamespace, key: dynamicKey))
+                            LocalConfigFlushHelper.enqueue(.remove(namespace: Self.deviceNamespace, key: dynamicKey), into: &pendingOps)
                         }
                     }
                 }
@@ -658,11 +671,11 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
                 let physicalKey = Self.qualifiedScopedKey(prefix: prefix, keyID: key.id)
                 let (ns, _) = readScopedPartitionLocked(boundAccountID: boundAccountID)
                 let hadCanonical = removeScopedPartitionLocked(boundAccountID: boundAccountID, key: physicalKey)
-                enqueueOpLocked(.remove(namespace: ns, key: physicalKey))
+                LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: physicalKey), into: &pendingOps)
                 var hadLegacy = false
                 for legacyKey in key.legacyKeys where removeScopedPartitionLocked(boundAccountID: boundAccountID, key: legacyKey) {
                     hadLegacy = true
-                    enqueueOpLocked(.remove(namespace: ns, key: legacyKey))
+                    LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: legacyKey), into: &pendingOps)
                 }
                 if hadCanonical || hadLegacy {
                     matching = watcherRegistry.collectMatchingLocked(
@@ -690,7 +703,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
             guard !toRemove.isEmpty else { return }
             for k in toRemove {
                 _ = removeScopedPartitionLocked(boundAccountID: boundAccountID, key: k)
-                enqueueOpLocked(.remove(namespace: ns, key: k))
+                LocalConfigFlushHelper.enqueue(.remove(namespace: ns, key: k), into: &pendingOps)
             }
             matching = watcherRegistry.collectMatchingLocked(
                 namespace: ns,
@@ -723,12 +736,103 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
 
     // MARK: - Private helpers
 
+    private func trackLiveAccountScope(accountID: String, accountScope: Scope) {
+        lock.withLock {
+            guard !accountScope.isDisposed else { return }
+            var list = liveAccountScopes[accountID] ?? []
+            list.removeAll { $0.scope == nil || $0.scope?.isDisposed == true }
+            if !list.contains(where: { $0.scope === accountScope }) {
+                list.append(WeakScopeBox(scope: accountScope))
+            }
+            liveAccountScopes[accountID] = list
+        }
+        _ = accountScope.onAbort { [weak self, weak accountScope] in
+            guard let self else { return }
+            self.lock.withLock {
+                guard var list = self.liveAccountScopes[accountID] else { return }
+                list.removeAll { $0.scope == nil || $0.scope === accountScope || $0.scope?.isDisposed == true }
+                if list.isEmpty {
+                    self.liveAccountScopes.removeValue(forKey: accountID)
+                } else {
+                    self.liveAccountScopes[accountID] = list
+                }
+            }
+        }
+    }
+
+    private func collectActiveAccountsForHydrateLocked() -> [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        if let aid = activeAccountID, seen.insert(aid).inserted {
+            ordered.append(aid)
+        }
+        for aid in liveAccountScopes.keys.sorted() {
+            var list = liveAccountScopes[aid] ?? []
+            list.removeAll { $0.scope == nil || $0.scope?.isDisposed == true }
+            if list.isEmpty {
+                liveAccountScopes.removeValue(forKey: aid)
+            } else {
+                liveAccountScopes[aid] = list
+                if seen.insert(aid).inserted {
+                    ordered.append(aid)
+                }
+            }
+        }
+        return ordered
+    }
+
+    private func canAccountRunMigrationLocked(_ accountID: String) -> Bool {
+        if activeAccountID == accountID { return true }
+        if var list = liveAccountScopes[accountID] {
+            list.removeAll { $0.scope == nil || $0.scope?.isDisposed == true }
+            if list.isEmpty {
+                liveAccountScopes.removeValue(forKey: accountID)
+            } else {
+                liveAccountScopes[accountID] = list
+                return true
+            }
+        }
+        if activeAccountID != nil { return false }
+        for list in liveAccountScopes.values {
+            if list.contains(where: { $0.scope != nil && $0.scope?.isDisposed == false }) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func ensureDeviceLoadedAndRetryMigrationIfNeeded() {
+        let (loaded, migrated, unsupported) = lock.withLock {
+            (deviceLoaded, deviceMigrated, syncHydrateUnsupported)
+        }
+        if !loaded {
+            if !unsupported { hydrateSync() }
+            return
+        }
+        if !migrated {
+            var errors: [(any Error, String)] = []
+            var needsDrain = false
+            lock.withLock {
+                if deviceLoaded && !deviceMigrated {
+                    let res = runMigrationsLocked(scope: .device, namespace: Self.deviceNamespace, accountID: nil, errors: &errors)
+                    if res.mutated { needsDrain = true }
+                    if res.completed { deviceMigrated = true }
+                }
+            }
+            reportErrors(errors)
+            if needsDrain { scheduleDrain() }
+        }
+    }
+
     private func ensureAccountHydratedAndMigrated(_ accountID: String) {
-        let alreadyHydrated = lock.withLock { hydratedAccounts.contains(accountID) }
-        if alreadyHydrated { return }
+        let (alreadyLoaded, alreadyMigrated) = lock.withLock {
+            (loadedAccounts.contains(accountID), migratedAccounts.contains(accountID))
+        }
+        if alreadyLoaded && alreadyMigrated { return }
 
         let ns = Self.accountNamespace(accountID)
-        guard let loaded = storage.loadAllSync(namespace: ns) else {
+        let loaded: [String: KvValue]? = alreadyLoaded ? [:] : storage.loadAllSync(namespace: ns)
+        guard let loaded else {
             // Purely asynchronous storage driver: register the account namespace so `await hydrate()`
             // or `await hydrateAccount(accountID)` loads and migrates real data without prematurely
             // advancing `__config.schema_version` on an empty pre-load snapshot.
@@ -743,25 +847,20 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         var needsDrain = false
         lock.withLock {
             var map = accountCaches[accountID] ?? [:]
-            mergeLoaded(loaded, into: &map)
-            replayPendingOpsLocked(namespace: ns, into: &map)
-            accountCaches[accountID] = map
-            hydratedAccounts.insert(accountID)
-            if runMigrationsLocked(scope: .account, namespace: ns, accountID: accountID, errors: &errors) {
-                needsDrain = true
+            if !alreadyLoaded {
+                mergeLoaded(loaded, into: &map)
+                LocalConfigFlushHelper.replayPendingOps(pendingOps, namespace: ns, into: &map)
+                accountCaches[accountID] = map
+                loadedAccounts.insert(accountID)
+            }
+            if !migratedAccounts.contains(accountID) && canAccountRunMigrationLocked(accountID) {
+                let res = runMigrationsLocked(scope: .account, namespace: ns, accountID: accountID, errors: &errors)
+                if res.mutated { needsDrain = true }
+                if res.completed { migratedAccounts.insert(accountID) }
             }
         }
         reportErrors(errors)
         if needsDrain { scheduleDrain() }
-    }
-
-    private func replayPendingOpsLocked(namespace: String, into map: inout [String: KvValue]) {
-        for op in pendingOps where op.namespace == namespace {
-            switch op {
-            case .set(_, let key, let value): map[key] = value
-            case .remove(_, let key): map.removeValue(forKey: key)
-            }
-        }
     }
 
     private func readScopedPartitionLocked(boundAccountID: String?) -> (String, [String: KvValue]) {
@@ -795,59 +894,47 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         namespace: String,
         accountID: String?,
         errors: inout [(any Error, String)]
-    ) -> Bool {
+    ) -> LocalConfigMigrationRunResult {
         let applicable: [ConfigMigration] = switch scope {
         case .device: deviceMigrations
         case .account: accountMigrations
         case .scoped: []
         }
-        guard let targetVersion = applicable.map(\.toVersion).max() else { return false }
-
-        var targetMap: [String: KvValue] = switch scope {
-        case .device: deviceCache
-        case .account: accountID.flatMap { accountCaches[$0] } ?? [:]
-        case .scoped: [:]
+        switch scope {
+        case .device:
+            var target = deviceCache
+            let res = LocalConfigFlushHelper.runMigrationsLocked(
+                applicable: applicable,
+                scope: scope,
+                namespace: namespace,
+                accountID: nil,
+                targetMap: &target,
+                deviceCache: &deviceCache,
+                pendingOps: &pendingOps,
+                errors: &errors
+            )
+            if res.mutated { deviceCache = target }
+            return res
+        case .account:
+            guard let aid = accountID else {
+                return LocalConfigMigrationRunResult(mutated: false, completed: true)
+            }
+            var target = accountCaches[aid] ?? [:]
+            let res = LocalConfigFlushHelper.runMigrationsLocked(
+                applicable: applicable,
+                scope: scope,
+                namespace: namespace,
+                accountID: aid,
+                targetMap: &target,
+                deviceCache: &deviceCache,
+                pendingOps: &pendingOps,
+                errors: &errors
+            )
+            if res.mutated { accountCaches[aid] = target }
+            return res
+        case .scoped:
+            return LocalConfigMigrationRunResult(mutated: false, completed: true)
         }
-        var storedVersion = Int(targetMap[Self.schemaVersionKey]?.asInt64 ?? 0)
-        if storedVersion >= targetVersion { return false }
-
-        var mutated = false
-        for migration in applicable {
-            if storedVersion >= migration.toVersion { continue }
-            let tx = MigrationTx(scope: scope, accountID: accountID, initialTarget: targetMap, initialDevice: deviceCache)
-            do {
-                try migration.migrate(tx)
-            } catch {
-                errors.append((error, "LocalConfigService.migrate(\(namespace):\(migration.fromVersion)->\(migration.toVersion))"))
-                break
-            }
-            for (claimKey, claimVal) in tx.stagedDeviceClaims {
-                deviceCache[claimKey] = claimVal
-                if scope == .device { targetMap[claimKey] = claimVal }
-                enqueueOpLocked(.set(namespace: Self.deviceNamespace, key: claimKey, value: claimVal))
-            }
-            for removedKey in tx.stagedTargetRemovals {
-                targetMap.removeValue(forKey: removedKey)
-                enqueueOpLocked(.remove(namespace: namespace, key: removedKey))
-            }
-            for (k, v) in tx.stagedTargetWrites {
-                targetMap[k] = v
-                enqueueOpLocked(.set(namespace: namespace, key: k, value: v))
-            }
-            storedVersion = migration.toVersion
-            let versionVal = KvValue.int64(Int64(storedVersion))
-            targetMap[Self.schemaVersionKey] = versionVal
-            enqueueOpLocked(.set(namespace: namespace, key: Self.schemaVersionKey, value: versionVal))
-            mutated = true
-        }
-        if mutated {
-            switch scope {
-            case .device: deviceCache = targetMap
-            case .account: if let aid = accountID { accountCaches[aid] = targetMap }
-            case .scoped: break
-            }
-        }
-        return mutated
     }
 
     private func reportErrors(_ errors: [(any Error, String)]) {
@@ -856,7 +943,7 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
     }
 
     private func ensureHydratedSyncIfNeeded() {
-        let shouldAttempt = lock.withLock { !hydrated && !syncHydrateUnsupported }
+        let shouldAttempt = lock.withLock { !deviceLoaded && !syncHydrateUnsupported }
         if shouldAttempt { hydrateSync() }
     }
 
@@ -874,21 +961,16 @@ public final class LocalConfigService: LocalConfigDomain, @unchecked Sendable {
         scheduleDrain()
     }
 
-    private func enqueueOpLocked(_ op: PendingOp) {
-        pendingOps.removeAll { $0.namespace == op.namespace && $0.key == op.key }
-        pendingOps.append(op)
-    }
-
     private func scheduleDrain() {
         guard let scope = appScope, !scope.isDisposed else { return }
         lock.withLock {
             if drainTask != nil { return }
             drainTask = try? scope.launch { [weak self] in
                 guard let self else { return }
-                await self.flush()
+                let hadFailures = await self.flushInternal()
                 let hasMore: Bool = self.lock.withLock {
                     self.drainTask = nil
-                    return !self.pendingOps.isEmpty
+                    return !hadFailures && !self.pendingOps.isEmpty
                 }
                 if hasMore { self.scheduleDrain() }
             }

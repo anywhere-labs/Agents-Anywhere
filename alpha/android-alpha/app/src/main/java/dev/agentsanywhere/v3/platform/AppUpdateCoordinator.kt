@@ -71,7 +71,7 @@ internal class AppUpdateCoordinator(
         private set
 
     val controller: AppUpdateController = AppUpdateController(
-        scope = appScope.coroutineScope,
+        ownerScope = appScope,
         initialState = initialAppUpdateState,
         checkForUpdate = { currentVersion, allowPrerelease, requireDirectApkAsset ->
             appUpdateClient.checkForUpdate(
