@@ -114,6 +114,8 @@ export function mergeSha256Sums(existingText, updates) {
 }
 
 export const HOST_ENV_STRIP_KEYS = [
+  "AA_BUNDLED_NODE_BIN",
+  "AA_ORCHES_ENTRY",
   "AA_ORCHES_BIN",
   "AA_CODEX_BRIDGE_BIN",
   "AA_FRPC_BIN",

@@ -2,9 +2,9 @@
  * Custom macOS signing hook for `electron-builder` (`--config.mac.sign=scripts/mac-sign.cjs`).
  *
  * Injects a custom multi-Team-ID Designated Requirement ONLY onto the top-level `.app` bundle
- * (never onto nested `Helper.app`, `orches`, `frpc`, `.dylib`, or `.node` Mach-O binaries, which
- * have distinct bundle/code identifiers and would fail `codesign --verify --deep --strict` if
- * forced to inherit the top-level `identifier`).
+ * (never onto nested `Helper.app`, `node`, `codex-bridge`, `frpc`, `.dylib`, or `.node` Mach-O
+ * binaries, which have distinct bundle/code identifiers and would fail
+ * `codesign --verify --deep --strict` if forced to inherit the top-level `identifier`).
  */
 
 "use strict";

@@ -6,7 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { resolveBundledFrpcPath } from "../src/main/paths.js";
+import {
+  resolveBundledFrpcPath,
+  resolveBundledNodeBinPath,
+  resolveBundledOrchesEntryPath,
+} from "../src/main/paths.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
@@ -148,4 +152,77 @@ test("installed @corsair-dev/frpc binary for current platform executes --version
   );
   const check = spawnSync(binCopy, ["verify", "-c", tomlPath], { encoding: "utf8", timeout: 10_000 });
   assert.equal(check.status, 0, `frpc verify failed: ${check.stdout ?? ""}${check.stderr ?? ""}`);
+});
+
+test("resolveBundledNodeBinPath and resolveBundledOrchesEntryPath resolve packaged, dev, and env overrides", (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-node-path-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const resourcesPath = path.join(root, "Resources");
+  const appRoot = path.join(root, "app");
+
+  const packagedNode = path.join(resourcesPath, "connector", "bin", "node-darwin-arm64");
+  const packagedOrches = path.join(resourcesPath, "connector", "dist", "src", "orches-bundle.mjs");
+  mkdirSync(path.dirname(packagedNode), { recursive: true });
+  mkdirSync(path.dirname(packagedOrches), { recursive: true });
+  writeFileSync(packagedNode, "stub");
+  writeFileSync(packagedOrches, "stub");
+
+  assert.equal(
+    resolveBundledNodeBinPath({
+      isPackaged: true,
+      resourcesPath,
+      appRoot,
+      platform: "darwin",
+      arch: "arm64",
+      env: {},
+    }),
+    packagedNode,
+  );
+  assert.equal(
+    resolveBundledNodeBinPath({
+      isPackaged: true,
+      resourcesPath,
+      appRoot,
+      platform: "darwin",
+      arch: "x64",
+      env: {},
+    }),
+    null,
+  );
+  assert.equal(
+    resolveBundledOrchesEntryPath({
+      isPackaged: true,
+      resourcesPath,
+      appRoot,
+      env: {},
+    }),
+    packagedOrches,
+  );
+
+  // Explicit env overrides take top precedence
+  const customNode = path.join(root, "custom-node");
+  const customOrches = path.join(root, "custom-orches.mjs");
+  writeFileSync(customNode, "stub");
+  writeFileSync(customOrches, "stub");
+  assert.equal(
+    resolveBundledNodeBinPath({
+      isPackaged: false,
+      resourcesPath,
+      appRoot,
+      platform: "darwin",
+      arch: "arm64",
+      env: { AA_BUNDLED_NODE_BIN: customNode },
+    }),
+    customNode,
+  );
+  assert.equal(
+    resolveBundledOrchesEntryPath({
+      isPackaged: false,
+      resourcesPath,
+      appRoot,
+      env: { AA_ORCHES_ENTRY: customOrches },
+    }),
+    customOrches,
+  );
 });

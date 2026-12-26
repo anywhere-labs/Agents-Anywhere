@@ -315,8 +315,8 @@ async function verifyMac({
       }
     }
   }
-  const expectedFrpcArches = universal ? ["arm64", "x64"] : [targetArch ?? process.arch];
-  for (const arch of expectedFrpcArches) {
+  const expectedArches = universal ? ["arm64", "x64"] : [targetArch ?? process.arch];
+  for (const arch of expectedArches) {
     const frpcBin = join(connectorDir, "node_modules", "@corsair-dev", `frpc-darwin-${arch}`, "frpc");
     if (!existsSync(frpcBin)) {
       fail(`Packaged app is missing bundled frpc binary: ${relative(app, frpcBin)}`);
@@ -325,6 +325,19 @@ async function verifyMac({
     if ((mode & 0o111) === 0) {
       fail(`Bundled frpc binary is not executable (mode=${(mode & 0o777).toString(8)}): ${relative(app, frpcBin)}`);
     }
+    const nodeBin = join(connectorDir, "bin", `node-darwin-${arch}`);
+    if (existsSync(nodeBin)) {
+      const nodeMode = statSync(nodeBin).mode;
+      if ((nodeMode & 0o111) === 0) {
+        fail(`Bundled node binary is not executable (mode=${(nodeMode & 0o777).toString(8)}): ${relative(app, nodeBin)}`);
+      }
+    } else if (signed || process.env.AA_REQUIRE_BUNDLED_NODE === "1") {
+      fail(`Packaged app is missing bundled standard Node runtime: ${relative(app, nodeBin)}`);
+    }
+  }
+  const orchesBundle = join(connectorDir, "dist", "src", "orches-bundle.mjs");
+  if (!existsSync(orchesBundle)) {
+    fail(`Packaged app is missing bundled orches CLI entry: ${relative(app, orchesBundle)}`);
   }
   const connectorBinaries = findMachOBinaries(connectorDir);
   log(`Discovered ${connectorBinaries.length} native Mach-O binaries inside bundled connector`);
@@ -449,10 +462,14 @@ async function main() {
     : builderFlags.includes("--x64")
       ? "x64"
       : undefined;
+  const crossArch = !universalMac && Boolean(targetArch && targetArch !== process.arch);
   const buildEnvironment = {
     ...cleanEnvironment,
     ...(universalMac ? { AA_DESKTOP_MAC_UNIVERSAL: "1" } : {}),
     ...(targetArch ? { AA_DESKTOP_TARGET_ARCH: targetArch } : {}),
+    ...((universalMac || crossArch) && cleanEnvironment.AA_BUNDLED_NODE_DOWNLOAD === undefined
+      ? { AA_BUNDLED_NODE_DOWNLOAD: "1" }
+      : {}),
   };
 
   if (skipBuild) {

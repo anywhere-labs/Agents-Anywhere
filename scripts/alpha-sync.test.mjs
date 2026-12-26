@@ -13,6 +13,7 @@ import {
   MODULE_MAP,
   MODULE_NAMES,
   PROTECTED_IDENTITY_FILES,
+  RETIRED_ALPHA_MODULES,
   bootstrapAlpha,
   checkIdentities,
   computeDiff,
@@ -310,7 +311,7 @@ function createFixtureRepo(t) {
   return dir;
 }
 
-test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rules respect Android app/src/release", () => {
+test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 active Alpha modules, track retired orches, and ignore rules respect Android app/src/release", () => {
   assert.deepEqual(MODULE_NAMES, [
     "connector",
     "server",
@@ -318,10 +319,10 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rul
     "desktop",
     "ios",
     "android",
-    "orches",
     "codex-bridge",
     "contracts",
   ]);
+  assert.deepEqual(RETIRED_ALPHA_MODULES, ["orches"]);
   assert.equal(MODULE_MAP.connector.stable, "connector-v3");
   assert.equal(MODULE_MAP.connector.alpha, "alpha/connector-alpha");
   assert.equal(MODULE_MAP["codex-bridge"].stable, "codex-bridge");
@@ -330,7 +331,6 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 modules and ignore rul
   assert.ok(PROTECTED_IDENTITY_FILES.connector.includes("src/common/channel.ts"));
   assert.ok(PROTECTED_IDENTITY_FILES.ios.includes("Config/Channel.xcconfig"));
   assert.ok(PROTECTED_IDENTITY_FILES.android.includes("channel.properties"));
-  assert.ok(PROTECTED_IDENTITY_FILES.orches.includes("internal/config/channel.go"));
   assert.deepEqual(PROTECTED_IDENTITY_FILES["codex-bridge"], []);
 
   // Ignore rules precision check
@@ -426,7 +426,8 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
     assert.ok(androidProps.includes(`${k}=${v}`), `missing ${k}=${v} in Android channel.properties`);
   }
 
-  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+  // Retired Go orches-cli-alpha must NOT be recreated on bootstrap while Stable orches-cli stays checked
+  assert.equal(fs.existsSync(path.join(dir, "alpha/orches-cli-alpha")), false);
 
   // Re-bootstrap without --force must refuse
   assert.throws(() => bootstrapAlpha({ repoRoot: dir }), /Pass --force/);
@@ -435,7 +436,8 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
   const postCheck = checkIdentities({ repoRoot: dir });
   assert.equal(postCheck.ok, true, postCheck.errors.join("\n"));
   assert.equal(postCheck.alphaMaterialized, true);
-  assert.ok(postCheck.checkedAlpha.length >= 11);
+  assert.ok(postCheck.checkedAlpha.length >= 10);
+  assert.ok(postCheck.checkedStable.includes("orches-cli/internal/config/channel.go"));
 });
 
 test("status classifies unchanged, alpha-only, stable-only, both-modified and ignores protected identity files", (t) => {
@@ -829,13 +831,17 @@ test("CLI apply-identity restores reverted Alpha identities and status --json em
   bootstrapAlpha({ repoRoot: dir });
 
   // Revert an Alpha identity file -> check fails
-  writeFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go", 'package config\n\nconst DefaultChannel = "stable"\n');
+  writeFile(
+    dir,
+    "alpha/connector-alpha/src/common/channel.ts",
+    'export const DEFAULT_APP_CHANNEL = "stable";\n',
+  );
   assert.equal(runCliProc(dir, ["check"]).status, 1);
 
   // apply-identity restores it -> check passes
-  const applyRes = runCliProc(dir, ["apply-identity", "--module", "orches"]);
+  const applyRes = runCliProc(dir, ["apply-identity", "--module", "connector"]);
   assert.equal(applyRes.status, 0);
-  assert.match(readFile(dir, "alpha/orches-cli-alpha/internal/config/channel.go"), /const DefaultChannel = "alpha"/);
+  assert.match(readFile(dir, "alpha/connector-alpha/src/common/channel.ts"), /DEFAULT_APP_CHANNEL = "alpha"/);
   assert.equal(runCliProc(dir, ["check"]).status, 0);
 
   // status --json returns structured counts
@@ -991,7 +997,6 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
     "alpha/desktop-alpha",
     "alpha/server-alpha",
     "alpha/android-alpha",
-    "alpha/orches-cli-alpha",
     "alpha/codex-bridge-alpha",
     "alpha/ios-alpha",
   ];
@@ -1002,7 +1007,7 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
     alphaMaterialized,
   );
   assert.equal(alphaOnlyBridge.codex_bridge_alpha, "true");
-  assert.equal(alphaOnlyBridge.orches_cli_alpha, "false");
+  assert.equal(alphaOnlyBridge.orches_cli_alpha, undefined);
   assert.equal(alphaOnlyBridge.connector_alpha, "false");
   assert.equal(alphaOnlyBridge.web_alpha, "false");
   assert.equal(alphaOnlyBridge.desktop_alpha, "false");

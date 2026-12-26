@@ -45,7 +45,9 @@ import {
   resolveBuildInfoPath,
   resolveBundledCodexBridgeBinPath,
   resolveBundledFrpcPath,
+  resolveBundledNodeBinPath,
   resolveBundledOrchesBinPath,
+  resolveBundledOrchesEntryPath,
   resolveConfigPath,
   resolveConnectorCliEntry,
   resolveConnectorDataDir,
@@ -373,11 +375,19 @@ if (!app.requestSingleInstanceLock()) {
       resourcesPath: process.resourcesPath,
       appRoot: app.getAppPath(),
     });
-    if (bundledFrpc && !app.isPackaged && process.platform !== "win32") {
-      try {
-        if ((statSync(bundledFrpc).mode & 0o111) === 0) chmodSync(bundledFrpc, 0o755);
-      } catch {
-        // Ignore permission errors on read-only paths; packaged builds already ship with 0755.
+    const bundledNodeBin = resolveBundledNodeBinPath({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appRoot: app.getAppPath(),
+    });
+    if (!app.isPackaged && process.platform !== "win32") {
+      for (const binPath of [bundledFrpc, bundledNodeBin]) {
+        if (!binPath) continue;
+        try {
+          if ((statSync(binPath).mode & 0o111) === 0) chmodSync(binPath, 0o755);
+        } catch {
+          // Ignore permission errors on read-only paths; packaged builds already ship with 0755.
+        }
       }
     }
 
@@ -389,6 +399,7 @@ if (!app.requestSingleInstanceLock()) {
         appRoot: app.getAppPath(),
       }),
       execPath: process.execPath,
+      bundledNodeBin,
       dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
       ...(DESKTOP_CHANNEL === "alpha" ? { extraServeArgs: ["--alpha"] } : {}),
       env: () => {
@@ -397,6 +408,18 @@ if (!app.requestSingleInstanceLock()) {
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
           appRoot: app.getAppPath(),
+        });
+        const activeBundledNode = resolveBundledNodeBinPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+          env: safeShellEnv,
+        });
+        const bundledOrchesEntry = resolveBundledOrchesEntryPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+          env: safeShellEnv,
         });
         const bundledOrches = resolveBundledOrchesBinPath({
           isPackaged: app.isPackaged,
@@ -413,10 +436,17 @@ if (!app.requestSingleInstanceLock()) {
         return {
           ...safeShellEnv,
           AA_CHANNEL: DESKTOP_CHANNEL,
+          AA_CONNECTOR_HOST_KIND: "desktop",
           ...(DESKTOP_CHANNEL === "alpha" && !safeShellEnv.AA_LOCAL_MCP_PORT?.trim()
             ? { AA_LOCAL_MCP_PORT: String(CHANNEL_PROFILE.defaultLocalMcpPort) }
             : {}),
           ...(bundledFrpc && !safeShellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
+          ...(activeBundledNode && !safeShellEnv.AA_BUNDLED_NODE_BIN?.trim()
+            ? { AA_BUNDLED_NODE_BIN: activeBundledNode }
+            : {}),
+          ...(bundledOrchesEntry && !safeShellEnv.AA_ORCHES_ENTRY?.trim()
+            ? { AA_ORCHES_ENTRY: bundledOrchesEntry }
+            : {}),
           ...(bundledOrches && !safeShellEnv.AA_ORCHES_BIN?.trim()
             ? { AA_ORCHES_BIN: bundledOrches }
             : {}),
@@ -427,9 +457,9 @@ if (!app.requestSingleInstanceLock()) {
             ? { AA_CONNECTOR_CLI_ENTRY: cliEntry }
             : {}),
           ...(!safeShellEnv.AA_CONNECTOR_EXEC_PATH?.trim()
-            ? { AA_CONNECTOR_EXEC_PATH: process.execPath }
+            ? { AA_CONNECTOR_EXEC_PATH: activeBundledNode ?? process.execPath }
             : {}),
-          AA_CONNECTOR_USE_ELECTRON_NODE: "1",
+          AA_CONNECTOR_USE_ELECTRON_NODE: activeBundledNode ? "0" : "1",
         };
       },
       openExternal: (url) => safeOpenExternal(url),

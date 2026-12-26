@@ -20,7 +20,7 @@
      - Desktop：`alpha/desktop-alpha/src/main/channel.ts`（`DEFAULT_DESKTOP_CHANNEL`、`getDesktopChannelProfile()`、`resolveDesktopChannel()`）
      - iOS：`alpha/ios-alpha/Config/Channel.xcconfig`（运行时通过 `AppChannelConfig` 读取）
      - Android：`alpha/android-alpha/channel.properties`（运行时通过 `BuildConfig.AA_*` / `AppChannelConfig` 读取）
-     - Orches CLI：`alpha/orches-cli-alpha/internal/config/channel.go`（`DefaultChannel`、`ResolveChannel()`、`DotDirName()`）
+     - Orches CLI：已单轨收敛至 TypeScript（`alpha/connector-alpha/src/cli/orches-cli.ts` + Desktop 打包共享标准 Node；`alpha/orches-cli-alpha/` 已退役）
    - 保持 `alpha/*-alpha/` 与 Stable 主线 99.5%+ 字节级一致，维护者才能在验证通过后用 `node scripts/alpha-sync.mjs promote` 无冲突合并进 Stable。
 3. **测试必须兼容双通道默认行为**：
    - 编写新测试时，默认行为断言应读取 `DEFAULT_*_CHANNEL` / `getChannelProfile(...)`，或显式传入 `{ channel: "release" }` / `{ channel: "alpha" }`，避免 promote 回 Stable 时因默认通道不同而挂测。
@@ -38,7 +38,7 @@
 | `alpha/desktop-alpha/` | `desktop-v3/` | `src/main/channel.ts`, `package.json`, `config.json` |
 | `alpha/ios-alpha/` | `ios-v3/` | `Config/Channel.xcconfig` |
 | `alpha/android-alpha/` | `android-v3/` | `channel.properties` |
-| `alpha/orches-cli-alpha/` | `orches-cli/` | `internal/config/channel.go` |
+| `alpha/codex-bridge-alpha/` | `codex-bridge/` | （无） |
 | `alpha/contracts/` | `contracts/` | （无） |
 | `alpha/docker/` | （Alpha 独占） | 面向 `alpha.agents-anywhere.com` 的 Compose / Caddy / 部署脚本 |
 | `alpha/.alpha-sync-manifest.json` | （Alpha 独占） | 三方合并基线清单（仅由 `scripts/alpha-sync.mjs` 维护） |
@@ -81,7 +81,7 @@ node scripts/alpha-dev.mjs connector          # 启动 Alpha Connector（~/.agen
 node scripts/alpha-dev.mjs desktop            # 启动 Alpha Desktop（自动绑定 alpha/web-alpha 与 alpha/connector-alpha）
 node scripts/alpha-dev.mjs web                # 启动 Alpha Web（http://127.0.0.1:3001，默认连 alpha.agents-anywhere.com）
 node scripts/alpha-dev.mjs server             # 启动 Alpha Server（http://127.0.0.1:18081，AA_CONTROL_CHANNEL=alpha）
-node scripts/alpha-dev.mjs orches status      # 以 Alpha 通道运行 Go 原生 Orches CLI
+node scripts/alpha-dev.mjs orches status      # 以 Alpha 通道运行 TS Orches CLI（基于标准 Node）
 node scripts/alpha-dev.mjs android [device]   # 构建并安装 dev.agentsanywhere.v3.alpha Debug APK
 node scripts/alpha-dev.mjs ios [simulator-id] # 构建并安装 com.agentsanywhere.app.alpha 到 iOS 模拟器
 ```
@@ -93,13 +93,9 @@ node scripts/alpha-dev.mjs ios [simulator-id] # 构建并安装 com.agentsanywhe
   node scripts/alpha-sync.mjs check
   node --test scripts/alpha-sync.test.mjs
   ```
-- **Connector Alpha**：
+- **Connector Alpha**（含唯一 TS Orches CLI）：
   ```bash
   cd alpha/connector-alpha && corepack yarn install && corepack yarn check && corepack yarn build
-  ```
-- **Orches CLI Alpha (Go)**：
-  ```bash
-  cd alpha/orches-cli-alpha && go vet ./... && go test -race ./... && CGO_ENABLED=0 go build -o /tmp/orches-alpha ./cmd/orches && rm -f /tmp/orches-alpha
   ```
 - **Desktop Alpha**（需先在 `alpha/connector-alpha` 执行 `corepack yarn build`）：
   ```bash

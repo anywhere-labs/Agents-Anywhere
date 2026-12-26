@@ -127,6 +127,8 @@ test("data dir, machine state, deep links, and UI branding isolate cleanly for a
       AA_CONNECTOR_DATA_DIR: stableDefaultDir,
       AA_LOCAL_MCP_PORT: "18940",
       AA_FRPC_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/frpc",
+      AA_BUNDLED_NODE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/node-darwin-arm64",
+      AA_ORCHES_ENTRY: "/Applications/Agents Anywhere.app/Contents/Resources/connector/dist/src/orches-bundle.mjs",
       AA_ORCHES_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches",
       AA_CODEX_BRIDGE_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/codex-bridge",
       PATH: "/usr/bin",
@@ -136,6 +138,8 @@ test("data dir, machine state, deep links, and UI branding isolate cleanly for a
   assert.equal(sanitizedAlpha.AA_CONNECTOR_DATA_DIR, undefined);
   assert.equal(sanitizedAlpha.AA_LOCAL_MCP_PORT, undefined);
   assert.equal(sanitizedAlpha.AA_FRPC_BIN, undefined);
+  assert.equal(sanitizedAlpha.AA_BUNDLED_NODE_BIN, undefined);
+  assert.equal(sanitizedAlpha.AA_ORCHES_ENTRY, undefined);
   assert.equal(sanitizedAlpha.AA_ORCHES_BIN, undefined);
   assert.equal(sanitizedAlpha.AA_CODEX_BRIDGE_BIN, undefined);
   assert.equal(sanitizedAlpha.PATH, "/usr/bin");

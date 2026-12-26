@@ -3,10 +3,10 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { runCli } from "./cli/cli-runner.js";
 import { runOrchesCli } from "./cli/orches-cli.js";
 import { installSqliteWarningFilter } from "./common/warnings.js";
 
+delete process.env.ELECTRON_RUN_AS_NODE;
 installSqliteWarningFilter();
 
 export { runOrchesCli };
@@ -22,7 +22,10 @@ function isMainModule(metaUrl: string, argv1: string | undefined): boolean {
 
 if (isMainModule(import.meta.url, process.argv[1])) {
   runOrchesCli(process.argv.slice(2), {
-    delegateConnectorCli: (connectorArgv) => runCli(connectorArgv, { fromOrches: true }),
+    delegateConnectorCli: async (connectorArgv) => {
+      const { runCli } = await import("./cli/cli-runner.js");
+      return runCli(connectorArgv, { fromOrches: true });
+    },
   }).then(
     (code) => {
       process.exit(code);

@@ -367,7 +367,7 @@ test("Connector Cordis architectural guardrails: no #private on Service subclass
   const legacyCeilings = new Map<string, number>([
     ["src/runtime/agents/multi-agent-aap-hub.ts", 3850],
     ["src/services/agents-service.ts", 3650],
-    ["src/cli/orches-cli.ts", 2700],
+    ["src/cli/orches-cli.ts", 600],
     ["src/storage/state-db.ts", 2500],
     ["src/runtime/mcp/local-mcp-server.ts", 2500],
     ["src/runtime/agents/cc-switch.ts", 2450],

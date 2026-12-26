@@ -15,6 +15,7 @@ import {
   installOrchesCli,
   installOrchesSkillsOnHost,
   isManagedOrchesShim,
+  renderPosixOrchesShim,
   renderWindowsOrchesShim,
   uninstallOrchesCli,
   windowsPathContainsDir,
@@ -756,11 +757,14 @@ test("orches-installer Windows PATH scripts, delayed-expansion shim, async regis
     assert.equal(winConfirmed.needs_shell_restart, true);
   }
 
-  // inheritedEnv strips all 4 Desktop installer env vars plus ELECTRON_RUN_AS_NODE.
+  // inheritedEnv strips all Desktop installer env vars plus ELECTRON_RUN_AS_NODE.
   const child = inheritedEnv({
     PATH: "/usr/bin",
     ELECTRON_RUN_AS_NODE: "1",
+    AA_BUNDLED_NODE_BIN: "/app/bin/node-darwin-arm64",
+    AA_ORCHES_ENTRY: "/app/dist/src/orches-bundle.mjs",
     AA_ORCHES_BIN: "/app/bin/orches",
+    AA_CONNECTOR_HOST_KIND: "desktop",
     AA_CONNECTOR_USE_ELECTRON_NODE: "1",
     AA_CONNECTOR_EXEC_PATH: "/app/electron",
     AA_CONNECTOR_CLI_ENTRY: "/app/cli.js",
@@ -956,4 +960,65 @@ test("orches expanded skill targets cover all major built-in agents and CLI form
     { color: false },
   );
   assert.ok(transcript.includes("Link: aa://sessions/dev-mac/codex%3A01a289"));
+});
+
+test("orches-installer prefers bundled standard Node + orches-bundle.mjs while keeping Desktop host_kind and marker", async (t) => {
+  const tmpRoot = makeTempDir(t, "aa-orches-bundled-node-");
+  const binDir = path.join(tmpRoot, ".local", "bin");
+  const connectorRoot = path.join(tmpRoot, "connector");
+  const nodeBin = path.join(connectorRoot, "bin", `node-${process.platform}-${process.arch}${process.platform === "win32" ? ".exe" : ""}`);
+  const orchesBundle = path.join(connectorRoot, "dist", "src", "orches-bundle.mjs");
+  const cliEntry = path.join(connectorRoot, "cli-entry.mjs");
+  mkdirSync(path.dirname(nodeBin), { recursive: true });
+  mkdirSync(path.dirname(orchesBundle), { recursive: true });
+  writeFileSync(nodeBin, "#!/bin/sh\necho node\n", { mode: 0o755 });
+  writeFileSync(orchesBundle, "export {};\n", "utf8");
+  writeFileSync(cliEntry, "export {};\n", "utf8");
+
+  const posixOrches = renderPosixOrchesShim("orches", {
+    execPath: "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    bundledNodeBin: nodeBin,
+    orchesEntry: orchesBundle,
+    desktopHost: true,
+    channel: "alpha",
+  });
+  assert.doesNotMatch(posixOrches, /ELECTRON_RUN_AS_NODE/);
+  assert.match(posixOrches, /# Managed by Agents Anywhere Alpha Desktop/);
+  assert.match(posixOrches, /export AA_CHANNEL=alpha/);
+  assert.match(posixOrches, new RegExp(`exec '${nodeBin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' '${orchesBundle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' --alpha "\\$@"`));
+
+  const status = await getOrchesSetupStatus({
+    channel: "alpha",
+    cliEntry,
+    platform: process.platform,
+    homeDir: tmpRoot,
+    binDirOverride: binDir,
+    env: { PATH: "/usr/bin:/bin", HOME: tmpRoot, SHELL: "/bin/zsh" },
+    skipWindowsRegistry: true,
+  });
+  assert.equal(status.host_kind, "desktop");
+  assert.equal(status.can_install_cli, true);
+
+  const installRes = await installOrchesCli({
+    channel: "alpha",
+    cliEntry,
+    platform: process.platform,
+    homeDir: tmpRoot,
+    binDirOverride: binDir,
+    env: { PATH: "/usr/bin:/bin", HOME: tmpRoot, SHELL: "/bin/zsh" },
+    skipWindowsRegistry: true,
+  });
+  assert.equal(installRes.ok, true, installRes.error ?? undefined);
+  assert.equal(installRes.status.host_kind, "desktop");
+  if (process.platform !== "win32") {
+    const installedOrches = readFileSync(path.join(binDir, "orches-alpha"), "utf8");
+    const installedConn = readFileSync(path.join(binDir, "anywhere-cli-alpha"), "utf8");
+    assert.doesNotMatch(installedOrches, /ELECTRON_RUN_AS_NODE/);
+    assert.doesNotMatch(installedConn, /ELECTRON_RUN_AS_NODE/);
+    assert.ok(installedOrches.includes(orchesBundle));
+    assert.ok(installedConn.includes(cliEntry));
+  }
 });

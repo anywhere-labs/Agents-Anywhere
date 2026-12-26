@@ -1,21 +1,33 @@
 #!/usr/bin/env node
 /**
- * Stage `connector-v3` into `desktop-v3/build/connector/` for Electron (`ELECTRON_RUN_AS_NODE=1`):
- *   dist/src/cli-bundle.mjs   single-file esbuild ESM bundle of Connector + all pure-JS deps (zod, ajv, aap, meshcall, ws, xterm)
- *   node_modules/**           ONLY external native/binary packages (meshcall-router-*, @lydell/node-pty*, @corsair-dev/frpc-*)
- *                             plus pure-JS `@anthropic-ai/claude-agent-sdk` (platform `claude-agent-sdk-*` binaries excluded;
- *                             Connector launches the user's installed `claude` CLI via `pathToClaudeCodeExecutable`)
- *   desktop-entry.mjs         bootstraps `runCli` after stripping `ELECTRON_RUN_AS_NODE`
+ * Stage `connector-v3` into `desktop-v3/build/connector/` for bundled standard Node (with `ELECTRON_RUN_AS_NODE=1` fallback):
+ *   dist/src/cli-bundle.mjs     single-file esbuild ESM bundle of Connector + all pure-JS deps (zod, ajv, aap, meshcall, ws, xterm)
+ *   dist/src/orches-bundle.mjs  lightweight single-file esbuild ESM bundle of TS `orches` CLI (lazily delegates login/logout to `./cli-bundle.mjs`)
+ *   dist/src/plugin-host-worker.mjs isolated Agent Plugin Host worker
+ *   bin/node-<platform>-<arch>[.exe] shared standard Node.js runtime (avoids `ELECTRON_RUN_AS_NODE=1`)
+ *   bin/codex-bridge-<platform>-<arch>[.exe] native Codex desktop bridge
+ *   node_modules/**             ONLY external native/binary packages (meshcall-router-*, @lydell/node-pty*, @corsair-dev/frpc-*)
+ *                               plus pure-JS `@anthropic-ai/claude-agent-sdk` (platform `claude-agent-sdk-*` binaries excluded;
+ *                               Connector launches the user's installed `claude` CLI via `pathToClaudeCodeExecutable`)
+ *   desktop-entry.mjs           bootstraps `runCli` after stripping `ELECTRON_RUN_AS_NODE`
  */
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build as esbuild } from "esbuild";
 
-import { isExcludedConnectorPackage, resolveCodexBridgeSourceDir } from "./mac-release-utils.mjs";
+import {
+  isExcludedConnectorPackage,
+  isStandaloneNodeBinary,
+  parseNodeShasum,
+  resolveBundledNodePlan,
+  resolveCodexBridgeSourceDir,
+  resolveNodeDistSpec,
+} from "./mac-release-utils.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -146,6 +158,49 @@ await esbuild({
     js: 'import { createRequire as __aaBundleCreateRequire } from "node:module";\nconst require = __aaBundleCreateRequire(import.meta.url);',
   },
   external: [
+    "@lydell/node-pty",
+    "@lydell/node-pty-*",
+    "@anthropic-ai/claude-agent-sdk",
+    "@anthropic-ai/claude-agent-sdk-*",
+    "meshcall-router-*",
+  ],
+});
+
+// Bundle the lightweight TS `orches` CLI right next to `cli-bundle.mjs`.
+// Redirect its lazy `./cli/cli-runner.js` login/logout delegate to `./cli-bundle.mjs` so normal
+// `orches` commands stay ultra-fast (~150 KiB) without pulling meshcall/aap/sqlite on startup.
+const orchesEntrySrc = path.join(src, "dist", "src", "orches-cli.js");
+const orchesBundlePath = path.join(target, "dist", "src", "orches-bundle.mjs");
+if (!existsSync(orchesEntrySrc)) {
+  console.error(`orches CLI entry not found at ${orchesEntrySrc}`);
+  process.exit(1);
+}
+await esbuild({
+  entryPoints: [orchesEntrySrc],
+  outfile: orchesBundlePath,
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  nodePaths: [path.join(src, "node_modules")],
+  legalComments: "none",
+  logLevel: "warning",
+  plugins: [
+    {
+      name: "redirect-cli-runner-to-bundle",
+      setup(build) {
+        build.onResolve({ filter: /^\.\/cli\/cli-runner\.js$/ }, () => ({
+          path: "./cli-bundle.mjs",
+          external: true,
+        }));
+      },
+    },
+  ],
+  banner: {
+    js: 'import { createRequire as __aaBundleCreateRequire } from "node:module";\nconst require = __aaBundleCreateRequire(import.meta.url);',
+  },
+  external: [
+    "./cli-bundle.mjs",
     "@lydell/node-pty",
     "@lydell/node-pty-*",
     "@anthropic-ai/claude-agent-sdk",
@@ -333,12 +388,9 @@ for (const pkgName of requiredFrpcPackages) {
   stagedFrpcPackages.push(pkgName);
 }
 
-// Build & stage the native Go `orches` CLI binary into `build/connector/bin/orches-<platform>-<arch>[.exe]`.
-const alphaOrchesDir = path.join(root, "..", "orches-cli-alpha");
-const defaultOrchesDir =
-  isAlphaDir && existsSync(alphaOrchesDir) ? alphaOrchesDir : path.join(root, "..", "orches-cli");
-const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? defaultOrchesDir);
-const orchesTargets = universalMac
+// Stage shared standard Node.js runtime(s) into `build/connector/bin/node-<platform>-<arch>[.exe]`
+// so `orches`, `anywhere-cli`, and managed Connector run directly on standard Node without `ELECTRON_RUN_AS_NODE=1`.
+const binTargets = universalMac
   ? [
       { platform: "darwin", arch: "arm64" },
       { platform: "darwin", arch: "x64" },
@@ -347,43 +399,109 @@ const orchesTargets = universalMac
     ? [{ platform: process.platform, arch: targetArch }]
     : [];
 
-const stagedOrchesBins = [];
-const prebuiltOrches = process.env.AA_ORCHES_BIN?.trim();
-if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) {
-  const { platform, arch } = orchesTargets[0];
-  const ext = platform === "win32" ? ".exe" : "";
-  const binDir = path.join(target, "bin");
-  const outBin = path.join(binDir, `orches-${platform}-${arch}${ext}`);
-  mkdirSync(binDir, { recursive: true });
-  cpSync(prebuiltOrches, outBin);
-  if (platform !== "win32") chmodSync(outBin, 0o755);
-  stagedOrchesBins.push(path.basename(outBin));
-} else if (orchesTargets.length > 0 && existsSync(path.join(orchesSrc, "go.mod"))) {
-  const goCheck = spawnSync("go", ["version"], { encoding: "utf8" });
-  if (goCheck.status === 0) {
-    const binDir = path.join(target, "bin");
-    mkdirSync(binDir, { recursive: true });
-    const goModText = readFileSync(path.join(orchesSrc, "go.mod"), "utf8");
-    const goModule =
-      /^module\s+(\S+)/m.exec(goModText)?.[1] ?? "github.com/anywhere-labs/agents-anywhere/orches-cli";
-    const ldflags = `-s -w -X ${goModule}/internal/version.Version=${desktopManifest.version}`;
-    for (const { platform, arch } of orchesTargets) {
-      const goos = platform === "win32" ? "windows" : platform;
-      const goarch = arch === "x64" ? "amd64" : arch;
-      const ext = platform === "win32" ? ".exe" : "";
-      const outBin = path.join(binDir, `orches-${platform}-${arch}${ext}`);
-      run("go", ["build", "-trimpath", "-ldflags", ldflags, "-o", outBin, "./cmd/orches"], {
-        cwd: orchesSrc,
-        env: { ...process.env, CGO_ENABLED: "0", GOOS: goos, GOARCH: goarch },
-      });
-      if (platform !== "win32") chmodSync(outBin, 0o755);
-      stagedOrchesBins.push(path.basename(outBin));
+const nodeCacheDir = path.join(root, "build", ".node-cache");
+const stagedNodeBins = [];
+
+function downloadAndExtractNodeBinary(nodeVersion, platform, arch, outBin) {
+  const spec = resolveNodeDistSpec(nodeVersion, platform, arch);
+  mkdirSync(nodeCacheDir, { recursive: true });
+  const shasumsCache = path.join(nodeCacheDir, `SHASUMS256-v${spec.version}.txt`);
+  if (!existsSync(shasumsCache)) {
+    const tmpSha = `${shasumsCache}.${process.pid}.tmp`;
+    console.log(`[bundle-connector] fetching ${spec.shasumsUrl}`);
+    run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tmpSha, spec.shasumsUrl]);
+    cpSync(tmpSha, shasumsCache);
+    rmSync(tmpSha, { force: true });
+  }
+  const expectedSha = parseNodeShasum(readFileSync(shasumsCache, "utf8"), spec.filename);
+  if (!expectedSha) {
+    console.error(`SHA-256 entry for ${spec.filename} not found in ${spec.shasumsUrl}`);
+    process.exit(1);
+  }
+  const archiveCache = path.join(nodeCacheDir, spec.filename);
+  if (!existsSync(archiveCache)) {
+    const tmpArchive = `${archiveCache}.${process.pid}.tmp`;
+    console.log(`[bundle-connector] fetching ${spec.url}`);
+    run("curl", ["-fsSL", "--retry", "3", "--retry-delay", "2", "-o", tmpArchive, spec.url]);
+    cpSync(tmpArchive, archiveCache);
+    rmSync(tmpArchive, { force: true });
+  }
+  const actualSha = createHash("sha256").update(readFileSync(archiveCache)).digest("hex");
+  if (actualSha !== expectedSha) {
+    rmSync(archiveCache, { force: true });
+    console.error(`SHA-256 mismatch for ${spec.filename}: expected ${expectedSha}, got ${actualSha}`);
+    process.exit(1);
+  }
+
+  const extractDir = path.join(nodeCacheDir, `.extract-${spec.version}-${platform}-${arch}-${process.pid}`);
+  rmSync(extractDir, { recursive: true, force: true });
+  mkdirSync(extractDir, { recursive: true });
+  try {
+    if (spec.archiveKind === "tar.gz") {
+      run("tar", ["-xzf", archiveCache, "-C", extractDir, spec.innerBinPath]);
+    } else if (spec.archiveKind === "tar.xz") {
+      run("tar", ["-xJf", archiveCache, "-C", extractDir, spec.innerBinPath]);
+    } else {
+      run("tar", ["-xf", archiveCache, "-C", extractDir, spec.innerBinPath]);
     }
-  } else if (process.env.AA_REQUIRE_ORCHES_BIN === "1") {
-    console.error("AA_REQUIRE_ORCHES_BIN=1 is set, but `go` toolchain was not found on PATH");
+    const extractedBin = path.join(extractDir, ...spec.innerBinPath.split("/"));
+    if (!existsSync(extractedBin)) {
+      console.error(`extracted Node binary missing at ${extractedBin}`);
+      process.exit(1);
+    }
+    mkdirSync(path.dirname(outBin), { recursive: true });
+    cpSync(extractedBin, outBin);
+    if (platform !== "win32") chmodSync(outBin, 0o755);
+  } finally {
+    rmSync(extractDir, { recursive: true, force: true });
+  }
+}
+
+const nodePlan = resolveBundledNodePlan({ targets: binTargets });
+for (const item of nodePlan) {
+  const outBin = path.join(target, "bin", item.outName);
+  if (item.source === "env" || item.source === "host") {
+    if (item.source === "env" && !isStandaloneNodeBinary(item.path, { platform: item.platform })) {
+      console.error(
+        `AA_BUNDLED_NODE_BIN (${item.path}) is not a standalone self-contained Node binary (links external shared libraries such as libnode); supply an official Node.js binary instead.`,
+      );
+      process.exit(1);
+    }
+    const resolvedBin = realpathSync(item.path);
+    mkdirSync(path.dirname(outBin), { recursive: true });
+    cpSync(resolvedBin, outBin);
+    if (item.platform !== "win32") chmodSync(outBin, 0o755);
+    if (item.platform === process.platform && item.arch === process.arch) {
+      const smoke = spawnSync(outBin, ["-v"], { encoding: "utf8", timeout: 10_000 });
+      if (smoke.status !== 0) {
+        rmSync(outBin, { force: true });
+        console.error(
+          `staged bundled Node binary failed self-check (${outBin} -v -> status=${smoke.status ?? smoke.signal}): ${(smoke.stderr || smoke.stdout || "").trim()}`,
+        );
+        process.exit(1);
+      }
+    }
+    stagedNodeBins.push(`${item.outName} (${item.source})`);
+  } else if (item.source === "download") {
+    downloadAndExtractNodeBinary(item.version, item.platform, item.arch, outBin);
+    if (item.platform === process.platform && item.arch === process.arch) {
+      const smoke = spawnSync(outBin, ["-v"], { encoding: "utf8", timeout: 10_000 });
+      if (smoke.status !== 0) {
+        rmSync(outBin, { force: true });
+        console.error(
+          `downloaded bundled Node binary failed self-check (${outBin} -v -> status=${smoke.status ?? smoke.signal}): ${(smoke.stderr || smoke.stdout || "").trim()}`,
+        );
+        process.exit(1);
+      }
+    }
+    stagedNodeBins.push(`${item.outName} (v${item.version})`);
+  } else if (process.env.AA_REQUIRE_BUNDLED_NODE === "1") {
+    console.error(`AA_REQUIRE_BUNDLED_NODE=1 is set, but could not stage ${item.outName} (${item.reason})`);
     process.exit(1);
   } else {
-    console.warn("warning: `go` toolchain not found; skipping native orches CLI binary (Electron shim fallback active)");
+    console.warn(
+      `warning: skipping bundled Node runtime ${item.outName} (${item.reason}; set AA_BUNDLED_NODE_BIN or AA_BUNDLED_NODE_DOWNLOAD=1 to include)`,
+    );
   }
 }
 
@@ -391,8 +509,8 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
 const codexBridgeSrc = resolveCodexBridgeSourceDir(root);
 const stagedCodexBridgeBins = [];
 const prebuiltCodexBridge = process.env.AA_CODEX_BRIDGE_BIN?.trim();
-if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCodexBridge)) {
-  const { platform, arch } = orchesTargets[0];
+if (prebuiltCodexBridge && binTargets.length === 1 && existsSync(prebuiltCodexBridge)) {
+  const { platform, arch } = binTargets[0];
   const ext = platform === "win32" ? ".exe" : "";
   const binDir = path.join(target, "bin");
   const outBin = path.join(binDir, `codex-bridge-${platform}-${arch}${ext}`);
@@ -400,12 +518,12 @@ if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCode
   cpSync(prebuiltCodexBridge, outBin);
   if (platform !== "win32") chmodSync(outBin, 0o755);
   stagedCodexBridgeBins.push(path.basename(outBin));
-} else if (orchesTargets.length > 0 && existsSync(path.join(codexBridgeSrc, "go.mod"))) {
+} else if (binTargets.length > 0 && existsSync(path.join(codexBridgeSrc, "go.mod"))) {
   const goCheck = spawnSync("go", ["version"], { encoding: "utf8" });
   if (goCheck.status === 0) {
     const binDir = path.join(target, "bin");
     mkdirSync(binDir, { recursive: true });
-    for (const { platform, arch } of orchesTargets) {
+    for (const { platform, arch } of binTargets) {
       const goos = platform === "win32" ? "windows" : platform;
       const goarch = arch === "x64" ? "amd64" : arch;
       const ext = platform === "win32" ? ".exe" : "";
@@ -423,7 +541,7 @@ if (prebuiltCodexBridge && orchesTargets.length === 1 && existsSync(prebuiltCode
   } else {
     console.warn("warning: `go` toolchain not found; skipping native codex-bridge binary");
   }
-} else if (orchesTargets.length > 0 && process.env.AA_REQUIRE_CODEX_BRIDGE_BIN === "1") {
+} else if (binTargets.length > 0 && process.env.AA_REQUIRE_CODEX_BRIDGE_BIN === "1") {
   console.error(`AA_REQUIRE_CODEX_BRIDGE_BIN=1 is set, but codex-bridge source was not found at ${codexBridgeSrc}`);
   process.exit(1);
 }
@@ -521,9 +639,10 @@ const routers = existsSync(path.join(target, "node_modules"))
   ? readdirSync(path.join(target, "node_modules")).filter((name) => name.startsWith("meshcall-router-")).sort()
   : [];
 const bundleMiB = (statSync(bundlePath).size / (1024 * 1024)).toFixed(2);
+const orchesBundleKiB = (statSync(orchesBundlePath).size / 1024).toFixed(1);
 const totalFiles = countFiles(target);
 console.log(
-  `connector bundle → ${path.relative(root, target)} (1 JS bundle ${bundleMiB} MiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"}; orches: ${stagedOrchesBins.join(", ") || "shim-fallback"}; codex-bridge: ${stagedCodexBridgeBins.join(", ") || "none"}; agy-sidecar: ${stagedAgySidecarFiles.join(", ") || "none"})`,
+  `connector bundle → ${path.relative(root, target)} (cli-bundle ${bundleMiB} MiB + orches-bundle ${orchesBundleKiB} KiB + ${externalPackages.size} native packages, ${totalFiles} total files; router: ${routers.join(", ") || "none"}; frpc: ${stagedFrpcPackages.join(", ") || "none"}; node: ${stagedNodeBins.join(", ") || "electron-fallback"}; codex-bridge: ${stagedCodexBridgeBins.join(", ") || "none"}; agy-sidecar: ${stagedAgySidecarFiles.join(", ") || "none"})`,
 );
 if (routers.length === 0) {
   console.warn("warning: no meshcall-router binary package found; local Router may fail to start");

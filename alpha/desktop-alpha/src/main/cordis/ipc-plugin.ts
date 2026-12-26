@@ -59,7 +59,12 @@ import {
 } from "../file-open.js";
 import { buildElectronProxyPlan } from "../network-proxy.js";
 import { sanitizeNotificationCount } from "../notifications.js";
-import { resolveBundledOrchesBinPath, resolveConnectorCliEntry } from "../paths.js";
+import {
+  resolveBundledNodeBinPath,
+  resolveBundledOrchesBinPath,
+  resolveBundledOrchesEntryPath,
+  resolveConnectorCliEntry,
+} from "../paths.js";
 import { SIDE_BROWSER_PARTITION } from "../side-browser-utils.js";
 import { applyOsLoginItem, readOsLoginItemState } from "../startup-launch.js";
 import { supportsNativeSidebarTranslucency } from "../window-chrome.js";
@@ -505,6 +510,18 @@ export function DesktopIpcPlugin(ctx: Context, config: DesktopIpcPluginConfig): 
         isPackaged: app.isPackaged,
         resourcesPath: process.resourcesPath,
         appRoot: app.getAppPath(),
+      }),
+      bundledNodeBin: resolveBundledNodeBinPath({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appRoot: app.getAppPath(),
+        env: shellEnv,
+      }),
+      orchesEntry: resolveBundledOrchesEntryPath({
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appRoot: app.getAppPath(),
+        env: shellEnv,
       }),
       orchesBin: resolveBundledOrchesBinPath({
         isPackaged: app.isPackaged,

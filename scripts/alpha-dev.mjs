@@ -120,8 +120,8 @@ Targets / 支持目标:
   server [args...]        Run alpha/server-alpha uvicorn on http://127.0.0.1:18081
                           启动 Alpha 控制面服务端（AA_CONTROL_CHANNEL=alpha，端口 18081，不与 Stable 8080 冲突）
 
-  orches [args...]        Run alpha/orches-cli-alpha via 'go run ./cmd/orches --alpha ...'
-                          以 Alpha 通道运行 Go 原生 Orches CLI（隔离状态目录与本机连接）
+  orches [args...]        Run TS Orches CLI from alpha/connector-alpha via standard Node (--alpha ...)
+                          以 Alpha 通道运行 TS Orches CLI（隔离状态目录与本机连接）
 
   android [device]        Build & install alpha/android-alpha Debug APK (dev.agentsanywhere.v3.alpha)
                           构建并安装 Alpha Android 调试包（与正式版并存；支持 --skip-web 跳过嵌入包构建）
@@ -174,7 +174,6 @@ function runDesktop(args) {
     AA_DESKTOP_WEB_SRC: process.env.AA_DESKTOP_WEB_SRC || path.join(REPO_ROOT, "alpha", "web-alpha"),
     AA_DESKTOP_CONNECTOR_SRC:
       process.env.AA_DESKTOP_CONNECTOR_SRC || path.join(REPO_ROOT, "alpha", "connector-alpha"),
-    AA_ORCHES_SRC: process.env.AA_ORCHES_SRC || path.join(REPO_ROOT, "alpha", "orches-cli-alpha"),
     AA_CODEX_BRIDGE_SRC:
       process.env.AA_CODEX_BRIDGE_SRC || path.join(REPO_ROOT, "alpha", "codex-bridge-alpha"),
   });
@@ -244,14 +243,23 @@ function runServer(args) {
 }
 
 function runOrches(args) {
-  const dir = assertAlphaDir("alpha/orches-cli-alpha");
+  const dir = assertAlphaDir("alpha/connector-alpha");
+  const rebuild = args.includes("--rebuild");
+  const passthrough = args.filter((a) => a !== "--rebuild");
   const env = cleanBaseEnv({
     AA_CHANNEL: "alpha",
     AA_CONNECTOR_DATA_DIR: process.env.AA_ALPHA_CONNECTOR_DATA_DIR || ALPHA_CONNECTOR_DATA_DIR,
   });
-  const hasAlphaFlag = args.includes("--alpha") || args.some((a) => a.startsWith("--channel"));
-  const goArgs = ["run", "./cmd/orches", ...(hasAlphaFlag ? args : ["--alpha", ...args])];
-  runStreaming("go", goArgs, { cwd: dir, env });
+  if (!fs.existsSync(path.join(dir, "node_modules"))) {
+    runSyncOrFail(corepackCommand(), ["yarn", "install"], { cwd: dir, env });
+  }
+  const entry = path.join(dir, "dist", "src", "orches-cli.js");
+  if (rebuild || !fs.existsSync(entry)) {
+    runSyncOrFail(corepackCommand(), ["yarn", "build"], { cwd: dir, env });
+  }
+  const hasAlphaFlag = passthrough.includes("--alpha") || passthrough.some((a) => a.startsWith("--channel"));
+  const nodeArgs = [entry, ...(hasAlphaFlag ? passthrough : ["--alpha", ...passthrough])];
+  runStreaming(process.execPath, nodeArgs, { cwd: dir, env });
 }
 
 function runAndroid(args) {

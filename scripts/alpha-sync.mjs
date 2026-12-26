@@ -38,10 +38,15 @@ export const MODULE_MAP = Object.freeze({
   desktop: Object.freeze({ stable: "desktop-v3", alpha: "alpha/desktop-alpha" }),
   ios: Object.freeze({ stable: "ios-v3", alpha: "alpha/ios-alpha" }),
   android: Object.freeze({ stable: "android-v3", alpha: "alpha/android-alpha" }),
-  orches: Object.freeze({ stable: "orches-cli", alpha: "alpha/orches-cli-alpha" }),
   "codex-bridge": Object.freeze({ stable: "codex-bridge", alpha: "alpha/codex-bridge-alpha" }),
   contracts: Object.freeze({ stable: "contracts", alpha: "alpha/contracts" }),
 });
+
+/**
+ * Alpha modules intentionally retired (no longer mirrored under `alpha/`, while their Stable
+ * counterparts may still exist during transition).
+ */
+export const RETIRED_ALPHA_MODULES = Object.freeze(["orches"]);
 
 export const MODULE_NAMES = Object.freeze(Object.keys(MODULE_MAP));
 
@@ -56,7 +61,6 @@ export const PROTECTED_IDENTITY_FILES = Object.freeze({
   desktop: Object.freeze(["src/main/channel.ts", "package.json", "config.json"]),
   ios: Object.freeze(["Config/Channel.xcconfig"]),
   android: Object.freeze(["channel.properties"]),
-  orches: Object.freeze(["internal/config/channel.go"]),
   "codex-bridge": Object.freeze([]),
   contracts: Object.freeze([]),
 });
@@ -1642,13 +1646,6 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
         if (kv.get(k) !== expected) {
           errors.push(`${rel}: expected ${k}=${expected}, found ${JSON.stringify(kv.get(k))}`);
         }
-      }
-    });
-
-    checkAlphaFile("orches", "internal/config/channel.go", (content, rel) => {
-      const val = readGoConstString(content, "DefaultChannel");
-      if (val !== "alpha") {
-        errors.push(`${rel}: expected DefaultChannel = "alpha", found ${JSON.stringify(val)}`);
       }
     });
   }
