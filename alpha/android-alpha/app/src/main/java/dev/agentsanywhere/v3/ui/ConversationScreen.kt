@@ -69,7 +69,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalConversationStore
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.bridge.ConversationBottomInsetPolicy
 import dev.agentsanywhere.v3.bridge.ImeGlideAction
@@ -129,7 +134,6 @@ import kotlin.math.abs
  */
 @Composable
 fun ConversationScreen(
-    state: AppState,
     deviceId: String,
     sessionId: String,
     isSplitLayout: Boolean,
@@ -137,13 +141,19 @@ fun ConversationScreen(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
+    val conversation = LocalConversationStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val density = LocalDensity.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val hostView = LocalView.current
-    val bridge = state.webPool.main
+    val bridge = assembly.webPool.main
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val restingBottomSafe = rememberRestingBottomSafeInset()
@@ -169,7 +179,7 @@ fun ConversationScreen(
     val pendingLayoutSyncRef = remember { arrayOfNulls<Runnable>(1) }
     val pendingImeWatchdogRef = remember { arrayOfNulls<Runnable>(1) }
     val pendingImeEndRef = remember { arrayOfNulls<Runnable>(1) }
-    var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
+    var isTodoExpanded by remember(sessionId, navigation.debugTodoExpanded) { mutableStateOf(navigation.debugTodoExpanded) }
 
     val latestHostView = remember { mutableStateOf(hostView) }
     latestHostView.value = hostView
@@ -187,7 +197,7 @@ fun ConversationScreen(
             floatingPopoverHeightDp = composerPopoverDpState.floatValue,
             minFloorDp = restingBottomInsetFloorDp,
         )
-        val forecastFloor = restingBottomInsetFloorDp + (if (state.activeQueued.isNotEmpty()) 56f else 0f)
+        val forecastFloor = restingBottomInsetFloorDp + (if (conversation.activeQueued.isNotEmpty()) 56f else 0f)
         return bridge.effectiveConversationBottomInsetDp(
             measuredChromeDp = measured,
             restingCollapsedChromeDp = forecastFloor,
@@ -485,10 +495,10 @@ fun ConversationScreen(
         headerHeight,
         statusTop,
         config.fontScale,
-        state.chatFontSize,
-        state.chatDetail,
-        state.subagentDetail,
-        state.sendWhileRunning,
+        settings.chatFontSize,
+        settings.chatDetail,
+        settings.subagentDetail,
+        settings.sendWhileRunning,
         reduceMotion,
         bridge.isReady,
     ) {
@@ -500,52 +510,52 @@ fun ConversationScreen(
             bottomDp = imeGlideEngine.committedCssBottomDp,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
                 systemFontScale = config.fontScale,
-                multiplier = state.chatFontScaleMultiplier,
+                multiplier = settings.chatFontScaleMultiplier,
             ),
             reduceMotion = reduceMotion,
             highContrast = false,
         )
         if (bridge.isReady) {
             bridge.setSafeTop(statusTop.value)
-            bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
+            bridge.send(NativeToWebMessage.ChromePrefs(assembly.bridgeCoordinator.chromePrefsPayload()))
         }
     }
 
     // Watch checklist slot when Todo card expands
-    val checklistSlotId = state.primaryChecklistSlot?.id
+    val checklistSlotId = conversation.primaryChecklistSlot?.id
     LaunchedEffect(isTodoExpanded, checklistSlotId) {
         if (isTodoExpanded && checklistSlotId != null) {
-            state.startWatchingTodoSlot(checklistSlotId)
+            assembly.conversationRuntime.startWatchingTodoSlot(checklistSlotId)
         } else {
-            state.stopWatchingTodoSlot()
+            assembly.conversationRuntime.stopWatchingTodoSlot()
         }
     }
-    LaunchedEffect(state.showsTodoPill) {
-        if (!state.showsTodoPill && isTodoExpanded) isTodoExpanded = false
+    LaunchedEffect(conversation.showsTodoPill) {
+        if (!conversation.showsTodoPill && isTodoExpanded) isTodoExpanded = false
     }
 
-    val device = state.devices.firstOrNull { it.id == deviceId }
-    val session = state.activeSession
-    val summary = state.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
+    val device = workspace.devices.firstOrNull { it.id == deviceId }
+    val session = conversation.activeSession
+    val summary = workspace.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
     val title = SessionTitles.conversationTitle(session?.title, summary?.title)?.takeIf { it.isNotBlank() } ?: "对话"
     val agentId = session?.agent?.id?.takeIf { it.isNotBlank() } ?: summary?.agent?.takeIf { it.isNotBlank() }
     val resolvedAgentName = session?.agent?.title?.takeIf { it.isNotBlank() }
         ?: agentId?.let { agentDisplayName(it, null) }
     val agentLabel = resolvedAgentName ?: "Agent"
-    val deviceSwatchColor = semanticDeviceColor(deviceId, state.resolveDeviceColor(deviceId))
-    val isEncrypted = state.tunnelPool.requiresE2ee(deviceId) || device?.modeHint == "encrypted"
-    val isPaired = state.isDevicePaired(deviceId)
-    val isDeviceNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
-    val isDeviceDowngraded = device != null && state.isDeviceDowngraded(device)
+    val deviceSwatchColor = semanticDeviceColor(deviceId, assembly.deviceTopology.resolveDeviceColor(deviceId))
+    val isEncrypted = kernel.tunnels.requiresE2ee(deviceId) || device?.modeHint == "encrypted"
+    val isPaired = assembly.deviceTopology.isDevicePaired(deviceId)
+    val isDeviceNormalDowngraded = device != null && assembly.deviceTopology.isDeviceNormalDowngraded(device)
+    val isDeviceDowngraded = device != null && assembly.deviceTopology.isDeviceDowngraded(device)
     val isUnpairedEncrypted = isEncrypted && !isPaired
     val isRunning = session?.status == "running" || summary?.state == "running"
-    val isDeviceOnline = if (device != null) device.presence == "online" else !state.devicesLoaded
-    val effectiveSyncPhase = state.debugSyncPhaseOverride ?: state.activeConversationSyncPhase
-    val showsOfflineCachedNotice = !isDeviceOnline || state.activeConversationStale
+    val isDeviceOnline = if (device != null) device.presence == "online" else !workspace.devicesLoaded
+    val effectiveSyncPhase = conversation.debugSyncPhaseOverride ?: conversation.activeConversationSyncPhase
+    val showsOfflineCachedNotice = !isDeviceOnline || conversation.activeConversationStale
     val isOffline = showsOfflineCachedNotice
 
-    val blockingInteraction = if (isOffline) null else state.activeInteractions.firstOrNull { it.blocking }
-    val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else state.activeInteractions.firstOrNull { !it.blocking }
+    val blockingInteraction = if (isOffline) null else conversation.activeInteractions.firstOrNull { it.blocking }
+    val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else conversation.activeInteractions.firstOrNull { !it.blocking }
     // Decouple ApprovalDock `canInteract` from `canSend` (1:1 with iOS `ConversationModel.canInteract`):
     // AAP v0.1 `SessionCapabilities` has no standard `"interact"` key, so absent `"interact"` defaults to enabled.
     val canInteract = ComposerSessionAccess.canInteract(
@@ -556,7 +566,7 @@ fun ConversationScreen(
     )
     val canQueue = session?.capabilityAvailable("queue") ?: true
     val canSteer = session?.capabilityAvailable("steer") ?: false
-    val isWaitingInteraction = session?.status == "waiting_interaction" || state.activeInteractions.isNotEmpty()
+    val isWaitingInteraction = session?.status == "waiting_interaction" || conversation.activeInteractions.isNotEmpty()
     val isSessionReadOnly = ComposerSessionAccess.isSessionReadOnly(
         session = session,
         isRunning = isRunning,
@@ -590,7 +600,7 @@ fun ConversationScreen(
     val isPinned = summary?.pinned == true
     val isHidden = summary?.archived == true
     val canHide = isDeviceOnline && (!isEncrypted || isPaired)
-    val isLivePinned = state.isLiveUpdatePinned(deviceId, sessionId)
+    val isLivePinned = settings.isLiveUpdatePinned(deviceId, sessionId)
     var moreBtnAnchor by remember { mutableStateOf(Rect.Zero) }
     val haptics = LocalHapticFeedback.current
 
@@ -667,7 +677,7 @@ fun ConversationScreen(
                                             isRunning -> "正在处理任务"
                                             else -> null
                                         }
-                                        val sub = listOfNotNull(agentLabel, state.resolveDeviceName(deviceId), statusText).joinToString(" · ")
+                                        val sub = listOfNotNull(agentLabel, assembly.deviceTopology.resolveDeviceName(deviceId), statusText).joinToString(" · ")
                                         UIKitText(sub, font = UIKitFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                     }
                                 }
@@ -681,7 +691,7 @@ fun ConversationScreen(
                                     iconSize = 19.dp,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.openPanelSheet(tab = "restore")
+                                        navigation.openPanelSheet(tab = "restore")
                                     },
                                 )
                                 GlassToolbarAction(
@@ -692,54 +702,54 @@ fun ConversationScreen(
                                     modifier = Modifier.onGloballyPositioned { moreBtnAnchor = it.boundsInRoot() },
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.activeMenu = MenuRequest(
+                                        navigation.activeMenu = MenuRequest(
                                             anchor = moreBtnAnchor,
                                             alignEnd = true,
                                             items = listOf(
                                                 MenuItem("重命名", "Pencil", enabled = canRename) {
-                                                    state.openRenameConversationPrompt(deviceId, sessionId, title)
+                                                    navigation.openRenameConversationPrompt(deviceId, sessionId, title)
                                                 },
                                                 MenuItem(if (isPinned) "取消置顶" else "置顶", if (isPinned) "PinOff" else "Pin") {
-                                                    state.togglePinSession(deviceId, sessionId, !isPinned)
+                                                    assembly.sidebarProjection.togglePinSession(deviceId, sessionId, !isPinned)
                                                 },
                                                 MenuItem(
                                                     if (isLivePinned) "取消固定实时通知" else "固定到实时通知",
                                                     if (isLivePinned) "BellOff" else "Bell",
                                                 ) {
-                                                    state.togglePinLiveUpdate(deviceId, sessionId)
+                                                    settings.togglePinLiveUpdate(deviceId, sessionId)
                                                 },
                                                 MenuItem("分叉", "GitFork", enabled = canFork) {
-                                                    state.forkActiveSession()
+                                                    assembly.conversationActions.forkActiveSession()
                                                 },
                                                 MenuItem(
                                                     if (canCompact) "压缩上下文" else "此 Agent 不支持压缩上下文",
                                                     "Shrink",
                                                     enabled = canCompact,
                                                 ) {
-                                                    state.compactActiveContext()
+                                                    assembly.conversationActions.compactActiveContext()
                                                 },
                                                 MenuItem(
                                                     if (isRunning) "停止会话后可重载" else "重载",
                                                     "RefreshCw",
                                                     enabled = canReload,
                                                 ) {
-                                                    state.reloadActiveSession()
+                                                    assembly.conversationActions.reloadActiveSession()
                                                 },
                                                 MenuItem("详情", "Info", divider = true) {
-                                                    state.sessionDetailsOpen = true
+                                                    navigation.sessionDetailsOpen = true
                                                 },
                                                 MenuItem("复制对话 ID", "Copy") {
-                                                    state.copyToClipboard(sessionId)
-                                                    state.showToast("已复制对话 ID", "success")
+                                                    assembly.bridgeCoordinator.copyToClipboard(sessionId)
+                                                    navigation.showToast("已复制对话 ID", "success")
                                                 },
                                                 MenuItem("导出上下文", "FileOutput") {
-                                                    state.exportContextOpen = true
+                                                    navigation.exportContextOpen = true
                                                 },
                                                 MenuItem("导出已加载的消息 (JSON)", "Download") {
-                                                    state.exportLoadedMessagesJson()
+                                                    assembly.conversationActions.exportLoadedMessagesJson()
                                                 },
                                                 MenuItem("打开设备", "Laptop") {
-                                                    state.openDevice(deviceId)
+                                                    navigation.openDevice(deviceId)
                                                 },
                                                 MenuItem(
                                                     if (isHidden) "恢复显示" else "隐藏对话",
@@ -748,9 +758,9 @@ fun ConversationScreen(
                                                     enabled = canHide,
                                                 ) {
                                                     if (isHidden) {
-                                                        state.restoreSession(deviceId, sessionId, restorePinned = isPinned)
+                                                        assembly.sidebarProjection.restoreSession(deviceId, sessionId, restorePinned = isPinned)
                                                     } else {
-                                                        state.hideSession(deviceId, sessionId)
+                                                        assembly.sidebarProjection.hideSession(deviceId, sessionId)
                                                     }
                                                 },
                                             ),
@@ -765,8 +775,8 @@ fun ConversationScreen(
                     // Floats directly 8dp beneath the TopBar; Reconnecting and Syncing share ONE persistent glass
                     // capsule node so width animates smoothly, spinner rotation never resets, text crossfades,
                     // and Retry button fades cleanly in/out.
-                    val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
-                    val bannerError = state.activeConversationErrorBanner
+                    val isNormalDowngraded = device != null && assembly.deviceTopology.isDeviceNormalDowngraded(device)
+                    val bannerError = conversation.activeConversationErrorBanner
                     val activeBannerKind = when {
                         isNormalDowngraded -> 4
                         bannerError != null -> 1
@@ -827,7 +837,7 @@ fun ConversationScreen(
                                         maxLines = 1,
                                         modifier = Modifier.pressable(Press.Dim) {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            state.requestNormalFallbackConfirm(deviceId)
+                                            assembly.deviceTrust.requestNormalFallbackConfirm(deviceId)
                                         },
                                     )
                                 }
@@ -845,7 +855,7 @@ fun ConversationScreen(
                                         maxLines = 2,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    Box(Modifier.pressable(Press.Dim) { state.activeConversationErrorBanner = null }) {
+                                    Box(Modifier.pressable(Press.Dim) { conversation.activeConversationErrorBanner = null }) {
                                         UIKitSymbol("X", size = 14.dp, tint = c.controlSecondaryLabel)
                                     }
                                 }
@@ -901,7 +911,7 @@ fun ConversationScreen(
                                             color = c.controlSecondaryLabel,
                                             modifier = Modifier.pressable(Press.Dim) {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                state.reconnectActiveConversation(force = true)
+                                                assembly.conversationRuntime.reconnectActiveConversation(force = true)
                                             },
                                         )
                                     }
@@ -938,15 +948,15 @@ fun ConversationScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ConversationFloatingPillRow(
-                    showsTodo = state.showsTodoPill,
-                    progress = state.checklistProgress,
-                    entries = state.activeTodoEntries,
-                    isLoadingTodo = state.activeTodoLoading,
-                    todoError = state.activeTodoError,
-                    showsScrollToBottom = !bridge.atBottom || state.debugForceScrollToBottom,
+                    showsTodo = conversation.showsTodoPill,
+                    progress = conversation.checklistProgress,
+                    entries = conversation.activeTodoEntries,
+                    isLoadingTodo = conversation.activeTodoLoading,
+                    todoError = conversation.activeTodoError,
+                    showsScrollToBottom = !bridge.atBottom || navigation.debugForceScrollToBottom,
                     isTodoExpanded = isTodoExpanded,
                     onToggleTodoExpanded = { isTodoExpanded = !isTodoExpanded },
-                    onRetryTodo = { checklistSlotId?.let { state.startWatchingTodoSlot(it) } },
+                    onRetryTodo = { checklistSlotId?.let { assembly.conversationRuntime.startWatchingTodoSlot(it) } },
                     onScrollToBottom = { bridge.scrollToBottom() },
                 )
 
@@ -972,35 +982,35 @@ fun ConversationScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (state.activeQueued.isNotEmpty()) {
+                    if (conversation.activeQueued.isNotEmpty()) {
                         QueuedMessageBar(
-                            items = state.activeQueued,
+                            items = conversation.activeQueued,
                             canSteer = canSteer,
-                            onSteer = { state.promoteQueued(it.id, "steer") },
-                            onEdit = { state.recallQueuedForEdit(it) },
-                            onCancel = { state.cancelQueued(it.id) },
+                            onSteer = { assembly.conversationActions.promoteQueued(it.id, "steer") },
+                            onEdit = { assembly.conversationActions.recallQueuedForEdit(it) },
+                            onCancel = { assembly.conversationActions.cancelQueued(it.id) },
                             onCopy = {
-                                state.copyToClipboard(it)
-                                state.showToast("已复制")
+                                assembly.bridgeCoordinator.copyToClipboard(it)
+                                navigation.showToast("已复制")
                             },
-                            onOpenMenu = { state.activeMenu = it },
+                            onOpenMenu = { navigation.activeMenu = it },
                         )
                     }
 
                     if (nonBlockingInteraction != null) {
                         ApprovalDock(
                             interaction = nonBlockingInteraction,
-                            toolContext = state.toolContextFor(nonBlockingInteraction),
+                            toolContext = assembly.conversationRuntime.toolContextFor(nonBlockingInteraction),
                             agentLabel = agentLabel,
-                            totalCount = state.activeInteractions.size,
+                            totalCount = conversation.activeInteractions.size,
                             isBlocking = false,
                             enabled = canInteract,
-                            onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
+                            onInteract = { id, actId, input -> assembly.conversationActions.respondInteraction(id, actId, input) },
                             onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
-                            onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
+                            onOpenSlot = { slotId -> navigation.openPanelSheet(tab = "subagent", slotId = slotId) },
                             onCopy = {
-                                state.copyToClipboard(it)
-                                state.showToast("已复制命令")
+                                assembly.bridgeCoordinator.copyToClipboard(it)
+                                navigation.showToast("已复制命令")
                             },
                         )
                     }
@@ -1018,36 +1028,36 @@ fun ConversationScreen(
                         if (blocking != null) {
                             ApprovalDock(
                                 interaction = blocking,
-                                toolContext = state.toolContextFor(blocking),
+                                toolContext = assembly.conversationRuntime.toolContextFor(blocking),
                                 agentLabel = agentLabel,
-                                totalCount = state.activeInteractions.size,
+                                totalCount = conversation.activeInteractions.size,
                                 isBlocking = true,
                                 enabled = canInteract,
-                                onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
+                                onInteract = { id, actId, input -> assembly.conversationActions.respondInteraction(id, actId, input) },
                                 onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
-                                onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
+                                onOpenSlot = { slotId -> navigation.openPanelSheet(tab = "subagent", slotId = slotId) },
                                 onCopy = {
-                                    state.copyToClipboard(it)
-                                    state.showToast("已复制命令")
+                                    assembly.bridgeCoordinator.copyToClipboard(it)
+                                    navigation.showToast("已复制命令")
                                 },
                             )
                         } else if (session?.isProviderUnavailable == true && session.providerLock != null) {
                             ProviderLockedBar(
                                 agentLabel = agentLabel,
                                 lock = session.providerLock!!,
-                                continuing = state.isContinuingWithProvider,
+                                continuing = conversation.isContinuingWithProvider,
                                 enabled = !isOffline && !isDeviceDowngraded && !isUnpairedEncrypted,
-                                onOpenMenu = { req -> state.activeMenu = req },
+                                onOpenMenu = { req -> navigation.activeMenu = req },
                                 onContinue = { providerId, providerName ->
-                                    state.continueActiveSessionWithProvider(providerId, providerName)
+                                    assembly.conversationActions.continueActiveSessionWithProvider(providerId, providerName)
                                 },
                             )
                         } else {
                             Composer(
                                 agentLabel = agentLabel,
                                 running = isRunning,
-                                sending = state.isSendingMessage,
-                                uploading = state.isUploadingAttachment,
+                                sending = conversation.isSendingMessage,
+                                uploading = conversation.isUploadingAttachment,
                                 disabled = composerDisabled,
                                 placeholderCandidates = composerPlaceholderCandidates,
                                 disabledPlaceholder = composerDisabledPlaceholder,
@@ -1058,32 +1068,31 @@ fun ConversationScreen(
                                 selections = session?.selections.orEmpty(),
                                 commands = session?.commands.orEmpty(),
                                 usage = session?.usage,
-                                recalledDraft = state.pendingRecalledDraft,
-                                onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
-                                pickedAttachments = state.pendingPickedAttachments,
-                                onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
-                                onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
+                                recalledDraft = conversation.pendingRecalledDraft,
+                                onConsumeRecalledDraft = { conversation.pendingRecalledDraft = null },
+                                pickedAttachments = conversation.pendingPickedAttachments,
+                                onConsumePickedAttachments = { conversation.pendingPickedAttachments = emptyList() },
+                                onSend = { text, atts, delivery -> assembly.conversationActions.sendMessage(text, atts, delivery) },
                                 onBeforeSend = { bridge.beginSendFollowToBottom() },
                                 onSendWithRestore = { text, atts, delivery, restore ->
-                                    state.sendMessage(text, atts, delivery, restoreOnFailure = restore)
+                                    assembly.conversationActions.sendMessage(text, atts, delivery, restoreOnFailure = restore)
                                 },
-                                onInterrupt = { state.interruptActiveTurn() },
+                                onInterrupt = { assembly.conversationActions.interruptActiveTurn() },
                                 onPickPhotos = onPickPhotos,
                                 onPickFiles = onPickFiles,
                                 onSearchWorkspaceFiles = { q ->
                                     val cwd = session?.cwd.orEmpty()
-                                    if (cwd.isBlank()) emptyList() else state.searchDeviceFiles(deviceId, cwd, q)
+                                    if (cwd.isBlank()) emptyList() else assembly.deviceRpcActions.searchDeviceFiles(deviceId, cwd, q)
                                 },
-                                onUpdateSelection = { selId, upd -> state.updateSelection(selId, upd) },
-                                onExecuteSlashCommand = { cmd, args -> state.executeSlashCommand(cmd, args) },
-                                onCompactContext = { state.compactActiveContext() },
+                                onUpdateSelection = { selId, upd -> assembly.conversationActions.updateSelection(selId, upd) },
+                                onExecuteSlashCommand = { cmd, args -> assembly.conversationActions.executeSlashCommand(cmd, args) },
+                                onCompactContext = { assembly.conversationActions.compactActiveContext() },
                                 onFloatingPopoverHeightDp = { h ->
                                     if (abs(composerPopoverDpState.floatValue - h) >= 0.5f) {
                                         composerPopoverDpState.floatValue = h
                                         scheduleLayoutSync()
                                     }
                                 },
-                                state = state,
                                 deviceId = deviceId,
                                 sessionId = sessionId,
                                 agentId = session?.agent?.id,
@@ -1121,24 +1130,25 @@ fun ConversationScreen(
  */
 @Composable
 fun ConversationPanelSheet(
-    state: AppState,
     panel: PanelSheetState?,
 ) {
+    val assembly = LocalAppShell.current
+    val settings = LocalSettingsStore.current
     val visible = panel != null
     ModalSheet(
         visible = visible,
-        onDismiss = { state.closePanelSheet() },
+        onDismiss = { assembly.bridgeCoordinator.closePanelSheet() },
         allowsLarge = true,
         allowsMedium = true,
         tabletWide = true,
         opaqueCanvas = true,
         showGrabberHeader = false,
-        initialLarge = state.panelSheetPrefersLarge,
-        onDetentChanged = { state.updatePanelSheetPrefersLarge(it) },
+        initialLarge = settings.panelSheetPrefersLarge,
+        onDetentChanged = { settings.updatePanelSheetPrefersLarge(it) },
     ) {
         val current = panel ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
-        val sheetBridge = rememberDeferredSheetBridge(state, current.deviceId, current.sessionId)
+        val sheetBridge = rememberDeferredSheetBridge(current.deviceId, current.sessionId)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
         val density = LocalDensity.current
@@ -1163,7 +1173,7 @@ fun ConversationPanelSheet(
         val panelTabHeightDp = UIKitMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
         LaunchedEffect(sheetBridge, current) {
-            sheetBridge?.navigate(state.panelBridgeRoute(current))
+            sheetBridge?.navigate(assembly.bridgeCoordinator.panelBridgeRoute(current))
         }
 
         LaunchedEffect(
@@ -1174,9 +1184,9 @@ fun ConversationPanelSheet(
             isTabletFloatingCard,
             showTerminalExtraKeys,
             panelTopDp,
-            state.chatDetail,
-            state.subagentDetail,
-            state.sendWhileRunning,
+            settings.chatDetail,
+            settings.subagentDetail,
+            settings.sendWhileRunning,
             sheetBridge?.isReady,
         ) {
             val bridge = sheetBridge ?: return@LaunchedEffect
@@ -1196,7 +1206,7 @@ fun ConversationPanelSheet(
                     highContrast = false,
                 )
                 if (bridge.isReady) {
-                    bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
+                    bridge.send(NativeToWebMessage.ChromePrefs(assembly.bridgeCoordinator.chromePrefsPayload()))
                     bridge.setPanelHeaderMetrics(
                         topDp = panelTopDp,
                         heightDp = panelTabHeightDp,
@@ -1248,7 +1258,7 @@ fun ConversationPanelSheet(
                     GlassToolbarAction("xmark", "关闭面板", interaction) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         notifyDismissing?.invoke()
-                        state.closePanelSheet()
+                        assembly.bridgeCoordinator.closePanelSheet()
                     }
                 }
             }

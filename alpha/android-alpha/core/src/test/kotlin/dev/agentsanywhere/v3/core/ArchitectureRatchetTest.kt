@@ -10,8 +10,8 @@ import kotlin.test.assertTrue
  *
  * - No NEW Kotlin source file under `src/main` may exceed [NEW_FILE_MAX_LINES] (1,000 lines).
  * - Pre-existing legacy files > 1,000 lines are frozen at their current ceilings below and
- *   must only ratchet downward as responsibilities (starting with `AppState.kt` →
- *   Auth / Topology / Connection / Projection) are extracted into focused modules.
+ *   must only ratchet downward as responsibilities (following the permanent retirement of
+ *   the legacy god-object shell) are extracted into focused modules.
  * - Explicitly asserts a non-empty scan set (no vacuous guard tests).
  */
 class ArchitectureRatchetTest {
@@ -244,7 +244,7 @@ class ArchitectureRatchetTest {
             ) {
                 observedComposerDraftStore = true
             }
-            if (stripped.contains("DomainKeys.localConfig") || stripped.contains("localConfigService")) {
+            if (stripped.contains("DomainKeys.localConfig") || stripped.contains("kernel.localConfig")) {
                 observedDomainKeyMount = true
             }
             if (statePrefsRegex.containsMatchIn(stripped)) {
@@ -390,7 +390,7 @@ class ArchitectureRatchetTest {
     /**
      * Gate 2 (Default-Constructor Bypass Gate): Core business files must NEVER instantiate
      * default HTTP clients, system clocks, or read `System.getenv()` implicitly.
-     * Platform roots (`AppState`) compose real drivers and inject them explicitly.
+     * Platform roots (`AppShellAssembly`) compose real drivers and inject them explicitly.
      */
     @Test
     fun coreDefaultConstructorBypassGateHolds() {
@@ -543,8 +543,8 @@ class ArchitectureRatchetTest {
     }
 
     /**
-     * Wave A Boundary Gate: `App.kt`, `AppState.kt`, `ui/` views, and all non-driver `:app` files
-     * must NEVER touch `ConnectivityManager`, `ProcessLifecycleOwner`, `NsdManager`, or
+     * Wave A Boundary Gate: `App.kt`, `AppShellAssembly.kt`, `ui/` views, and all non-driver `:app`
+     * files must NEVER touch `ConnectivityManager`, `ProcessLifecycleOwner`, `NsdManager`, or
      * `LanNsdDiscovery` directly — route through Layer 2 `AppRuntimeService` & `LanDiscoveryService`.
      */
     @Test
@@ -589,7 +589,7 @@ class ArchitectureRatchetTest {
             ) {
                 observedPeripheralLanDiscoveryUsage = true
             }
-            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" &&
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppShellAssembly.kt" &&
                 stripped.contains("AppRuntimeWiring.attach")
             ) {
                 observedAppRuntimeWiring = true
@@ -630,7 +630,7 @@ class ArchitectureRatchetTest {
         )
         assertTrue(
             observedAppRuntimeWiring,
-            "Guard must observe AppState.kt wiring AppRuntimeWiring.attach (non-vacuous check)",
+            "Guard must observe AppShellAssembly.kt wiring AppRuntimeWiring.attach (non-vacuous check)",
         )
         assertTrue(
             violations.isEmpty(),
@@ -639,7 +639,7 @@ class ArchitectureRatchetTest {
     }
 
     /**
-     * Wave B-1 Boundary Gate: Android app shell (`AppState`, `AppStateAccountLifecycleHost`, etc.)
+     * Wave B-1 Boundary Gate: Android app shell (`AppShellAssembly`, thin UI Stores, etc.)
      * must route offline caches through Layer 2 `PeripheralKeys.cacheStorage` /
      * `AndroidFileCacheStorageService` instead of instantiating legacy `FileCacheStore(...)` directly.
      */
@@ -661,15 +661,21 @@ class ArchitectureRatchetTest {
 
         val violations = mutableListOf<String>()
         var observedCacheDriverMount = false
+        var observedWorkspaceCacheStore = false
         var observedEngineAccountResources = false
 
         for (file in appFiles) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val stripped = stripKotlinComments(file.readText())
-            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt") {
-                if (stripped.contains("AndroidFileCacheStorageService") && stripped.contains("kernel.accountCacheStore(")) {
-                    observedCacheDriverMount = true
-                }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppShellAssembly.kt" &&
+                stripped.contains("AndroidFileCacheStorageService")
+            ) {
+                observedCacheDriverMount = true
+            }
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/stores/WorkspaceStore.kt" &&
+                stripped.contains("kernel.accountCacheStore(")
+            ) {
+                observedWorkspaceCacheStore = true
             }
             if (directFileCacheStoreRegex.containsMatchIn(stripped) && rel !in allowedFileCacheStoreDecl) {
                 violations += "$rel: forbidden direct FileCacheStore(...) instantiation — route via AppKernel / peripheralServices.cacheStorage"
@@ -687,7 +693,11 @@ class ArchitectureRatchetTest {
 
         assertTrue(
             observedCacheDriverMount,
-            "Guard must observe AppState.kt injecting AndroidFileCacheStorageService into AppKernel and calling kernel.accountCacheStore(...)",
+            "Guard must observe AppShellAssembly.kt injecting AndroidFileCacheStorageService into AppKernel",
+        )
+        assertTrue(
+            observedWorkspaceCacheStore,
+            "Guard must observe WorkspaceStore.kt resolving account cache via kernel.accountCacheStore(...)",
         )
         assertTrue(
             observedEngineAccountResources,
@@ -700,8 +710,8 @@ class ArchitectureRatchetTest {
     }
 
     /**
-     * Wave B-2 Boundary Gate: Android app shell (`AppState`, coordinators, settings pages) must
-     * route OS notifications, local dedup, Live Updates, and push-token observation through
+     * Wave B-2 Boundary Gate: Android app shell (`AppShellAssembly`, coordinators, settings pages)
+     * must route OS notifications, local dedup, Live Updates, and push-token observation through
      * Layer 2 `PeripheralKeys.notification` / `AndroidNotificationService` (never touching
      * `NotificationManagerCompat` or calling `liveUpdates.*` directly outside platform drivers).
      * Cold-process `AAJPushMessageReceiver` and `LiveUpdateManager` / `LiveKeepAliveService`
@@ -719,7 +729,7 @@ class ArchitectureRatchetTest {
         assertTrue(appFiles.size > 30, "Expected > 30 Android :app Kotlin files, found ${appFiles.size}")
 
         val auditedShellFiles = setOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/AppShellAssembly.kt",
             "app/src/main/java/dev/agentsanywhere/v3/stores/NavigationStore.kt",
             "app/src/main/java/dev/agentsanywhere/v3/stores/WorkspaceStore.kt",
             "app/src/main/java/dev/agentsanywhere/v3/stores/SettingsStore.kt",
@@ -744,9 +754,9 @@ class ArchitectureRatchetTest {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val stripped = stripKotlinComments(file.readText())
 
-            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" &&
+            if (rel == "app/src/main/java/dev/agentsanywhere/v3/AppShellAssembly.kt" &&
                 stripped.contains("AndroidNotificationService(") &&
-                stripped.contains("kernel.peripherals.notification")
+                stripped.contains("AppKernel(")
             ) {
                 observedDriverMount = true
             }
@@ -786,7 +796,7 @@ class ArchitectureRatchetTest {
         )
         assertTrue(
             observedDriverMount,
-            "Guard must observe AppState.kt injecting AndroidNotificationService into AppKernel and exposing kernel.peripherals.notification",
+            "Guard must observe AppShellAssembly.kt injecting AndroidNotificationService into AppKernel",
         )
         assertTrue(
             observedBridgePeripheralLookup,
@@ -803,15 +813,16 @@ class ArchitectureRatchetTest {
     }
 
     /**
-     * Gate 5 (AppKernel Assembly & Shell Line-Count Ratchet Gate):
+     * Gate 5 (AppKernel Assembly & Permanent `AppState` Retirement Gate — Wave C-4b-2):
      * - `core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt` MUST exist in `:core`
      *   and be the SOLE production owner calling `mountPeripheralServices(...)` and
      *   `mountCoreDomainServices(...)`.
-     * - `:app` shell files (including `AppState.kt`) MUST NEVER directly invoke
-     *   `mountPeripheralServices(`, `mountCoreDomainServices(`, `AccountSessionService(`,
-     *   `DeviceTopologyService(`, `WorkspaceSyncService(`, or `ConversationSyncService(`.
-     * - `AppState.kt` line count MUST stay at or below the monotonically ratcheted ceiling
-     *   (1,790 in Wave C-1, strictly below pre-Wave-C baseline 1,798; target ≤ 400 by Wave C-4).
+     * - `:app` shell files MUST NEVER directly instantiate Core services/engines.
+     * - `AppState.kt`, `AppStateDeviceTrustHost.kt`, and `AppStateConversationHost.kt` MUST NOT
+     *   EXIST, and no production Kotlin file may declare or reference `AppState`.
+     * - `AppShellAssembly.kt` MUST exist, construct `AppKernel(`, contain ZERO Compose reactive
+     *   state (`mutableStateOf` / `mutableIntStateOf` / `derivedStateOf`), and stay ≤ 260 lines.
+     * - All 4 thin UI Stores MUST stay ≤ 500 lines.
      */
     @Test
     fun appKernelAssemblyBoundaryHolds() {
@@ -822,7 +833,7 @@ class ArchitectureRatchetTest {
         val workspaceEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/WorkspaceSyncEngine.kt"
         val accountLifecycleEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/auth/AccountLifecycleEngine.kt"
         val notificationEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/push/NotificationPolicyEngine.kt"
-        val appStateRel = "app/src/main/java/dev/agentsanywhere/v3/AppState.kt"
+        val assemblyRel = "app/src/main/java/dev/agentsanywhere/v3/AppShellAssembly.kt"
         val requiredUiStores = listOf(
             "app/src/main/java/dev/agentsanywhere/v3/stores/NavigationStore.kt",
             "app/src/main/java/dev/agentsanywhere/v3/stores/WorkspaceStore.kt",
@@ -835,26 +846,29 @@ class ArchitectureRatchetTest {
         val workspaceEngineFile = File(androidRoot, workspaceEngineRel)
         val accountLifecycleEngineFile = File(androidRoot, accountLifecycleEngineRel)
         val notificationEngineFile = File(androidRoot, notificationEngineRel)
-        val appStateFile = File(androidRoot, appStateRel)
+        val assemblyFile = File(androidRoot, assemblyRel)
         assertTrue(kernelFile.isFile, "Gate 5 requires pure Core AppKernel at $kernelRel")
         assertTrue(snapshotHubFile.isFile, "Gate 5 (Wave C-3a) requires shared Layer 1 ScopedSnapshotHub at $snapshotHubRel")
         assertTrue(lanEngineFile.isFile, "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at $lanEngineRel")
         assertTrue(workspaceEngineFile.isFile, "Gate 5 (Wave C-3a) requires pure Core WorkspaceSyncEngine at $workspaceEngineRel")
         assertTrue(accountLifecycleEngineFile.isFile, "Gate 5 (Wave C-3b) requires pure Core AccountLifecycleEngine at $accountLifecycleEngineRel")
         assertTrue(notificationEngineFile.isFile, "Gate 5 (Wave C-3b) requires pure Core NotificationPolicyEngine at $notificationEngineRel")
-        assertTrue(appStateFile.isFile, "Expected AppState.kt at $appStateRel")
+        assertTrue(assemblyFile.isFile, "Gate 5 (Wave C-4b-2) requires minimal composition root at $assemblyRel")
         for (storeRel in requiredUiStores) {
             val storeFile = File(androidRoot, storeRel)
-            assertTrue(storeFile.isFile, "Gate 5 (Wave C-4a) requires thin UI Store at $storeRel")
+            assertTrue(storeFile.isFile, "Gate 5 (Wave C-4b-2) requires thin UI Store at $storeRel")
             val storeLines = storeFile.useLines { it.count() }
             assertTrue(
                 storeLines <= 500,
-                "Gate 5 (Wave C-4a): $storeRel ($storeLines lines) exceeds thin UI Store ceiling of 500",
+                "Gate 5 (Wave C-4b-2): $storeRel ($storeLines lines) exceeds thin UI Store ceiling of 500",
             )
         }
 
         val retiredLegacyShellFiles = listOf(
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt",
             "app/src/main/java/dev/agentsanywhere/v3/AppStateEngineBindings.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/security/AppStateDeviceTrustHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/session/AppStateConversationHost.kt",
             "app/src/main/java/dev/agentsanywhere/v3/settings/SettingsPreferencesCoordinator.kt",
             "app/src/main/java/dev/agentsanywhere/v3/topology/LanTopologyHost.kt",
             "app/src/main/java/dev/agentsanywhere/v3/topology/AppStateLanTopologyHost.kt",
@@ -873,7 +887,7 @@ class ArchitectureRatchetTest {
         for (retired in retiredLegacyShellFiles) {
             assertTrue(
                 !File(androidRoot, retired).exists(),
-                "Gate 5 (Wave C-2/C-3a/C-3b/C-4a): retired shell file must not reappear: $retired",
+                "Gate 5 (Wave C-4b-2): permanently retired shell file must not reappear: $retired",
             )
         }
 
@@ -893,7 +907,11 @@ class ArchitectureRatchetTest {
             """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncEngine|AccountLifecycleEngine|NotificationPolicyEngine|PushCoordinator|WorkspaceSyncService|ConversationSyncService|DeviceProjectsStore|DeviceProjectMutationCoordinator|SessionMetaMutationCoordinator)\s*\(""",
         )
         val forbiddenRetiredShellDeclRegex = Regex(
-            """\b(?:class|interface)\s+(?:AppStateEngineBindings|SettingsPreferencesCoordinator|LanTopologyController|LanTopologyHost|AppStateLanTopologyHost|WorkspaceSyncController|WorkspaceSyncHost|AppStateWorkspaceSyncHost|AccountLifecycleCoordinator|AccountLifecycleHost|AppStateAccountLifecycleHost|NotificationAndLiveUpdateCoordinator|NotificationAndLiveUpdateHost|AppStateNotificationHost|ScopedTopologyWatcherHub)\b""",
+            """\b(?:class|interface|object|typealias)\s+(?:AppState|AppStateEngineBindings|AppStateDeviceTrustHost|AppStateConversationRuntimeHost|AppStateConversationActionHost|SettingsPreferencesCoordinator|LanTopologyController|LanTopologyHost|AppStateLanTopologyHost|WorkspaceSyncController|WorkspaceSyncHost|AppStateWorkspaceSyncHost|AccountLifecycleCoordinator|AccountLifecycleHost|AppStateAccountLifecycleHost|NotificationAndLiveUpdateCoordinator|NotificationAndLiveUpdateHost|AppStateNotificationHost|ScopedTopologyWatcherHub)\b""",
+        )
+        val forbiddenAppStateIdentRegex = Regex("""\bAppState\b""")
+        val forbiddenAssemblyReactiveStateRegex = Regex(
+            """\b(?:mutableStateOf|mutableIntStateOf|mutableLongStateOf|mutableFloatStateOf|mutableDoubleStateOf|derivedStateOf)\b""",
         )
 
         val violations = mutableListOf<String>()
@@ -907,7 +925,7 @@ class ArchitectureRatchetTest {
         var observedWorkspaceUsesSnapshotHub = false
         var observedAccountLifecycleUsesSnapshotHub = false
         var observedNotificationUsesSnapshotHub = false
-        var observedAppStateKernelConstruction = false
+        var observedAssemblyKernelConstruction = false
         var observedLanTopologyWatch = false
         var observedWorkspaceSyncWatch = false
         var observedAccountLifecycleWatch = false
@@ -917,6 +935,9 @@ class ArchitectureRatchetTest {
         for (file in allProdFiles) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
             val stripped = stripKotlinComments(file.readText())
+            if (forbiddenAppStateIdentRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden AppState reference in production code — AppState is permanently retired (inject AppKernel or thin UI Stores)"
+            }
             if (rel == kernelRel) {
                 if (stripped.contains("mountPeripheralServices(")) observedKernelPeripheralsMount = true
                 if (stripped.contains("mountCoreDomainServices(")) observedKernelDomainsMount = true
@@ -946,8 +967,11 @@ class ArchitectureRatchetTest {
             if (rel == notificationEngineRel && stripped.contains("ScopedSnapshotHub<")) {
                 observedNotificationUsesSnapshotHub = true
             }
-            if (rel == appStateRel && stripped.contains("AppKernel(")) {
-                observedAppStateKernelConstruction = true
+            if (rel == assemblyRel) {
+                if (stripped.contains("AppKernel(")) observedAssemblyKernelConstruction = true
+                if (forbiddenAssemblyReactiveStateRegex.containsMatchIn(stripped)) {
+                    violations += "$rel: forbidden Compose reactive state (`mutableStateOf`/`derivedStateOf`) in AppShellAssembly — keep reactive UI state in the 4 thin Stores"
+                }
             }
             if (rel == "app/src/main/java/dev/agentsanywhere/v3/stores/WorkspaceStore.kt") {
                 if (stripped.contains("kernel.lanTopology.watch(")) observedLanTopologyWatch = true
@@ -974,14 +998,18 @@ class ArchitectureRatchetTest {
             }
         }
 
-        val appStateCeiling = 650
+        val assemblyCeiling = 260
         assertTrue(
-            appStateRel !in LEGACY_CEILINGS,
-            "Gate 5 (Wave C-4a): AppState.kt has graduated below 1,000 lines and must not remain in LEGACY_CEILINGS",
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" !in LEGACY_CEILINGS,
+            "Gate 5 (Wave C-4b-2): permanently retired AppState.kt must not appear in LEGACY_CEILINGS",
         )
-        val appStateLines = appStateFile.useLines { it.count() }
-        if (appStateLines > appStateCeiling) {
-            violations += "$appStateRel: $appStateLines lines exceeds Wave C-4a Gate 5 ceiling of $appStateCeiling"
+        assertTrue(
+            assemblyRel !in LEGACY_CEILINGS,
+            "Gate 5 (Wave C-4b-2): AppShellAssembly.kt must stay minimal and must not appear in LEGACY_CEILINGS",
+        )
+        val assemblyLines = assemblyFile.useLines { it.count() }
+        if (assemblyLines > assemblyCeiling) {
+            violations += "$assemblyRel: $assemblyLines lines exceeds Wave C-4b-2 Gate 5 ceiling of $assemblyCeiling"
         }
 
         assertTrue(
@@ -1001,8 +1029,8 @@ class ArchitectureRatchetTest {
             "Gate 5 (Wave C-3b) must observe all 4 Core engines using shared ScopedSnapshotHub<...> (non-vacuous check)",
         )
         assertTrue(
-            observedAppStateKernelConstruction,
-            "Gate 5 must observe AppState.kt constructing AppKernel(...) (non-vacuous check)",
+            observedAssemblyKernelConstruction,
+            "Gate 5 (Wave C-4b-2) must observe AppShellAssembly.kt constructing AppKernel(...) (non-vacuous check)",
         )
         assertTrue(
             observedLanTopologyWatch &&
@@ -1010,11 +1038,11 @@ class ArchitectureRatchetTest {
                 observedAccountLifecycleWatch &&
                 observedNotificationPolicyWatch &&
                 observedSettingsConfigWatchGroup,
-            "Gate 5 (Wave C-4a) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)",
+            "Gate 5 (Wave C-4b-2) must observe WorkspaceStore & SettingsStore subscribing to all 4 Core engines + localConfig.watchGroup (non-vacuous check)",
         )
         assertTrue(
             violations.isEmpty(),
-            "Android Gate 5 (AppKernel Assembly & Shell Ratchet Gate) violated:\n${violations.joinToString("\n")}",
+            "Android Gate 5 (AppKernel Assembly & Permanent AppState Retirement Gate) violated:\n${violations.joinToString("\n")}",
         )
     }
 

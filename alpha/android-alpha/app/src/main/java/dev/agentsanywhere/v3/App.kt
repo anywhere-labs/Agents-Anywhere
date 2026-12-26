@@ -16,14 +16,14 @@ import dev.anywherelabs.uikit.IOSLiquidGlass
  *
  * Notice:
  * - JPush SDK is deliberately NOT initialized here (privacy compliance invariant);
- *   [AppState.pushCoordinator] activates it lazily only after user consent and `/push/config`.
+ *   `AppKernel.pushCoordinator` activates it lazily only after user consent and `/push/config`.
  * - Foreground/background lifecycle and network connectivity signals flow strictly through the
- *   Layer 2 [AndroidAppRuntimeService] peripheral driver mounted on `AppState.appScope`.
+ *   Layer 2 [AndroidAppRuntimeService] peripheral driver mounted on `AppKernel.appScope`.
  */
 class App : Application() {
     lateinit var glass: GlassSettings; private set
     lateinit var webPool: WebViewPool; private set
-    lateinit var state: AppState; private set
+    lateinit var assembly: AppShellAssembly; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -37,7 +37,7 @@ class App : Application() {
         webPool = WebViewPool(this)
         val appRuntime = AndroidAppRuntimeService(this)
         val lanDiscovery = AndroidLanDiscoveryService(this)
-        state = AppState(
+        assembly = AppShellAssembly(
             app = this,
             webPool = webPool,
             appRuntime = appRuntime,
@@ -47,7 +47,8 @@ class App : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN && state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null) {
+        val nav = assembly.navigation
+        if (level >= TRIM_MEMORY_UI_HIDDEN && nav.panelSheet == null && nav.complexWebSheet == null && nav.deviceSettingsRequest == null) {
             webPool.evictSheetNow()
         }
     }

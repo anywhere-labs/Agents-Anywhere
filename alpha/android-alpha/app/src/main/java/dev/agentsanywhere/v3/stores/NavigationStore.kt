@@ -17,6 +17,7 @@ import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.ToastBanner
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
+import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.kernel.AppKernel
 import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
@@ -49,7 +50,7 @@ data class NavigationRouteHooks(
  * - Zero domain state machines or network sync loops; owns only UI routing & transient overlay state.
  * - Independent `@Stable` Compose snapshot state so toggling sheets/drawers/toasts never invalidates
  *   [WorkspaceStore] or [SettingsStore].
- * - Zero `Application`/`AppState` dependency — can be mounted headlessly against a Fake `AppKernel`.
+ * - Zero `Application`/`AppShellAssembly` dependency — can be mounted headlessly against a Fake `AppKernel`.
  */
 @Stable
 class NavigationStore(
@@ -222,6 +223,22 @@ class NavigationStore(
 
     fun dismissShareAcceptSheet() {
         shareAcceptToken = null
+    }
+
+    fun switchAccountForShareInvite(token: String, onSignOut: () -> Unit) {
+        pendingShareInviteToken = token.trim().takeIf { it.isNotEmpty() }
+        shareAcceptToken = null
+        onSignOut()
+    }
+
+    fun activeNormalFallbackDevice(workspace: WorkspaceStore): ListDevicesResponseDeviceRecord? {
+        val list = workspace.normalModeDowngradeDevices
+        val manual = manualNormalFallbackDeviceId
+        return if (manual != null) {
+            list.firstOrNull { it.id == manual }
+        } else {
+            list.firstOrNull { it.id !in dismissedNormalFallbackIds }
+        }
     }
 
     fun consumePendingShareInviteOnSignIn() {

@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.anywherelabs.uikit.BackdropInvalidator
 import dev.anywherelabs.uikit.GlassButton
@@ -66,20 +66,20 @@ private class WebViewContainerFrameLayout(context: Context) : FrameLayout(contex
  */
 @Composable
 fun rememberDeferredSheetBridge(
-    state: AppState,
     vararg keys: Any?,
 ): NativeWebViewBridge? {
+    val assembly = LocalAppShell.current
     val surfaceState = LocalSurfaceState.current
-    var bridge by remember(*keys) { mutableStateOf(state.webPool.sheetIfCreated) }
-    LaunchedEffect(state, surfaceState, *keys) {
+    var bridge by remember(*keys) { mutableStateOf(assembly.webPool.sheetIfCreated) }
+    LaunchedEffect(assembly, surfaceState, *keys) {
         if (bridge != null) return@LaunchedEffect
-        val existing = state.webPool.sheetIfCreated
+        val existing = assembly.webPool.sheetIfCreated
         if (existing != null) {
             bridge = existing
             return@LaunchedEffect
         }
         surfaceState.awaitActive()
-        bridge = state.acquireSheetBridge()
+        bridge = assembly.bridgeCoordinator.acquireSheetBridge()
     }
     return bridge
 }

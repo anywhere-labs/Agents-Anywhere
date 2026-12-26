@@ -1,7 +1,7 @@
 package dev.agentsanywhere.v3.sync
 
 import android.os.Looper
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.asSessionTargetKey
 import dev.agentsanywhere.v3.core.merge.HiddenDeviceItems
@@ -32,43 +32,45 @@ import kotlinx.coroutines.CoroutineScope
  * All watch loops, debounced cache persistence, and optimistic mutations live in `:core`.
  */
 internal class SidebarProjectionController(
-    private val state: AppState,
+    private val assembly: AppShellAssembly,
 ) {
     fun attach(appScope: Scope) {
-        val engine = state.kernel.workspaceSyncEngine
-        engine.setSuspendedProvider { state.debugDemoActive }
-        engine.setForegroundProvider { state.isAppForegrounded }
-        engine.setKeepSessionWatchersAliveProvider { state.isAppForegrounded || LiveKeepAliveService.isActive }
+        val engine = assembly.kernel.workspaceSyncEngine
+        engine.setSuspendedProvider { assembly.workspace.debugDemoActive }
+        engine.setForegroundProvider { assembly.conversation.isAppForegrounded }
+        engine.setKeepSessionWatchersAliveProvider {
+            assembly.conversation.isAppForegrounded || LiveKeepAliveService.isActive
+        }
         engine.setActiveSessionHooks(
-            targetProvider = { state.destination.asSessionTargetKey() },
-            getActiveSession = { state.activeSession },
-            setActiveSession = { next -> runOnMain { state.activeSession = next } },
+            targetProvider = { assembly.navigation.destination.asSessionTargetKey() },
+            getActiveSession = { assembly.conversation.activeSession },
+            setActiveSession = { next -> runOnMain { assembly.conversation.activeSession = next } },
         )
-        state.kernel.workspaceSyncEngine.watchEvents(appScope) { event -> runOnMain { handleEvent(event) } }
+        engine.watchEvents(appScope) { event -> runOnMain { handleEvent(event) } }
     }
 
     private fun handleEvent(event: WorkspaceSyncEvent) {
         when (event) {
-            is WorkspaceSyncEvent.ControlDevicesEvent -> state.deviceTopology.applyDeviceEvent(event.event)
-            is WorkspaceSyncEvent.ControlDevicesSnapshot -> state.deviceTopology.applyDevicesSnapshot(event.devices)
-            is WorkspaceSyncEvent.DeviceModeHintFlipped -> state.deviceTopology.applyDeviceUpsert(event.device)
+            is WorkspaceSyncEvent.ControlDevicesEvent -> assembly.deviceTopology.applyDeviceEvent(event.event)
+            is WorkspaceSyncEvent.ControlDevicesSnapshot -> assembly.deviceTopology.applyDevicesSnapshot(event.devices)
+            is WorkspaceSyncEvent.DeviceModeHintFlipped -> assembly.deviceTopology.applyDeviceUpsert(event.device)
             is WorkspaceSyncEvent.SessionWatchEventReceived -> Unit
             WorkspaceSyncEvent.LiveUpdateSyncRequested -> Unit
             is WorkspaceSyncEvent.DeviceAppearanceChanged -> {
-                if (event.name != null) state.deviceTopology.updateTrustNameHintAsync(event.deviceId, event.name)
+                if (event.name != null) assembly.deviceTopology.updateTrustNameHintAsync(event.deviceId, event.name)
                 if (event.notifyWebViews) {
-                    state.bridgeCoordinator.pushDevicesToActiveWebViews()
+                    assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
                 }
             }
             is WorkspaceSyncEvent.ActiveConversationClosed -> {
-                if (state.destination == PrimaryDestination.Conversation(event.deviceId, event.sessionId)) {
-                    state.destination = PrimaryDestination.NewSession()
-                    state.conversationRuntime.stopWatch(clearState = true)
+                if (assembly.navigation.destination == PrimaryDestination.Conversation(event.deviceId, event.sessionId)) {
+                    assembly.navigation.destination = PrimaryDestination.NewSession()
+                    assembly.conversationRuntime.stopWatch(clearState = true)
                 }
             }
             is WorkspaceSyncEvent.MutationToast -> {
                 val undo = event.undoAction
-                state.showToast(
+                assembly.navigation.showToast(
                     message = event.message,
                     tone = event.tone,
                     actionLabel = if (undo != null) "撤销" else null,
@@ -92,13 +94,13 @@ internal class SidebarProjectionController(
                 )
             }
             is WorkspaceSyncEvent.RelayedPeersRefreshRequested -> {
-                launchOn(state.accountScope) {
-                    if (event.isLanDirect) state.refreshLanJumpPeers(event.hostDeviceId)
-                    else state.refreshCloudRelayedPeers(event.hostDeviceId)
+                launchOn(assembly.kernel.accountScope) {
+                    if (event.isLanDirect) assembly.lanUiActions.refreshLanJumpPeers(event.hostDeviceId)
+                    else assembly.lanUiActions.refreshCloudRelayedPeers(event.hostDeviceId)
                 }
             }
             is WorkspaceSyncEvent.EncryptedDeviceActivated -> {
-                state.activatedEncryptedDevices.add(event.deviceId)
+                assembly.workspace.activatedEncryptedDevices.add(event.deviceId)
             }
         }
     }
@@ -109,10 +111,10 @@ internal class SidebarProjectionController(
         filterAgentId: String = "all",
     ): SidebarSections = SidebarTree.buildProjects(
         deviceIds = deviceIds,
-        sessions = state.mergedSessions,
-        projectsByDevice = state.projectsByDevice,
-        sortModeByDevice = state.sortModeByDevice,
-        globalSortOverride = SessionSortMode.fromWire(state.sortMode),
+        sessions = assembly.workspace.mergedSessions,
+        projectsByDevice = assembly.workspace.projectsByDevice,
+        sortModeByDevice = assembly.workspace.sortModeByDevice,
+        globalSortOverride = SessionSortMode.fromWire(assembly.settings.sortMode),
         filterDeviceId = filterDeviceId,
         filterAgentId = filterAgentId,
     )
@@ -120,12 +122,14 @@ internal class SidebarProjectionController(
     fun hiddenItemsForDevice(deviceId: String): HiddenDeviceItems =
         SidebarTree.collectHiddenItemsForDevice(
             deviceId = deviceId,
-            sessions = state.mergedSessions,
-            records = state.projectsByDevice[deviceId].orEmpty(),
+            sessions = assembly.workspace.mergedSessions,
+            records = assembly.workspace.projectsByDevice[deviceId].orEmpty(),
         )
 
     fun hideProject(deviceId: String, projectId: String?, cwd: String, name: String) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.hideProject(deviceId, projectId, cwd, name) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.hideProject(deviceId, projectId, cwd, name)
+        }
     }
 
     fun restoreProject(
@@ -134,48 +138,61 @@ internal class SidebarProjectionController(
         restorePinned: Boolean = false,
         lifecycle: ProjectDeviceLifecycleToken? = null,
     ) {
-        launchOn(state.accountScope) {
-            state.kernel.workspaceSyncEngine.restoreProject(deviceId, projectId, restorePinned, lifecycle)
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.restoreProject(deviceId, projectId, restorePinned, lifecycle)
         }
     }
 
     fun hideSession(deviceId: String, sessionId: String) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.hideSession(deviceId, sessionId) }
+        launchOn(assembly.kernel.accountScope) { assembly.kernel.workspaceSyncEngine.hideSession(deviceId, sessionId) }
     }
 
     fun restoreSession(deviceId: String, sessionId: String, restorePinned: Boolean = false) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.restoreSession(deviceId, sessionId, restorePinned) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.restoreSession(deviceId, sessionId, restorePinned)
+        }
     }
 
     fun togglePinSession(deviceId: String, sessionId: String, pinned: Boolean) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.toggleSessionPinned(deviceId, sessionId, pinned) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.toggleSessionPinned(deviceId, sessionId, pinned)
+        }
     }
 
     fun renameSession(deviceId: String, sessionId: String, newTitle: String) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.renameSession(deviceId, sessionId, newTitle) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.renameSession(deviceId, sessionId, newTitle)
+        }
     }
 
     fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.setProjectPinned(deviceId, projectId, cwd, name, pinned) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.setProjectPinned(deviceId, projectId, cwd, name, pinned)
+        }
     }
 
     fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.renameProject(deviceId, projectId, cwd, currentName, newName) }
+        launchOn(assembly.kernel.accountScope) {
+            assembly.kernel.workspaceSyncEngine.renameProject(deviceId, projectId, cwd, currentName, newName)
+        }
     }
 
     fun createProject(deviceId: String, cwd: String, name: String? = null) {
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.createProject(deviceId, cwd, name) }
+        launchOn(assembly.kernel.accountScope) { assembly.kernel.workspaceSyncEngine.createProject(deviceId, cwd, name) }
     }
 
     fun markAllSessionsRead() {
-        val unreadList = state.visibleMergedSessions.filter { state.isSessionUnreadVisible(it) }
+        val unreadList = assembly.workspace.visibleMergedSessions.filter { assembly.settings.isSessionUnreadVisible(it) }
         if (unreadList.isEmpty()) return
-        launchOn(state.accountScope) { state.kernel.workspaceSyncEngine.markAllSessionsRead(unreadList) }
+        launchOn(assembly.kernel.accountScope) { assembly.kernel.workspaceSyncEngine.markAllSessionsRead(unreadList) }
     }
 
     private fun runOnMain(block: () -> Unit) {
         val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
-        if (mainLooper == null || Looper.myLooper() == mainLooper) block() else state.appScope.launch { block() }
+        if (mainLooper == null || Looper.myLooper() == mainLooper) block()
+        else if (!assembly.kernel.appScope.isDisposed) {
+            runCatching { assembly.kernel.appScope.launch { block() } }
+        }
     }
 
     private fun launchOn(scope: Scope, block: suspend CoroutineScope.() -> Unit) {

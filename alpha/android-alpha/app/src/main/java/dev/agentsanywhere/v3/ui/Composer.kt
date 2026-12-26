@@ -87,7 +87,10 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalConversationStore
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PendingRestoredDraft
 import dev.agentsanywhere.v3.core.aap.AapCommand
@@ -169,7 +172,6 @@ fun Composer(
     onUpdateSelection: (selectionId: String, update: AapSelectionUpdate) -> Unit,
     onExecuteSlashCommand: (AapCommand, args: String?) -> Unit,
     onCompactContext: () -> Unit,
-    state: AppState? = null,
     deviceId: String? = null,
     sessionId: String? = null,
     agentId: String? = null,
@@ -180,6 +182,11 @@ fun Composer(
     onFloatingPopoverHeightDp: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val settings = LocalSettingsStore.current
+    val conversation = LocalConversationStore.current
+    val composerDraftStore = kernel.draftStore
     val c = UIKit.colors
     val dark = LocalDark.current
     val ctx = LocalContext.current
@@ -187,10 +194,10 @@ fun Composer(
     val haptics = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
 
-    val initialDraft = remember(draftKey, state) {
-        if (draftKey.isNullOrBlank() || state == null) null
+    val initialDraft = remember(draftKey, composerDraftStore) {
+        if (draftKey.isNullOrBlank()) null
         else {
-            val raw = state.composerDraftStore.load(draftKey)
+            val raw = composerDraftStore.load(draftKey)
             if (raw.isEmpty()) null else ComposerMentions.tokenTextFromSegments(ComposerMentions.decodeComposerDraft(raw))
         }
     }
@@ -220,13 +227,13 @@ fun Composer(
 
     // Persist structured draft (plain-text & v1 mention envelope compatible) per conversation/new-session.
     // Skip while IME is composing so Pinyin/CJK composition never triggers disk serialization churn.
-    LaunchedEffect(draftKey, state, textValue.text, isComposing, mentions) {
-        if (draftKey.isNullOrBlank() || isComposing || state == null) return@LaunchedEffect
+    LaunchedEffect(draftKey, composerDraftStore, textValue.text, isComposing, mentions) {
+        if (draftKey.isNullOrBlank() || isComposing) return@LaunchedEffect
         delay(220L)
         val encoded = ComposerMentions.encodeComposerDraft(
             ComposerMentions.segmentsFromTokenText(textValue.text, mentions),
         )
-        state.composerDraftStore.save(draftKey, encoded)
+        composerDraftStore.save(draftKey, encoded)
     }
 
     // Stage newly picked photos/files as draft chips so user can type alongside them before sending
@@ -262,7 +269,7 @@ fun Composer(
     }
 
     // Restore optimistically cleared draft if upload or send RPC fails and user hasn't typed anything new (iOS PR #1121).
-    val pendingRestored = state?.pendingRestoredDraft
+    val pendingRestored = conversation.pendingRestoredDraft
     LaunchedEffect(pendingRestored?.nonce, draftKey) {
         val restored = pendingRestored ?: return@LaunchedEffect
         if (!draftKey.isNullOrBlank() && restored.draftKey != draftKey) return@LaunchedEffect
@@ -271,7 +278,7 @@ fun Composer(
             mentions = restored.mentions
             attachments = restored.attachments
         }
-        state.pendingRestoredDraft = null
+        conversation.pendingRestoredDraft = null
     }
 
     val currentSegments = remember(textValue.text, mentions) {
@@ -296,7 +303,7 @@ fun Composer(
     val showSendButton = !running || ((canAttemptSend || sending || uploading) && canSendWhileStreaming)
     val showStopButton = running && !showSendButton
     val canExecuteSend = !disabled && canAttemptSend && !sending && !uploading
-    val canReferenceDeviceFile = state != null && !deviceId.isNullOrBlank() && !disabled
+    val canReferenceDeviceFile = !deviceId.isNullOrBlank() && !disabled
 
     val plainTextForSlash = remember(currentSegments, mentions) {
         if (mentions.isNotEmpty()) "" else ComposerMentions.segmentsToPlainText(currentSegments)
@@ -326,8 +333,8 @@ fun Composer(
     }
 
     var lastCommittedAtTrigger by remember(draftKey) { mutableStateOf<AtTriggerMatch?>(null) }
-    val activeAtTrigger = remember(expanded, isComposing, textValue.text, textValue.selection, state, lastCommittedAtTrigger) {
-        if (!expanded || state == null) {
+    val activeAtTrigger = remember(expanded, isComposing, textValue.text, textValue.selection, lastCommittedAtTrigger) {
+        if (!expanded) {
             null
         } else if (isComposing) {
             // Hold previous committed trigger while IME is composing so typing Pinyin (`at` -> `@`)
@@ -395,7 +402,7 @@ fun Composer(
             if (slash != null && slash.command.execution == "action" && attachments.isEmpty()) {
                 textValue = TextFieldValue("")
                 slashMenuForced = false
-                if (!draftKey.isNullOrBlank()) state?.composerDraftStore?.clear(draftKey)
+                if (!draftKey.isNullOrBlank()) composerDraftStore.clear(draftKey)
                 onExecuteSlashCommand(slash.command, slash.args)
                 return
             }
@@ -423,7 +430,7 @@ fun Composer(
         mentions = emptyList()
         attachments = emptyList()
         slashMenuForced = false
-        if (!draftKey.isNullOrBlank()) state?.composerDraftStore?.clear(draftKey)
+        if (!draftKey.isNullOrBlank()) composerDraftStore.clear(draftKey)
         focusManager.clearFocus()
         if (onSendWithRestore != null) {
             onSendWithRestore(compiledText, outAtts, delivery, restoreSnapshot)
@@ -444,14 +451,12 @@ fun Composer(
                 onPickFiles()
             },
         )
-        if (state != null) {
-            items.add(
-                MenuItem("引用资源", "AtSign") {
-                    focusManager.clearFocus()
-                    mentionSheetOpen = true
-                },
-            )
-        }
+        items.add(
+            MenuItem("引用资源", "AtSign") {
+                focusManager.clearFocus()
+                mentionSheetOpen = true
+            },
+        )
         if (canReferenceDeviceFile) {
             items.add(
                 MenuItem("引用设备文件", "Folder") {
@@ -473,7 +478,7 @@ fun Composer(
                 },
             )
         }
-        state?.activeMenu = MenuRequest(anchor = anchor, alignEnd = false, items = items)
+        navigation.activeMenu = MenuRequest(anchor = anchor, alignEnd = false, items = items)
     }
 
     fun openContextRingMenu(fraction: Float) {
@@ -496,7 +501,7 @@ fun Composer(
                 },
             )
         }
-        state?.activeMenu = MenuRequest(anchor = contextRingAnchor, alignEnd = true, items = items)
+        navigation.activeMenu = MenuRequest(anchor = contextRingAnchor, alignEnd = true, items = items)
     }
 
     fun openDeliveryMenu() {
@@ -513,7 +518,7 @@ fun Composer(
                 onInterrupt()
             },
         )
-        state?.activeMenu = MenuRequest(anchor = sendActionAnchor, alignEnd = true, items = items)
+        navigation.activeMenu = MenuRequest(anchor = sendActionAnchor, alignEnd = true, items = items)
     }
 
     // Reserve collapsed trailing width matching `ChatComposer.swift:135-147`
@@ -565,15 +570,14 @@ fun Composer(
 
             // Floating `@` Resource Mention Popover (5 kinds: session / project / agent / device / file)
             AnimatedVisibility(
-                visible = activeAtTrigger != null && state != null,
+                visible = activeAtTrigger != null,
                 enter = fadeIn(UIKitMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
                 exit = fadeOut(UIKitMotion.iosTween(120)) + slideOutVertically(UIKitMotion.iosTween(120)) { it / 3 },
             ) {
                 val trigger = activeAtTrigger
-                if (trigger != null && state != null) {
+                if (trigger != null) {
                     Box(Modifier.padding(bottom = 8.dp)) {
                         DockedMentionPopover(
-                            state = state,
                             query = trigger.query,
                             activeDeviceId = deviceId,
                             activeCwd = cwd,
@@ -804,7 +808,7 @@ fun Composer(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val delivery = if (running) {
                             dev.agentsanywhere.v3.core.ui.ComposerDeliveryPolicy.defaultRunningDelivery(
-                                preference = state?.sendWhileRunning,
+                                preference = settings.sendWhileRunning,
                                 canQueue = canQueue,
                                 canSteer = canSteer,
                             )
@@ -832,7 +836,6 @@ fun Composer(
         deviceId = deviceId,
         agentId = agentId,
         agentLabel = agentLabel,
-        state = state,
         canCompact = canCompact,
         canEditSelections = canEditSelections && !sending,
         onUpdateSelection = onUpdateSelection,
@@ -844,12 +847,11 @@ fun Composer(
     )
 
     // 1:1 Native Workspace File Picker (`引用设备文件`)
-    if (state != null && !deviceId.isNullOrBlank()) {
+    if (!deviceId.isNullOrBlank()) {
         DeviceFilePickerSheet(
             visible = deviceFilePickerOpen,
             deviceId = deviceId,
             initialPath = cwd.orEmpty(),
-            state = state,
             onPickFile = { path, filename, sizeBytes ->
                 attachments = attachments + LocalDraftAttachment(
                     filename = filename,
@@ -862,17 +864,14 @@ fun Composer(
     }
 
     // Native `@` Resource Mention Picker Sheet (`+ -> 引用资源`)
-    if (state != null) {
-        MentionPickerSheet(
-            visible = mentionSheetOpen,
-            state = state,
-            activeDeviceId = deviceId,
-            activeCwd = cwd,
-            currentSessionId = sessionId,
-            onPick = { picked -> applyInsertedMention(picked, fromTrigger = false) },
-            onDismiss = { mentionSheetOpen = false },
-        )
-    }
+    MentionPickerSheet(
+        visible = mentionSheetOpen,
+        activeDeviceId = deviceId,
+        activeCwd = cwd,
+        currentSessionId = sessionId,
+        onPick = { picked -> applyInsertedMention(picked, fromTrigger = false) },
+        onDismiss = { mentionSheetOpen = false },
+    )
 
     // 1:1 Draft Attachment Preview Sheet
     DraftAttachmentPreviewSheet(

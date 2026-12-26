@@ -31,7 +31,7 @@ import kotlinx.serialization.json.JsonElement
  *   and Core `AppKernel.conversationSync` / `AppKernel.notificationEngine`.
  * - Independent `@Stable` Compose snapshot state so active conversation updates never invalidate
  *   [NavigationStore] or [SettingsStore].
- * - Zero `Application`/`AppState` dependency — can be mounted headlessly against a Fake `AppKernel`.
+ * - Zero `Application`/`AppShellAssembly` dependency — can be mounted headlessly against a Fake `AppKernel`.
  */
 @Stable
 class ConversationStore(
@@ -39,6 +39,14 @@ class ConversationStore(
 ) {
     private var keepAliveActiveProvider: () -> Boolean = { false }
     private var conversationScopeProvider: () -> Scope? = { null }
+
+    @Volatile private var _isAppForegrounded: Boolean = true
+    var isAppForegrounded: Boolean
+        get() = _isAppForegrounded
+        set(value) {
+            _isAppForegrounded = value
+            kernel.notificationEngine.setForegroundOverride(value)
+        }
 
     private val _activeSession = mutableStateOf<AapSession?>(null)
     var activeSession: AapSession?

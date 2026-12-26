@@ -37,7 +37,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.DeviceSettingsRequest
 import dev.agentsanywhere.v3.DeviceSettingsSection
 import dev.agentsanywhere.v3.SasPairingUiState
@@ -95,27 +98,30 @@ import java.util.Locale
  */
 @Composable
 fun DeviceSettingsSheet(
-    state: AppState,
     request: DeviceSettingsRequest?,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     ModalSheet(
         visible = request != null,
         onDismiss = {
-            state.closeDeviceSettingsSheet()
-            state.refreshNow()
+            assembly.bridgeCoordinator.closeDeviceSettingsSheet()
+            workspace.refreshNow()
         },
         allowsLarge = true,
         initialLarge = true,
     ) {
         val current = request ?: return@ModalSheet
         val c = UIKit.colors
-        val rootDevice = state.devices.firstOrNull { it.id == current.deviceId }
-        val rootLanMeta = state.lanDeviceMeta(current.deviceId)
+        val rootDevice = workspace.devices.firstOrNull { it.id == current.deviceId }
+        val rootLanMeta = workspace.lanDeviceMeta(current.deviceId)
         val rootIsLanDirect = rootLanMeta is LanDeviceMeta.Direct
         val rootIsLanRelayed = rootLanMeta is LanDeviceMeta.Relayed
-        val rootIsShared = rootLanMeta == null && state.isSharedDevice(rootDevice)
+        val rootIsShared = rootLanMeta == null && assembly.deviceTopology.isSharedDevice(rootDevice)
         val rootIsEncrypted = rootDevice?.modeHint == "encrypted"
-        val rootIsPaired = state.isDevicePaired(current.deviceId)
+        val rootIsPaired = assembly.deviceTopology.isDevicePaired(current.deviceId)
 
         val rootVisibleSections = remember(rootIsLanDirect, rootIsLanRelayed, rootIsShared, rootIsEncrypted, rootIsPaired) {
             deviceSettingsSectionsFor(
@@ -133,7 +139,7 @@ fun DeviceSettingsSheet(
         var confirmsSignOutDevice by remember(current.deviceId) { mutableStateOf(false) }
         var signingOutDevice by remember(current.deviceId) { mutableStateOf(false) }
         val sheetScope = rememberCoroutineScope()
-        val rootDeviceName = state.resolveDeviceName(current.deviceId)
+        val rootDeviceName = assembly.deviceTopology.resolveDeviceName(current.deviceId)
         val rootCanSignOutDevice = rootLanMeta == null && !rootIsShared
 
         DisposableEffect(current.deviceId, rootCanSignOutDevice) {
@@ -145,19 +151,19 @@ fun DeviceSettingsSheet(
                     false
                 }
             }
-            state.onDeviceSettingsWebNav = handler
+            navigation.onDeviceSettingsWebNav = handler
             onDispose {
-                if (state.onDeviceSettingsWebNav === handler) {
-                    state.onDeviceSettingsWebNav = null
+                if (navigation.onDeviceSettingsWebNav === handler) {
+                    navigation.onDeviceSettingsWebNav = null
                 }
             }
         }
 
         val sheetSurface = LocalSurfaceState.current
         LaunchedEffect(current.deviceId, sheetSurface) {
-            if (rootDevice != null && state.isDeviceAccessible(rootDevice)) {
+            if (rootDevice != null && assembly.deviceTopology.isDeviceAccessible(rootDevice)) {
                 sheetSurface.awaitActive()
-                state.refreshDeviceProjects(current.deviceId)
+                workspace.refreshDeviceProjects(current.deviceId)
             }
         }
 
@@ -168,25 +174,25 @@ fun DeviceSettingsSheet(
         SheetNavigationStack(
             currentPage = current.deviceId to activeSection,
             depth = if (activeSection == null) 0 else 1,
-            onClose = { state.closeDeviceSettingsSheet() },
+            onClose = { assembly.bridgeCoordinator.closeDeviceSettingsSheet() },
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { (pageDeviceId, section) ->
-            val device = state.devices.firstOrNull { it.id == pageDeviceId }
-            val deviceName = state.resolveDeviceName(pageDeviceId)
-            val lanMeta = state.lanDeviceMeta(pageDeviceId)
+            val device = workspace.devices.firstOrNull { it.id == pageDeviceId }
+            val deviceName = assembly.deviceTopology.resolveDeviceName(pageDeviceId)
+            val lanMeta = workspace.lanDeviceMeta(pageDeviceId)
             val isLanDirect = lanMeta is LanDeviceMeta.Direct
             val isLanRelayed = lanMeta is LanDeviceMeta.Relayed
             val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
             val isLan = lanMeta != null
-            val isShared = !isLan && state.isSharedDevice(device)
+            val isShared = !isLan && assembly.deviceTopology.isSharedDevice(device)
             val ownerName = device?.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "共享设备"
             val isEncrypted = device?.modeHint == "encrypted"
-            val isPaired = state.isDevicePaired(pageDeviceId)
-            val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
+            val isPaired = assembly.deviceTopology.isDevicePaired(pageDeviceId)
+            val isNormalDowngraded = device != null && assembly.deviceTopology.isDeviceNormalDowngraded(device)
             val deviceOnline = device?.presence == "online"
-            val deviceAccessible = device != null && state.isDeviceAccessible(device)
-            val pairedClientsRev = state.pairedClientsRevision(pageDeviceId)
-            val resolvedColor = state.resolveDeviceColor(pageDeviceId)
+            val deviceAccessible = device != null && assembly.deviceTopology.isDeviceAccessible(device)
+            val pairedClientsRev = workspace.pairedClientsRevision(pageDeviceId)
+            val resolvedColor = assembly.deviceTopology.resolveDeviceColor(pageDeviceId)
             val visibleSections = remember(isLanDirect, isLanRelayed, isShared, isEncrypted, isPaired) {
                 deviceSettingsSectionsFor(
                     isLanDirect = isLanDirect,
@@ -196,7 +202,7 @@ fun DeviceSettingsSheet(
                     isPaired = isPaired,
                 )
             }
-            val hiddenItems = state.hiddenItemsForDevice(pageDeviceId)
+            val hiddenItems = assembly.sidebarProjection.hiddenItemsForDevice(pageDeviceId)
             val hiddenCount = hiddenItems.hiddenProjects.size + hiddenItems.hiddenSessions.size
 
             if (section == null) {
@@ -228,7 +234,7 @@ fun DeviceSettingsSheet(
                                 DeviceStatusDotWithLock(
                                     device = device,
                                     isPaired = isPaired,
-                                    isDowngraded = state.isDeviceDowngraded(device),
+                                    isDowngraded = assembly.deviceTopology.isDeviceDowngraded(device),
                                     compactLeading = true,
                                     resolvedColor = resolvedColor,
                                     ringColorOverride = c.sheetBackgroundOpaque,
@@ -283,7 +289,7 @@ fun DeviceSettingsSheet(
                         }
 
                         if (isNormalDowngraded) {
-                            DowngradeRecoveryBannerCard(onReconnect = { state.requestNormalFallbackConfirm(pageDeviceId) })
+                            DowngradeRecoveryBannerCard(onReconnect = { assembly.deviceTrust.requestNormalFallbackConfirm(pageDeviceId) })
                         }
 
                         // Grouped native section list matching iOS `DeviceSettingsSheet`
@@ -325,7 +331,6 @@ fun DeviceSettingsSheet(
 
                         if (DeviceSettingsSection.TELEMETRY in visibleSections) {
                             OwnerTelemetryInlineCard(
-                                state = state,
                                 deviceId = pageDeviceId,
                                 deviceOnline = deviceOnline,
                                 deviceAccessible = deviceAccessible,
@@ -343,7 +348,7 @@ fun DeviceSettingsSheet(
                                     Modifier
                                         .fillMaxWidth()
                                         .height(54.dp)
-                                        .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(pageDeviceId) }
+                                        .pressable(Press.Dim) { assembly.deviceTrust.requestUnpairDeviceConfirm(pageDeviceId) }
                                         .padding(horizontal = 18.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -395,7 +400,6 @@ fun DeviceSettingsSheet(
 
                 section == DeviceSettingsSection.LAN_CONNECTION && lanMeta is LanDeviceMeta.Relayed -> {
                     LanRelayedConnectionSection(
-                        state = state,
                         meta = lanMeta,
                         deviceName = deviceName,
                     )
@@ -403,7 +407,6 @@ fun DeviceSettingsSheet(
 
                 lanMeta is LanDeviceMeta.Direct && section == DeviceSettingsSection.GENERAL -> {
                     LanDirectGeneralSection(
-                        state = state,
                         meta = lanMeta,
                         device = device,
                         deviceName = deviceName,
@@ -413,7 +416,6 @@ fun DeviceSettingsSheet(
 
                 lanMeta is LanDeviceMeta.Relayed && section == DeviceSettingsSection.GENERAL -> {
                     LanRelayedGeneralSection(
-                        state = state,
                         meta = lanMeta,
                         device = device,
                         deviceName = deviceName,
@@ -423,7 +425,6 @@ fun DeviceSettingsSheet(
 
                 section == DeviceSettingsSection.HIDDEN -> {
                     HiddenDeviceItemsSection(
-                        state = state,
                         deviceId = pageDeviceId,
                         deviceOnline = deviceOnline,
                         deviceAccessible = deviceAccessible,
@@ -433,7 +434,6 @@ fun DeviceSettingsSheet(
 
                 section == DeviceSettingsSection.SHARING && !isShared -> {
                     OwnerSharingSection(
-                        state = state,
                         deviceId = pageDeviceId,
                         isEncrypted = isEncrypted,
                     )
@@ -441,7 +441,6 @@ fun DeviceSettingsSheet(
 
                 section == DeviceSettingsSection.TELEMETRY && !isShared -> {
                     OwnerTelemetrySection(
-                        state = state,
                         deviceId = pageDeviceId,
                         deviceOnline = deviceOnline,
                         deviceAccessible = deviceAccessible,
@@ -450,7 +449,6 @@ fun DeviceSettingsSheet(
 
                 isShared && section == DeviceSettingsSection.GENERAL -> {
                     CollaboratorGeneralSection(
-                        state = state,
                         deviceId = pageDeviceId,
                         device = device,
                         deviceName = deviceName,
@@ -461,7 +459,6 @@ fun DeviceSettingsSheet(
 
                 isShared && section == DeviceSettingsSection.ENCRYPTION -> {
                     CollaboratorEncryptionSection(
-                        state = state,
                         deviceId = pageDeviceId,
                         deviceName = deviceName,
                         deviceOnline = deviceOnline,
@@ -474,7 +471,7 @@ fun DeviceSettingsSheet(
                 else -> {
                     // Owner on-demand headerless WebView for `general` / `lan` / `encryption` / `permissions`
                     // (deferred until slide-in settles so cold WebView construction never stalls push animation)
-                    val sheetBridge = rememberDeferredSheetBridge(state, pageDeviceId)
+                    val sheetBridge = rememberDeferredSheetBridge(pageDeviceId)
                     val dark = LocalDark.current
                     val config = LocalConfiguration.current
                     var lastAppliedPairedRev by remember(pageDeviceId, section) { mutableStateOf(pairedClientsRev) }
@@ -520,8 +517,8 @@ fun DeviceSettingsSheet(
                                     tab = section.wire,
                                     encrypted = isEncrypted,
                                     paired = if (isEncrypted) isPaired else null,
-                                    userId = state.auth.currentUser?.id,
-                                    devices = state.devicesJsonForBridge(),
+                                    userId = kernel.auth.currentUser?.id,
+                                    devices = assembly.bridgeCoordinator.devicesJsonForBridge(),
                                 ),
                             )
                         }
@@ -551,10 +548,10 @@ fun DeviceSettingsSheet(
                     val targetDeviceId = current.deviceId
                     sheetScope.launch {
                         try {
-                            state.deleteDevice(targetDeviceId)
+                            assembly.deviceTrust.deleteDevice(targetDeviceId)
                             confirmsSignOutDevice = false
                         } catch (err: Throwable) {
-                            state.showToast(err.message ?: "登出设备失败，请稍后重试", "danger")
+                            navigation.showToast(err.message ?: "登出设备失败，请稍后重试", "danger")
                         } finally {
                             signingOutDevice = false
                         }
@@ -644,17 +641,19 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
 
 @Composable
 private fun CollaboratorGeneralSection(
-    state: AppState,
     deviceId: String,
     device: ListDevicesResponseDeviceRecord?,
     deviceName: String,
     ownerName: String,
     resolvedColor: String?,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
-    val localOverride = state.sharedDeviceColors[deviceId]
+    val localOverride = workspace.sharedDeviceColors[deviceId]
     val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
     var leaveConfirmOpen by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
@@ -699,7 +698,7 @@ private fun CollaboratorGeneralSection(
                         font = UIKitFonts.footnote,
                         weight = 500,
                         color = c.label,
-                        modifier = Modifier.pressable(Press.Dim) { state.setLocalSharedDeviceColor(deviceId, null) },
+                        modifier = Modifier.pressable(Press.Dim) { assembly.deviceTopology.setLocalSharedDeviceColor(deviceId, null) },
                     )
                 }
             }
@@ -732,7 +731,7 @@ private fun CollaboratorGeneralSection(
                                     .clip(CircleShape)
                                     .background(fill)
                                     .pressable(Press.Dim, label = swatch.wire) {
-                                        state.setLocalSharedDeviceColor(deviceId, swatch.wire)
+                                        assembly.deviceTopology.setLocalSharedDeviceColor(deviceId, swatch.wire)
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -804,10 +803,10 @@ private fun CollaboratorGeneralSection(
                 leaving = true
                 scope.launch {
                     try {
-                        state.leaveSharedDevice(deviceId)
+                        assembly.deviceTrust.leaveSharedDevice(deviceId)
                         leaveConfirmOpen = false
                     } catch (err: Throwable) {
-                        state.showToast(err.message ?: "退出共享失败", "danger")
+                        navigation.showToast(err.message ?: "退出共享失败", "danger")
                     } finally {
                         leaving = false
                     }
@@ -821,7 +820,6 @@ private fun CollaboratorGeneralSection(
 
 @Composable
 private fun CollaboratorEncryptionSection(
-    state: AppState,
     deviceId: String,
     deviceName: String,
     deviceOnline: Boolean,
@@ -829,8 +827,12 @@ private fun CollaboratorEncryptionSection(
     isPaired: Boolean,
     isNormalDowngraded: Boolean,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
-    val trust = remember(state.trustStoreRevision, deviceId) { state.trustStore.record(deviceId) }
+    val trust = remember(workspace.trustStoreRevision, deviceId) { kernel.trustStore.record(deviceId) }
 
     Column(
         Modifier
@@ -840,7 +842,7 @@ private fun CollaboratorEncryptionSection(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (isNormalDowngraded) {
-            DowngradeRecoveryBannerCard(onReconnect = { state.requestNormalFallbackConfirm(deviceId) })
+            DowngradeRecoveryBannerCard(onReconnect = { assembly.deviceTrust.requestNormalFallbackConfirm(deviceId) })
         }
 
         Column(
@@ -902,8 +904,8 @@ private fun CollaboratorEncryptionSection(
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        state.closeDeviceSettingsSheet()
-                        state.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
+                        assembly.bridgeCoordinator.closeDeviceSettingsSheet()
+                        navigation.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
                     },
                 )
             }
@@ -915,7 +917,7 @@ private fun CollaboratorEncryptionSection(
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = { state.requestUnpairDeviceConfirm(deviceId) },
+                    onClick = { assembly.deviceTrust.requestUnpairDeviceConfirm(deviceId) },
                 )
             }
         }
@@ -926,10 +928,12 @@ private fun CollaboratorEncryptionSection(
 
 @Composable
 private fun OwnerSharingSection(
-    state: AppState,
     deviceId: String,
     isEncrypted: Boolean,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -972,7 +976,7 @@ private fun OwnerSharingSection(
                 errorMsg = null
             }
             try {
-                val res = state.listDeviceShares(deviceId)
+                val res = assembly.deviceTrust.listDeviceShares(deviceId)
                 if (!silent) {
                     surfaceState.awaitActive()
                 }
@@ -1196,7 +1200,7 @@ private fun OwnerSharingSection(
                                 AccountAvatar(
                                     name = display,
                                     size = 34.dp,
-                                    avatarUrl = state.resolveAvatarUrl(member.guestAvatar),
+                                    avatarUrl = workspace.resolveAvatarUrl(member.guestAvatar),
                                     backgroundColor = c.groupedFill,
                                     textColor = c.label,
                                 )
@@ -1326,11 +1330,11 @@ private fun OwnerSharingSection(
                                             revokingInviteId = inv.inviteId
                                             scope.launch {
                                                 try {
-                                                    state.revokeDeviceShareInvite(deviceId, inv.inviteId)
+                                                    assembly.deviceTrust.revokeDeviceShareInvite(deviceId, inv.inviteId)
                                                     invites = invites.filterNot { it.inviteId == inv.inviteId }
-                                                    state.showToast("已撤销分享链接。", "success")
+                                                    navigation.showToast("已撤销分享链接。", "success")
                                                 } catch (err: Throwable) {
-                                                    state.showToast(formatShareError(err, "撤销失败"), "danger")
+                                                    navigation.showToast(formatShareError(err, "撤销失败"), "danger")
                                                 } finally {
                                                     revokingInviteId = null
                                                 }
@@ -1360,24 +1364,24 @@ private fun OwnerSharingSection(
             creating = true
             scope.launch {
                 try {
-                    val resp = state.createDeviceShareInvite(
+                    val resp = assembly.deviceTrust.createDeviceShareInvite(
                         deviceId = deviceId,
                         expiresInHours = expiryHours,
                         maxUses = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
                     )
                     createdShareUrl = resp.shareUrl
                     invites = listOf(resp.invite) + invites.filterNot { it.inviteId == resp.invite.inviteId }
-                    state.showToast("已生成分享链接。", "success")
+                    navigation.showToast("已生成分享链接。", "success")
                 } catch (err: Throwable) {
-                    state.showToast(formatShareError(err, "生成分享链接失败"), "danger")
+                    navigation.showToast(formatShareError(err, "生成分享链接失败"), "danger")
                 } finally {
                     creating = false
                 }
             }
         },
         onCopy = { url ->
-            state.copyToClipboard(url)
-            state.showToast("已复制邀请链接", "success")
+            assembly.bridgeCoordinator.copyToClipboard(url)
+            navigation.showToast("已复制邀请链接", "success")
         },
         onSystemShare = { url ->
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1405,11 +1409,11 @@ private fun OwnerSharingSection(
                 disabling = true
                 scope.launch {
                     try {
-                        val res = state.disableAllDeviceSharing(deviceId, shares, invites)
+                        val res = assembly.deviceTrust.disableAllDeviceSharing(deviceId, shares, invites)
                         if (!res.allSucceeded) {
                             reload()
                             val msg = res.firstFailure?.let { formatShareError(it, "关闭共享失败") } ?: "关闭共享失败"
-                            state.showToast(msg, "danger")
+                            navigation.showToast(msg, "danger")
                             return@launch
                         }
                         shares = emptyList()
@@ -1421,10 +1425,10 @@ private fun OwnerSharingSection(
                         } else {
                             "已关闭共享，并清空全部协作者与邀请链接。"
                         }
-                        state.showToast(note, "success")
+                        navigation.showToast(note, "success")
                     } catch (err: Throwable) {
                         reload()
-                        state.showToast(formatShareError(err, "关闭共享失败"), "danger")
+                        navigation.showToast(formatShareError(err, "关闭共享失败"), "danger")
                     } finally {
                         disabling = false
                     }
@@ -1448,7 +1452,7 @@ private fun OwnerSharingSection(
                 removingBusy = true
                 scope.launch {
                     try {
-                        val resp = state.revokeDeviceShare(deviceId, member.shareId)
+                        val resp = assembly.deviceTrust.revokeDeviceShare(deviceId, member.shareId)
                         shares = shares.filterNot { it.shareId == member.shareId }
                         removingMember = null
                         val note = if (isEncrypted && !resp.deviceNotified) {
@@ -1456,9 +1460,9 @@ private fun OwnerSharingSection(
                         } else {
                             "已移除协作者「$display」。"
                         }
-                        state.showToast(note, "success")
+                        navigation.showToast(note, "success")
                     } catch (err: Throwable) {
-                        state.showToast(formatShareError(err, "移除协作者失败"), "danger")
+                        navigation.showToast(formatShareError(err, "移除协作者失败"), "danger")
                     } finally {
                         removingBusy = false
                     }
@@ -1619,12 +1623,13 @@ private fun CreateShareLinkSheet(
 
 @Composable
 private fun HiddenDeviceItemsSection(
-    state: AppState,
     deviceId: String,
     deviceOnline: Boolean,
     deviceAccessible: Boolean,
     hiddenItems: dev.agentsanywhere.v3.core.merge.HiddenDeviceItems,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     Column(
         Modifier
@@ -1698,10 +1703,10 @@ private fun HiddenDeviceItemsSection(
                             }
                             GlassButton(
                                 title = "恢复显示",
-                                enabled = deviceAccessible || state.debugDemoActive,
+                                enabled = deviceAccessible || workspace.debugDemoActive,
                                 height = 32.dp,
                                 font = UIKitFonts.footnote,
-                                onClick = { state.restoreProject(deviceId, entry.record.id) },
+                                onClick = { assembly.sidebarProjection.restoreProject(deviceId, entry.record.id) },
                             )
                         }
                     }
@@ -1744,10 +1749,10 @@ private fun HiddenDeviceItemsSection(
                             }
                             GlassButton(
                                 title = "恢复显示",
-                                enabled = deviceAccessible || state.debugDemoActive,
+                                enabled = deviceAccessible || workspace.debugDemoActive,
                                 height = 32.dp,
                                 font = UIKitFonts.footnote,
-                                onClick = { state.restoreSession(deviceId, entry.session.id) },
+                                onClick = { assembly.sidebarProjection.restoreSession(deviceId, entry.session.id) },
                             )
                         }
                     }
@@ -1823,15 +1828,17 @@ private fun formatShortDateTime(iso: String): String? = runCatching {
 
 @Composable
 private fun LanRelayedConnectionSection(
-    state: AppState,
     meta: LanDeviceMeta.Relayed,
     deviceName: String,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val entry = meta.entry
     val hostOnline = entry.relayHostOnline
     val effectiveOnline = entry.effectiveOnline
-    val devColor = semanticDeviceColor(entry.peerDeviceId, state.resolveDeviceColor(entry.peerDeviceId))
+    val devColor = semanticDeviceColor(entry.peerDeviceId, assembly.deviceTopology.resolveDeviceColor(entry.peerDeviceId))
 
     Column(
         Modifier
@@ -1952,7 +1959,7 @@ private fun LanRelayedConnectionSection(
                     height = 46.dp,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+                        navigation.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
                     },
                 )
             }
@@ -1965,7 +1972,7 @@ private fun LanRelayedConnectionSection(
                     symbol = "RefreshCw",
                     height = 42.dp,
                     modifier = Modifier.weight(1f),
-                    onClick = { state.reconnectLanPeer(entry.peerDeviceId) },
+                    onClick = { workspace.reconnectLanPeer(entry.peerDeviceId) },
                 )
                 GlassButton(
                     title = "打开中转主机",
@@ -1973,8 +1980,8 @@ private fun LanRelayedConnectionSection(
                     height = 42.dp,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        state.closeDeviceSettingsSheet()
-                        state.openDevice(entry.relayHostDeviceId)
+                        assembly.bridgeCoordinator.closeDeviceSettingsSheet()
+                        navigation.openDevice(entry.relayHostDeviceId)
                     },
                 )
             }
@@ -1988,12 +1995,13 @@ private fun LanRelayedConnectionSection(
 
 @Composable
 private fun LanRelayedGeneralSection(
-    state: AppState,
     meta: LanDeviceMeta.Relayed,
     device: ListDevicesResponseDeviceRecord?,
     deviceName: String,
     resolvedColor: String?,
 ) {
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
@@ -2047,9 +2055,9 @@ private fun LanRelayedGeneralSection(
                                     .pressable(Press.Dim, enabled = online, label = swatch.wire) {
                                         scope.launch {
                                             runCatching {
-                                                state.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
+                                                workspace.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
                                             }.onFailure {
-                                                state.showToast("更新标识色失败，请稍后重试", "danger")
+                                                navigation.showToast("更新标识色失败，请稍后重试", "danger")
                                             }
                                         }
                                     },
@@ -2076,7 +2084,7 @@ private fun LanRelayedGeneralSection(
                 height = UIKitMetrics.glassButtonHeight,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+                    navigation.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
         }
@@ -2089,12 +2097,14 @@ private fun LanRelayedGeneralSection(
 
 @Composable
 private fun LanDirectGeneralSection(
-    state: AppState,
     meta: LanDeviceMeta.Direct,
     device: ListDevicesResponseDeviceRecord?,
     deviceName: String,
     resolvedColor: String?,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
@@ -2160,10 +2170,10 @@ private fun LanDirectGeneralSection(
                                 saving = true
                                 scope.launch {
                                     try {
-                                        state.updateDeviceAppearance(deviceId, name = nameInput.trim())
-                                        state.showToast("已更新设备名称", "success")
+                                        workspace.updateDeviceAppearance(deviceId, name = nameInput.trim())
+                                        navigation.showToast("已更新设备名称", "success")
                                     } catch (err: Throwable) {
-                                        state.showToast(err.message ?: "更新设备名称失败", "danger")
+                                        navigation.showToast(err.message ?: "更新设备名称失败", "danger")
                                     } finally {
                                         saving = false
                                     }
@@ -2200,9 +2210,9 @@ private fun LanDirectGeneralSection(
                                         .pressable(Press.Dim, enabled = online && !saving, label = swatch.wire) {
                                             scope.launch {
                                                 runCatching {
-                                                    state.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
+                                                    workspace.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
                                                 }.onFailure { err ->
-                                                    state.showToast(err.message ?: "更新标识色失败", "danger")
+                                                    navigation.showToast(err.message ?: "更新标识色失败", "danger")
                                                 }
                                             }
                                         },
@@ -2277,8 +2287,8 @@ private fun LanDirectGeneralSection(
             onDismiss = { disconnectConfirmOpen = false },
             onConfirm = {
                 disconnectConfirmOpen = false
-                state.closeDeviceSettingsSheet()
-                state.disconnectLanAndReturnToSignIn()
+                assembly.bridgeCoordinator.closeDeviceSettingsSheet()
+                assembly.lanUiActions.disconnectLanAndReturnToSignIn()
             },
         )
     }

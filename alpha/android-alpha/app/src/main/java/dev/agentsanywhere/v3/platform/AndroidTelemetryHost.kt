@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Keeps Android Framework concerns (`WebViewCompat.getCurrentWebViewPackage`,
  * `smallestScreenWidthDp` / foldable posture, `BuildConfig.AA_APP_CHANNEL`) decoupled from
- * [AppState] and persists opt-in / monthly rotating `anon_id` via [LocalConfigDomain].
+ * the UI shell and persists opt-in / monthly rotating `anon_id` via [LocalConfigDomain].
  */
 class AndroidTelemetryHost(
     private val app: Application,

@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
  * Invariants:
  * - Zero business state machines: subscribes to `AppKernel.localConfig.watchGroup(...)` and
  *   `AppKernel.notificationEngine.watch(appScope)` with automatic `appScope` teardown.
- * - Zero `Application`/`AppState` dependency — can be mounted headlessly against a Fake `AppKernel`.
+ * - Zero `Application`/`AppShellAssembly` dependency — can be mounted headlessly against a Fake `AppKernel`.
  */
 @Stable
 class SettingsStore(

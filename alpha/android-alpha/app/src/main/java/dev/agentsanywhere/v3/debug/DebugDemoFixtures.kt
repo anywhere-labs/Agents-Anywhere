@@ -49,7 +49,7 @@ internal data class DemoLanFixtureSet(
 
 /**
  * Pure data builders for Debug-only AVD visual inspection (`BuildConfig.DEBUG` gated).
- * Extracted from `AppState.kt` so production state orchestration stays free of demo payloads.
+ * Kept isolated from production state orchestration so runtime stores stay free of demo payloads.
  */
 internal object DebugDemoFixtures {
     fun baseDevices(): List<ListDevicesResponseDeviceRecord> = listOf(

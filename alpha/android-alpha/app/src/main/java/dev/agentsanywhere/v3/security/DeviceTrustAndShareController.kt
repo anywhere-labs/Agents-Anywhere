@@ -51,7 +51,7 @@ internal class DeviceTrustAndShareController(
     private var tunnelRevokedEffectDispose: Disposable? = null
 
     /**
-     * Synchronously resets per-account transient state when `AppState.resetAccountScope` tears
+     * Synchronously resets per-account transient state when `AccountLifecycleEngine` tears
      * down the previous `accountScope`.
      */
     fun onAccountScopeReset() {

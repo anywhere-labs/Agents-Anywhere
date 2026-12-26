@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Hold native SplashScreen until stored auth state resolves — zero SignInScreen flash on cold start.
-        splash.setKeepOnScreenCondition { !appInstance.state.authResolved }
+        splash.setKeepOnScreenCondition { !appInstance.assembly.workspace.authResolved }
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
                 .collect { info ->
                     val fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
                     if (fold != null) {
-                        appInstance.state.telemetry.onFoldableFeatureDetected()
+                        appInstance.assembly.telemetry.onFoldableFeatureDetected()
                     }
                     isUnfoldedPosture = fold != null &&
                         (fold.state == FoldingFeature.State.FLAT || fold.state == FoldingFeature.State.HALF_OPENED) &&
@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val sysDark = isSystemInDarkTheme()
-            val dark = debugOptions.darkOverride ?: when (appInstance.state.appearance) {
+            val dark = debugOptions.darkOverride ?: when (appInstance.assembly.settings.appearance) {
                 "dark" -> true
                 "light" -> false
                 else -> sysDark
@@ -96,7 +96,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         appInstance.glass.refreshAccessibility()
-        appInstance.state.onActivityResumed(this)
+        val assembly = appInstance.assembly
+        if (!assembly.workspace.debugDemoActive) {
+            assembly.appUpdateCoordinator.resumePendingApkInstallIfPermitted(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,6 +114,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val assembly = appInstance.assembly
         val parsedDebug = DebugLaunchOptions.parse(intent)
         if (
             parsedDebug.darkOverride != null ||
@@ -123,21 +127,34 @@ class MainActivity : ComponentActivity() {
             debugOptions = parsedDebug
             appInstance.glass.frostOverride = parsedDebug.glassFrost
             if (parsedDebug.demoScreen != null) {
-                appInstance.state.applyDebugDemoScreen(parsedDebug.demoScreen)
+                assembly.debugDemoSeeder.applyDebugDemoScreen(parsedDebug.demoScreen)
             }
-            appInstance.state.applyDebugSyncPhasePreview(parsedDebug.previewSyncPhase)
+            assembly.conversationRuntime.applyDebugSyncPhasePreview(parsedDebug.previewSyncPhase)
             if (parsedDebug.debugUpdate != null) {
-                appInstance.state.applyDebugUpdatePreview(
+                assembly.debugDemoSeeder.applyDebugUpdatePreview(
                     mode = parsedDebug.debugUpdate,
                     demoScreen = parsedDebug.demoScreen,
                 )
             }
         }
-        intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
+        intent?.data?.let { uri ->
+            assembly.navigation.handleDeepLink(
+                uri = uri,
+                onOpenLanPairing = { assembly.lanUiActions.openAddLanDeviceSheet(initialUri = it) },
+                onOpenShareInvite = { token, origin ->
+                    assembly.navigation.openShareInvite(token, origin, assembly.workspace.isSignedInCloud)
+                },
+            )
+        }
         val alreadyEnqueued = intent?.getBooleanExtra(PushRuntimeBridge.EXTRA_ALREADY_ENQUEUED, false) == true
         if (!alreadyEnqueued) {
             AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
-                appInstance.state.handlePushDestination(dest)
+                assembly.navigation.handlePushDestination(
+                    dest = dest,
+                    canEnterWorkspace = assembly.workspace.canEnterWorkspace,
+                    onOpenConversation = assembly.navigation::openConversation,
+                    onOpenDevice = { assembly.navigation.openDevice(it) },
+                )
             }
         }
         // Clear consumed notification extras so Activity recreation doesn't re-open stale targets.

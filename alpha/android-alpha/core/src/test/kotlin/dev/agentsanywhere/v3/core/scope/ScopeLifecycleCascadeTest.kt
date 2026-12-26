@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 
 /**
  * Verifies the Android 3-tier `cordis-lite` lifecycle tree (`appScope -> accountScope -> conversationScope`)
- * used by `AppState` and `ConversationRuntimeController` without requiring Android Framework / Looper.
+ * used by `AppKernel` and `ConversationRuntimeController` without requiring Android Framework / Looper.
  * Runs in GitHub Actions Alpha CI via `./gradlew :core:test`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)

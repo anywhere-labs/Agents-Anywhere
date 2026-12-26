@@ -25,7 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.services.NotificationPermissionState
 import dev.agentsanywhere.v3.platform.BatteryOptimizationHelper
@@ -86,7 +89,11 @@ internal fun resolveNotificationsStatusSubtitle(
 }
 
 @Composable
-internal fun NotificationsSettingsPage(state: AppState) {
+internal fun NotificationsSettingsPage() {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val settings = LocalSettingsStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -96,13 +103,13 @@ internal fun NotificationsSettingsPage(state: AppState) {
     var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifPermissionState = if (granted) NotificationPermissionState.AUTHORIZED else NotificationPermissionState.DENIED
-        if (granted) state.updatePushEnabled(true)
+        if (granted) settings.updatePushEnabled(true)
     }
 
     // Hydrate synced notification preferences & OS permission state whenever this page opens.
     LaunchedEffect(Unit) {
-        notifPermissionState = state.notificationService.permissionState()
-        state.syncPushPreferencesFromServer(force = true)
+        notifPermissionState = kernel.peripherals.notification.permissionState()
+        settings.syncPushPreferencesFromServer(force = true)
     }
 
     // Re-check OS notification & battery optimization status when returning from system Settings.
@@ -110,7 +117,7 @@ internal fun NotificationsSettingsPage(state: AppState) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 uiScope.launch {
-                    notifPermissionState = state.notificationService.permissionState()
+                    notifPermissionState = kernel.peripherals.notification.permissionState()
                 }
                 ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
             }
@@ -119,29 +126,29 @@ internal fun NotificationsSettingsPage(state: AppState) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val availability = state.pushState.availability(
-        userEnabled = state.pushEnabled && state.privacyConsented,
+    val availability = settings.pushState.availability(
+        userEnabled = settings.pushEnabled && settings.privacyConsented,
         osPermissionGranted = notifPermissionGranted,
     )
     val statusSummary = resolveNotificationsStatusSubtitle(
-        pushEnabled = state.pushEnabled,
-        privacyConsented = state.privacyConsented,
-        isSignedInCloud = state.isSignedInCloud,
+        pushEnabled = settings.pushEnabled,
+        privacyConsented = settings.privacyConsented,
+        isSignedInCloud = workspace.isSignedInCloud,
         availability = availability,
     )
     val liveUpdatesSubtitle = when {
-        !state.liveUpdatesEnabled -> "关闭后不再在通知栏展示进行中的对话"
-        Build.VERSION.SDK_INT >= 36 && state.liveUpdates.canPostPromotedLiveUpdates() ->
+        !settings.liveUpdatesEnabled -> "关闭后不再在通知栏展示进行中的对话"
+        Build.VERSION.SDK_INT >= 36 && assembly.liveUpdates.canPostPromotedLiveUpdates() ->
             "已在通知栏与状态栏实时展示最多 3 个对话"
         else -> "在通知栏集中展示最多 3 个进行中的对话"
     }
     val keepAliveSubtitle = when {
-        state.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
-        state.keepAliveTimedOut -> "已达系统今日后台时长上限，切回前台后自动恢复"
-        state.backgroundKeepAliveEnabled -> "有任务运行或终端打开时不易断连，耗电略增"
+        settings.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
+        settings.keepAliveTimedOut -> "已达系统今日后台时长上限，切回前台后自动恢复"
+        settings.backgroundKeepAliveEnabled -> "有任务运行或终端打开时不易断连，耗电略增"
         else -> "切出应用后将尽快释放连接，由推送提醒进度"
     }
-    val prefsBusy = state.notificationPrefsSaving
+    val prefsBusy = settings.notificationPrefsSaving
 
     Column(
         Modifier
@@ -157,22 +164,22 @@ internal fun NotificationsSettingsPage(state: AppState) {
             GroupedToggleRow(
                 title = "消息通知",
                 subtitle = statusSummary,
-                checked = state.pushEnabled,
+                checked = settings.pushEnabled,
                 enabled = true,
                 onCheckedChange = { enabled ->
-                    if (enabled && state.isSignedInCloud && !state.privacyConsented) {
-                        state.grantPrivacyConsent()
+                    if (enabled && workspace.isSignedInCloud && !settings.privacyConsented) {
+                        settings.grantPrivacyConsent()
                     }
-                    state.updatePushEnabled(enabled)
+                    settings.updatePushEnabled(enabled)
                 },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "多任务实时更新",
                 subtitle = liveUpdatesSubtitle,
-                checked = state.liveUpdatesEnabled,
+                checked = settings.liveUpdatesEnabled,
                 enabled = true,
-                onCheckedChange = { state.updateLiveUpdatesEnabled(it) },
+                onCheckedChange = { settings.updateLiveUpdatesEnabled(it) },
             )
             if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 GroupedDivider(indent = 18.dp)
@@ -194,60 +201,60 @@ internal fun NotificationsSettingsPage(state: AppState) {
             GroupedToggleRow(
                 title = "等待审批",
                 subtitle = "需要你确认操作或权限时立即提醒",
-                checked = state.notifyOnApproval,
+                checked = settings.notifyOnApproval,
                 enabled = !prefsBusy,
-                onCheckedChange = { state.updateNotifyOnApproval(it) },
+                onCheckedChange = { settings.updateNotifyOnApproval(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "Agent 提问",
                 subtitle = "Agent 向你提问时静默提醒，不打断声音",
-                checked = state.notifyOnQuestion,
+                checked = settings.notifyOnQuestion,
                 enabled = !prefsBusy,
-                onCheckedChange = { state.updateNotifyOnQuestion(it) },
+                onCheckedChange = { settings.updateNotifyOnQuestion(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "完成提醒",
                 subtitle = "对话回复完成时发送提醒",
-                checked = state.notifyOnComplete,
+                checked = settings.notifyOnComplete,
                 enabled = !prefsBusy,
-                onCheckedChange = { state.updateNotifyOnComplete(it) },
+                onCheckedChange = { settings.updateNotifyOnComplete(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "出错提醒",
                 subtitle = "任务运行遇到异常时立即提醒",
-                checked = state.notifyOnError,
+                checked = settings.notifyOnError,
                 enabled = !prefsBusy,
-                onCheckedChange = { state.updateNotifyOnError(it) },
+                onCheckedChange = { settings.updateNotifyOnError(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "提示音",
                 subtitle = "关闭后所有提醒均静默展示",
-                checked = state.notifySound,
+                checked = settings.notifySound,
                 enabled = !prefsBusy,
-                onCheckedChange = { state.updateNotifySound(it) },
+                onCheckedChange = { settings.updateNotifySound(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
                 title = "仅在后台提醒",
                 subtitle = "在应用内查看其他对话时不弹横幅",
-                checked = state.onlyWhenBackground,
+                checked = settings.onlyWhenBackground,
                 enabled = true,
-                onCheckedChange = { state.updateOnlyWhenBackground(it) },
+                onCheckedChange = { settings.updateOnlyWhenBackground(it) },
             )
         }
 
-        if (state.isSignedInCloud) {
+        if (workspace.isSignedInCloud) {
             GroupedSection(header = "共享与协作") {
                 GroupedToggleRow(
                     title = "共享设备动态",
                     subtitle = "协作者操作你的设备或共享设备有动态时提醒",
-                    checked = state.notifySharedActivity,
+                    checked = settings.notifySharedActivity,
                     enabled = !prefsBusy,
-                    onCheckedChange = { state.updateNotifySharedActivity(it) },
+                    onCheckedChange = { settings.updateNotifySharedActivity(it) },
                 )
             }
         }
@@ -259,9 +266,9 @@ internal fun NotificationsSettingsPage(state: AppState) {
             GroupedToggleRow(
                 title = "任务运行期间保持连接",
                 subtitle = keepAliveSubtitle,
-                checked = state.backgroundKeepAliveEnabled,
+                checked = settings.backgroundKeepAliveEnabled,
                 enabled = true,
-                onCheckedChange = { state.updateBackgroundKeepAliveEnabled(it) },
+                onCheckedChange = { assembly.keepAliveCoordinator.updateBackgroundKeepAliveEnabled(it) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedNavigationRow(

@@ -67,7 +67,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.auth.AuthState
@@ -184,7 +188,12 @@ private fun partitionRegularProjects(
 }
 
 @Composable
-fun Sidebar(state: AppState) {
+fun Sidebar() {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val surface = LocalSidebarSurface.current ?: SidebarSurface(
@@ -264,32 +273,32 @@ fun Sidebar(state: AppState) {
         // Defer remote device activation/refresh until AFTER the 240ms horizontal slide settles
         // (1:1 iOS `SidebarView.swift:1354`) so incoming RPC mutations never stall mid-animation.
         if (currentId != null && drillDeviceId == currentId) {
-            val dev = state.devices.firstOrNull { it.id == currentId }
+            val dev = workspace.devices.firstOrNull { it.id == currentId }
             if (dev != null && dev.presence == "online") {
                 val isEncrypted = dev.modeHint == "encrypted"
-                if (!isEncrypted || state.isDevicePaired(currentId)) {
-                    state.activateEncryptedDevice(currentId)
+                if (!isEncrypted || assembly.deviceTopology.isDevicePaired(currentId)) {
+                    assembly.deviceTopology.activateEncryptedDevice(currentId)
                 }
             }
         }
     }
-    LaunchedEffect(state.devices, state.trustStoreRevision, drillDeviceId) {
+    LaunchedEffect(workspace.devices, workspace.trustStoreRevision, drillDeviceId) {
         val current = drillDeviceId ?: return@LaunchedEffect
-        val dev = state.devices.firstOrNull { it.id == current }
-        if (dev == null || !state.isIsolatedSidebarDevice(dev)) drillDeviceId = null
+        val dev = workspace.devices.firstOrNull { it.id == current }
+        if (dev == null || !assembly.deviceTopology.isIsolatedSidebarDevice(dev)) drillDeviceId = null
     }
 
-    val sidebarCurrentlyOpen = if (surface.isElevatedGrey) state.splitSidebarOpen else state.drawerOpen
+    val sidebarCurrentlyOpen = if (surface.isElevatedGrey) navigation.splitSidebarOpen else navigation.drawerOpen
     BackHandler(enabled = drillDeviceId != null && sidebarCurrentlyOpen) {
         drillDeviceId = null
     }
 
     // Both remote encrypted devices and shared devices stay isolated under "Work Devices" and drill into Pane 2.
-    val isolatedDeviceIds = remember(state.devices, state.trustStoreRevision) {
-        state.devices.filter { state.isIsolatedSidebarDevice(it) }.map { it.id }.toSet()
+    val isolatedDeviceIds = remember(workspace.devices, workspace.trustStoreRevision) {
+        workspace.devices.filter { assembly.deviceTopology.isIsolatedSidebarDevice(it) }.map { it.id }.toSet()
     }
-    val homeNonIsolatedDevices = remember(state.devices, isolatedDeviceIds) {
-        state.devices.filterNot { it.id in isolatedDeviceIds }
+    val homeNonIsolatedDevices = remember(workspace.devices, isolatedDeviceIds) {
+        workspace.devices.filterNot { it.id in isolatedDeviceIds }
     }
     val homeDeviceIds = remember(homeNonIsolatedDevices) {
         homeNonIsolatedDevices.map { it.id }
@@ -297,8 +306,8 @@ fun Sidebar(state: AppState) {
     val filteredDeviceIds = remember(homeDeviceIds, filterDeviceId) {
         if (filterDeviceId == "all") homeDeviceIds else homeDeviceIds.filter { it == filterDeviceId }
     }
-    val availableAgentsForFilter = remember(state.mergeState, state.projectsByDevice, homeDeviceIds) {
-        state.visibleMergedSessions
+    val availableAgentsForFilter = remember(workspace.mergeState, workspace.projectsByDevice, homeDeviceIds) {
+        workspace.visibleMergedSessions
             .filter { it.deviceId in homeDeviceIds && it.agent.isNotBlank() }
             .map { it.agent }
             .distinct()
@@ -306,8 +315,8 @@ fun Sidebar(state: AppState) {
     }
     val hasActiveFilter = filterDeviceId != "all" || filterAgentId != "all"
 
-    val rawHomeSections = remember(filteredDeviceIds, state.mergeState, state.projectsByDevice, state.sortMode) {
-        state.sidebarSections(deviceIds = filteredDeviceIds)
+    val rawHomeSections = remember(filteredDeviceIds, workspace.mergeState, workspace.projectsByDevice, settings.sortMode) {
+        assembly.sidebarProjection.sidebarSections(deviceIds = filteredDeviceIds)
     }
     val homeSections = remember(rawHomeSections, filterAgentId) {
         if (filterAgentId == "all") rawHomeSections
@@ -323,8 +332,8 @@ fun Sidebar(state: AppState) {
             recentTemporary = rawHomeSections.recentTemporary.filter { it.agent == filterAgentId },
         )
     }
-    val homePinnedSessions = remember(state.mergeState, state.projectsByDevice, filteredDeviceIds, filterAgentId) {
-        state.visibleMergedSessions.filter {
+    val homePinnedSessions = remember(workspace.mergeState, workspace.projectsByDevice, filteredDeviceIds, filterAgentId) {
+        workspace.visibleMergedSessions.filter {
             it.pinned &&
                 it.deviceId in filteredDeviceIds &&
                 (filterAgentId == "all" || it.agent == filterAgentId)
@@ -334,61 +343,61 @@ fun Sidebar(state: AppState) {
         if (showAllRecent) homeSections.recentTemporary else homeSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
     }
     val groupedHomeRecent = remember(cappedHomeRecent) {
-        val now = java.time.Instant.ofEpochMilli(state.peripheralServices.clock.nowMs())
+        val now = java.time.Instant.ofEpochMilli(kernel.peripherals.clock.nowMs())
         cappedHomeRecent.groupBy { SidebarTree.timeBucket(it.updatedAt, now = now) }
     }
-    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+    val signedInUser = (workspace.authState as? AuthState.SignedIn)?.user
 
     fun openSessionContextMenu(session: MergedSessionSummary, anchor: Rect) {
-        state.activeMenu = MenuRequest(
+        navigation.activeMenu = MenuRequest(
             anchor = anchor,
             alignEnd = true,
             items = listOf(
-                MenuItem("打开对话", "MessageSquareText") { state.openConversation(session.deviceId, session.id) },
+                MenuItem("打开对话", "MessageSquareText") { navigation.openConversation(session.deviceId, session.id) },
                 MenuItem(if (session.pinned) "取消置顶" else "置顶", if (session.pinned) "PinOff" else "Pin") {
-                    state.togglePinSession(session.deviceId, session.id, !session.pinned)
+                    assembly.sidebarProjection.togglePinSession(session.deviceId, session.id, !session.pinned)
                 },
                 MenuItem("重命名", "Pencil") {
-                    state.openRenameConversationPrompt(session.deviceId, session.id, session.title)
+                    navigation.openRenameConversationPrompt(session.deviceId, session.id, session.title)
                 },
                 MenuItem("复制对话 ID", "Copy", divider = true) {
-                    state.copyToClipboard(session.id)
-                    state.showToast("已复制对话 ID", "success")
+                    assembly.bridgeCoordinator.copyToClipboard(session.id)
+                    navigation.showToast("已复制对话 ID", "success")
                 },
-                MenuItem("隐藏对话", "EyeOff") { state.hideSession(session.deviceId, session.id) },
+                MenuItem("隐藏对话", "EyeOff") { assembly.sidebarProjection.hideSession(session.deviceId, session.id) },
             ),
         )
     }
 
     fun openProjectContextMenu(project: ResolvedSidebarProject, anchor: Rect) {
-        state.activeMenu = MenuRequest(
+        navigation.activeMenu = MenuRequest(
             anchor = anchor,
             alignEnd = true,
             items = listOf(
                 MenuItem("在此项目新建对话", "SquarePen") {
-                    state.openNewConversation(deviceId = project.deviceId, cwd = project.cwd)
+                    navigation.openNewConversation(deviceId = project.deviceId, cwd = project.cwd)
                 },
                 MenuItem(if (project.pinned) "取消置顶" else "置顶项目", if (project.pinned) "PinOff" else "Pin") {
-                    state.togglePinProject(project.deviceId, project.projectId, project.cwd, project.name, !project.pinned)
+                    assembly.sidebarProjection.togglePinProject(project.deviceId, project.projectId, project.cwd, project.name, !project.pinned)
                 },
                 MenuItem("重命名项目", "Pencil") { renamingProject = project },
                 MenuItem("隐藏项目", "EyeOff", divider = true) {
-                    state.hideProject(project.deviceId, project.projectId, project.cwd, project.name)
+                    assembly.sidebarProjection.hideProject(project.deviceId, project.projectId, project.cwd, project.name)
                 },
             ),
         )
     }
 
     fun openDeviceContextMenu(device: ListDevicesResponseDeviceRecord, anchor: Rect) {
-        val shared = state.isSharedDevice(device)
-        val lanMeta = state.lanDeviceMeta(device.id)
+        val shared = assembly.deviceTopology.isSharedDevice(device)
+        val lanMeta = workspace.lanDeviceMeta(device.id)
         val isLanDirect = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Direct
         val isLanRelayed = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed
         val isCloudRelayed = (lanMeta as? dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed)?.entry?.viaCloud == true
         val isLan = lanMeta != null
         val items = mutableListOf(
-            MenuItem("打开设备页", "Monitor") { state.openDevice(device.id) },
-            MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
+            MenuItem("打开设备页", "Monitor") { navigation.openDevice(device.id) },
+            MenuItem("设备设置", "Settings") { navigation.openDeviceSettings(device.id) },
         )
         if (isLan) {
             if (lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed) {
@@ -397,13 +406,13 @@ fun Sidebar(state: AppState) {
                         "中转链路",
                         if (isCloudRelayed) "Waypoints" else "Wifi",
                     ) {
-                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                        navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                     },
                 )
                 if (lanMeta.entry.viaCloud) {
                     items.add(
                         MenuItem("中转主机本地直连设置", "Wifi") {
-                            state.openDeviceSettings(
+                            navigation.openDeviceSettings(
                                 lanMeta.entry.relayHostDeviceId,
                                 dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
                             )
@@ -411,62 +420,62 @@ fun Sidebar(state: AppState) {
                     )
                 }
             }
-            items.add(MenuItem("重新连接", "RefreshCw") { state.reconnectLanPeer(device.id) })
+            items.add(MenuItem("重新连接", "RefreshCw") { workspace.reconnectLanPeer(device.id) })
         } else if (!shared) {
             items.add(
                 MenuItem("本地直连", "Wifi") {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                    navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
             items.add(
                 MenuItem("分享设备", "Users") {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
+                    navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
                 },
             )
         }
-        items.add(MenuItem("在此设备新建对话", "SquarePen") { state.openNewConversation(deviceId = device.id) })
+        items.add(MenuItem("在此设备新建对话", "SquarePen") { navigation.openNewConversation(deviceId = device.id) })
         items.add(
             MenuItem("复制设备 ID", "Copy", divider = true) {
-                state.copyToClipboard(device.id)
-                state.showToast("已复制设备 ID", "success")
+                assembly.bridgeCoordinator.copyToClipboard(device.id)
+                navigation.showToast("已复制设备 ID", "success")
             },
         )
         if (isLanDirect) {
             items.add(
                 MenuItem("断开连接", "WifiOff", destructive = true, divider = true) {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
+                    navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                 },
             )
         } else if (!isLan) {
-            if (state.isDeviceNormalDowngraded(device)) {
+            if (assembly.deviceTopology.isDeviceNormalDowngraded(device)) {
                 items.add(
                     MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
-                        state.requestNormalFallbackConfirm(device.id)
+                        assembly.deviceTrust.requestNormalFallbackConfirm(device.id)
                     },
                 )
-            } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
+            } else if (device.modeHint == "encrypted" && !assembly.deviceTopology.isDevicePaired(device.id)) {
                 items.add(
                     MenuItem("核对 8 位安全码", "ShieldCheck") {
-                        state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
+                        navigation.sasPairingSheet = SasPairingUiState.Ready(device.id, assembly.deviceTopology.resolveDeviceName(device.id))
                     },
                 )
             }
-            if (state.isDevicePaired(device.id)) {
+            if (assembly.deviceTopology.isDevicePaired(device.id)) {
                 items.add(
                     MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
-                        state.requestUnpairDeviceConfirm(device.id)
+                        assembly.deviceTrust.requestUnpairDeviceConfirm(device.id)
                     },
                 )
             }
             if (shared) {
                 items.add(
-                    MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
-                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
+                    MenuItem("退出共享", "LogOut", destructive = true, divider = !assembly.deviceTopology.isDevicePaired(device.id)) {
+                        navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                     },
                 )
             }
         }
-        state.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
+        navigation.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
     }
 
     val densityScale = LocalDensity.current.density
@@ -531,7 +540,7 @@ fun Sidebar(state: AppState) {
                         height = 48.dp,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            state.openNewConversation(deviceId = drillDeviceId)
+                            navigation.openNewConversation(deviceId = drillDeviceId)
                         },
                     )
                     Spacer(Modifier.weight(1f))
@@ -541,7 +550,7 @@ fun Sidebar(state: AppState) {
                             .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 // Keep the sidebar drawer open behind the sheet (1:1 iOS `SidebarView.swift`).
-                                state.settingsOpen = true
+                                navigation.settingsOpen = true
                             }
                             .glass(CircleShape),
                         contentAlignment = Alignment.Center,
@@ -550,14 +559,14 @@ fun Sidebar(state: AppState) {
                             AccountAvatar(
                                 name = signedInUser.label,
                                 size = 38.dp,
-                                avatarUrl = state.currentUserAvatarUrl,
+                                avatarUrl = workspace.currentUserAvatarUrl,
                             )
                         } else {
                             UIKitSymbol("Settings", size = 20.dp, tint = c.label)
                         }
                     }
                     AnimatedVisibility(
-                        visible = state.appUpdateState.showsSidebarIndicator,
+                        visible = assembly.appUpdateCoordinator.appUpdateState.showsSidebarIndicator,
                         enter = fadeIn(UIKitMotion.iosTween(180)) + scaleIn(
                             initialScale = 0.85f,
                             animationSpec = iosSpring(0.24f, 0.92f),
@@ -570,11 +579,11 @@ fun Sidebar(state: AppState) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Spacer(Modifier.width(8.dp))
                             SidebarUpdateIndicatorButton(
-                                update = state.appUpdateState,
+                                update = assembly.appUpdateCoordinator.appUpdateState,
                                 ringColor = surface.background,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.updateSheetOpen = true
+                                    navigation.updateSheetOpen = true
                                 },
                             )
                         }
@@ -604,7 +613,7 @@ fun Sidebar(state: AppState) {
         ) {
                 // 1. Top Primary Group: `+ 新对话` 42dp outlined capsule + `云盘` 40dp capsule row
                 item(key = "top_actions") {
-                    val isNewSelected = state.destination is PrimaryDestination.NewSession
+                    val isNewSelected = navigation.destination is PrimaryDestination.NewSession
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             Modifier
@@ -623,7 +632,7 @@ fun Sidebar(state: AppState) {
                                 )
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.openNewConversation()
+                                    navigation.openNewConversation()
                                 }
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -632,23 +641,23 @@ fun Sidebar(state: AppState) {
                             UIKitSymbol("Plus", size = 17.dp, tint = c.label)
                             UIKitText("新对话", font = UIKitFonts.callout, weight = 500, color = c.label)
                         }
-                        if (state.isSignedInCloud) {
+                        if (workspace.isSignedInCloud) {
                             SidebarCapsuleRow(
                                 title = "云盘",
                                 symbol = "Cloud",
-                                selected = state.destination is PrimaryDestination.Drive,
+                                selected = navigation.destination is PrimaryDestination.Drive,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.openDrive("/")
+                                    navigation.openDrive("/")
                                 },
                             )
                         }
                         SidebarCapsuleOrchesRow(
                             title = "Orches",
-                            selected = state.destination is PrimaryDestination.Orches,
+                            selected = navigation.destination is PrimaryDestination.Orches,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.openOrches()
+                                navigation.openOrches()
                             },
                         )
                     }
@@ -660,14 +669,14 @@ fun Sidebar(state: AppState) {
                         title = "工作设备",
                         expanded = devicesExpanded,
                         onToggle = { devicesExpanded = !devicesExpanded },
-                        trailing = if (state.isSignedInCloud) {
+                        trailing = if (workspace.isSignedInCloud) {
                             {
                                 Box(
                                     Modifier
                                         .size(28.dp)
                                         .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
                                         .pressable(Press.Dim, label = "添加工作设备") {
-                                            state.activeMenu = MenuRequest(
+                                            navigation.activeMenu = MenuRequest(
                                                 anchor = addDeviceBtnAnchor,
                                                 alignEnd = true,
                                                 items = listOf(
@@ -675,7 +684,7 @@ fun Sidebar(state: AppState) {
                                                         pasteShareInviteOpen = true
                                                     },
                                                     MenuItem("添加自己的电脑", "Laptop") {
-                                                        state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                                        navigation.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
                                                     },
                                                 ),
                                             )
@@ -691,11 +700,11 @@ fun Sidebar(state: AppState) {
                     )
                 }
                 if (devicesExpanded) {
-                    if (state.devicesError != null && state.devices.isEmpty()) {
+                    if (workspace.devicesError != null && workspace.devices.isEmpty()) {
                         item(key = "dev_err") {
-                            UIKitText(state.devicesError!!, font = UIKitFonts.footnote, color = c.red, modifier = Modifier.padding(12.dp))
+                            UIKitText(workspace.devicesError!!, font = UIKitFonts.footnote, color = c.red, modifier = Modifier.padding(12.dp))
                         }
-                    } else if (state.devices.isEmpty() && !state.devicesLoaded) {
+                    } else if (workspace.devices.isEmpty() && !workspace.devicesLoaded) {
                         item(key = "dev_loading") {
                             Row(
                                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -706,7 +715,7 @@ fun Sidebar(state: AppState) {
                                 UIKitText("正在连接设备…", font = UIKitFonts.footnote, color = c.secondaryLabel)
                             }
                         }
-                    } else if (state.devices.isEmpty()) {
+                    } else if (workspace.devices.isEmpty()) {
                         item(key = "dev_empty") {
                             UIKitText(
                                 "还没有已连接的工作设备",
@@ -716,18 +725,18 @@ fun Sidebar(state: AppState) {
                             )
                         }
                     } else {
-                        items(state.devices, key = { "dev_${it.id}" }) { device ->
-                            val isIsolated = state.isIsolatedSidebarDevice(device)
+                        items(workspace.devices, key = { "dev_${it.id}" }) { device ->
+                            val isIsolated = assembly.deviceTopology.isIsolatedSidebarDevice(device)
                             SidebarDeviceRow(
                                 device = device,
-                                displayName = state.resolveDeviceName(device.id),
-                                resolvedColor = state.resolveDeviceColor(device.id),
-                                isPaired = state.isDevicePaired(device.id),
-                                isDowngraded = state.isDeviceDowngraded(device),
-                                isLanDevice = state.isLanDevice(device.id),
-                                isCloudRelayed = state.isCloudRelayedLanDevice(device.id),
+                                displayName = assembly.deviceTopology.resolveDeviceName(device.id),
+                                resolvedColor = assembly.deviceTopology.resolveDeviceColor(device.id),
+                                isPaired = assembly.deviceTopology.isDevicePaired(device.id),
+                                isDowngraded = assembly.deviceTopology.isDeviceDowngraded(device),
+                                isLanDevice = workspace.isLanDevice(device.id),
+                                isCloudRelayed = workspace.isCloudRelayedLanDevice(device.id),
                                 showsDrillChevron = isIsolated,
-                                selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
+                                selected = (navigation.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (isIsolated) {
@@ -736,7 +745,7 @@ fun Sidebar(state: AppState) {
                                         // tapping the device card header in Pane 2 opens the Device page.
                                         drillDeviceId = device.id
                                     } else {
-                                        state.openDevice(device.id)
+                                        navigation.openDevice(device.id)
                                     }
                                 },
                                 onLongClick = { anchor ->
@@ -765,14 +774,14 @@ fun Sidebar(state: AppState) {
                                 SidebarProjectRow(
                                     project = proj,
                                     collapsed = collapsed,
-                                    deviceColor = state.devices.firstOrNull { it.id == proj.deviceId }?.color,
+                                    deviceColor = workspace.devices.firstOrNull { it.id == proj.deviceId }?.color,
                                     showDeviceDot = true,
                                     onToggle = {
                                         collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
                                     },
                                     onNewSession = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                        navigation.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                     },
                                     onLongClick = { anchor ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -782,15 +791,15 @@ fun Sidebar(state: AppState) {
                             }
                             if (!collapsed) {
                                 val showAll = proj.id in expandedSessionProjects
-                                val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                val part = partitionProjectSessions(proj.sessions, showAll, navigation.destination)
                                 items(part.visible, key = { "pin_ps_${proj.id}_${it.id}" }) { s ->
                                     SidebarSessionRow(
                                         session = s,
                                         indented = true,
                                         showAge = false,
-                                        unreadVisible = state.isSessionUnreadVisible(s),
-                                        selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                        onClick = { state.openConversation(s.deviceId, s.id) },
+                                        unreadVisible = settings.isSessionUnreadVisible(s),
+                                        selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                        onClick = { navigation.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                     )
                                 }
@@ -815,12 +824,12 @@ fun Sidebar(state: AppState) {
                             SidebarSessionRow(
                                 session = s,
                                 indented = false,
-                                deviceColor = state.devices.firstOrNull { it.id == s.deviceId }?.color,
+                                deviceColor = workspace.devices.firstOrNull { it.id == s.deviceId }?.color,
                                 showDeviceDot = true,
                                 showAge = false,
-                                unreadVisible = state.isSessionUnreadVisible(s),
-                                selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                onClick = { state.openConversation(s.deviceId, s.id) },
+                                unreadVisible = settings.isSessionUnreadVisible(s),
+                                selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                onClick = { navigation.openConversation(s.deviceId, s.id) },
                                 onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                             )
                         }
@@ -849,7 +858,7 @@ fun Sidebar(state: AppState) {
                                         for (dev in homeNonIsolatedDevices) {
                                             menuItems.add(
                                                 MenuItem(
-                                                    state.resolveDeviceName(dev.id),
+                                                    assembly.deviceTopology.resolveDeviceName(dev.id),
                                                     if (filterDeviceId == dev.id) "Check" else null,
                                                 ) { filterDeviceId = dev.id },
                                             )
@@ -874,15 +883,15 @@ fun Sidebar(state: AppState) {
                                         menuItems.add(
                                             MenuItem(
                                                 "最近活动排序",
-                                                if (state.sortMode == "recent") "Check" else null,
+                                                if (settings.sortMode == "recent") "Check" else null,
                                                 divider = true,
-                                            ) { state.updateSortMode("recent") },
+                                            ) { settings.updateSortMode("recent") },
                                         )
                                         menuItems.add(
                                             MenuItem(
                                                 "手动排序",
-                                                if (state.sortMode == "manual") "Check" else null,
-                                            ) { state.updateSortMode("manual") },
+                                                if (settings.sortMode == "manual") "Check" else null,
+                                            ) { settings.updateSortMode("manual") },
                                         )
                                         if (hasActiveFilter) {
                                             menuItems.add(
@@ -892,7 +901,7 @@ fun Sidebar(state: AppState) {
                                                 },
                                             )
                                         }
-                                        state.activeMenu = MenuRequest(
+                                        navigation.activeMenu = MenuRequest(
                                             anchor = filterMenuAnchor,
                                             alignEnd = false,
                                             items = menuItems,
@@ -957,7 +966,7 @@ fun Sidebar(state: AppState) {
                         val (visibleProjects, hiddenProjectsCount) = partitionRegularProjects(
                             homeSections.regular,
                             showAllProjects,
-                            state.destination,
+                            navigation.destination,
                         )
                         for (proj in visibleProjects) {
                             val collapsed = proj.id in collapsedProjects
@@ -968,14 +977,14 @@ fun Sidebar(state: AppState) {
                                 SidebarProjectRow(
                                     project = proj,
                                     collapsed = collapsed,
-                                    deviceColor = state.devices.firstOrNull { it.id == proj.deviceId }?.color,
+                                    deviceColor = workspace.devices.firstOrNull { it.id == proj.deviceId }?.color,
                                     showDeviceDot = hasDuplicateName,
                                     onToggle = {
                                         collapsedProjects = if (collapsed) collapsedProjects - proj.id else collapsedProjects + proj.id
                                     },
                                     onNewSession = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                        navigation.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                     },
                                     onLongClick = { anchor ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -985,15 +994,15 @@ fun Sidebar(state: AppState) {
                             }
                             if (!collapsed) {
                                 val showAll = proj.id in expandedSessionProjects
-                                val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                val part = partitionProjectSessions(proj.sessions, showAll, navigation.destination)
                                 items(part.visible, key = { "reg_ps_${proj.id}_${it.id}" }) { s ->
                                     SidebarSessionRow(
                                         session = s,
                                         indented = true,
                                         showAge = true,
-                                        unreadVisible = state.isSessionUnreadVisible(s),
-                                        selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                        onClick = { state.openConversation(s.deviceId, s.id) },
+                                        unreadVisible = settings.isSessionUnreadVisible(s),
+                                        selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                        onClick = { navigation.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                     )
                                 }
@@ -1028,7 +1037,7 @@ fun Sidebar(state: AppState) {
 
                 // 5. `最近` Section (day-bucketed temporary sessions + `全部标为已读` + relative time + expand more)
                 if (homeSections.recentTemporary.isNotEmpty()) {
-                    val hasUnread = homeSections.recentTemporary.any { state.isSessionUnreadVisible(it) }
+                    val hasUnread = homeSections.recentTemporary.any { settings.isSessionUnreadVisible(it) }
                     item(key = "sec_recent") {
                         SidebarCollapsibleHeader(
                             title = "最近",
@@ -1041,7 +1050,7 @@ fun Sidebar(state: AppState) {
                                             .size(28.dp)
                                             .pressable(Press.Dim, label = "全部标为已读") {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                state.markAllSessionsRead()
+                                                assembly.sidebarProjection.markAllSessionsRead()
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -1067,12 +1076,12 @@ fun Sidebar(state: AppState) {
                                 SidebarSessionRow(
                                     session = s,
                                     indented = false,
-                                    deviceColor = state.devices.firstOrNull { it.id == s.deviceId }?.color,
+                                    deviceColor = workspace.devices.firstOrNull { it.id == s.deviceId }?.color,
                                     showDeviceDot = true,
                                     showAge = true,
-                                    unreadVisible = state.isSessionUnreadVisible(s),
-                                    selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                    onClick = { state.openConversation(s.deviceId, s.id) },
+                                    unreadVisible = settings.isSessionUnreadVisible(s),
+                                    selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                    onClick = { navigation.openConversation(s.deviceId, s.id) },
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                 )
                             }
@@ -1094,26 +1103,26 @@ fun Sidebar(state: AppState) {
         // ── Pane 2: Isolated Device Drill-Down Pane (Remote Encrypted + Shared Devices) ──
         val targetId = drillDeviceId ?: retainedDrillDeviceId
         if (targetId != null) {
-            val dev = state.devices.firstOrNull { it.id == targetId }
-            val isShared = state.isSharedDevice(dev)
-            val isRemoteEnc = dev != null && state.isRemoteEncryptedDevice(dev)
-            val isPaired = state.isDevicePaired(targetId)
-            val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
-            val isDowngradedAny = dev != null && state.isDeviceDowngraded(dev)
-            val encConnError = state.encryptedConnectionErrorByDevice[targetId]
+            val dev = workspace.devices.firstOrNull { it.id == targetId }
+            val isShared = assembly.deviceTopology.isSharedDevice(dev)
+            val isRemoteEnc = dev != null && assembly.deviceTopology.isRemoteEncryptedDevice(dev)
+            val isPaired = assembly.deviceTopology.isDevicePaired(targetId)
+            val isNormalDowngraded = dev != null && assembly.deviceTopology.isDeviceNormalDowngraded(dev)
+            val isDowngradedAny = dev != null && assembly.deviceTopology.isDeviceDowngraded(dev)
+            val encConnError = workspace.encryptedConnectionErrorByDevice[targetId]
             val isOnline = dev?.presence == "online"
-            val devResolvedColor = state.resolveDeviceColor(targetId)
-            val encSections = remember(targetId, state.mergeState, state.projectsByDevice, state.sortMode) {
-                state.sidebarSections(deviceIds = listOf(targetId))
+            val devResolvedColor = assembly.deviceTopology.resolveDeviceColor(targetId)
+            val encSections = remember(targetId, workspace.mergeState, workspace.projectsByDevice, settings.sortMode) {
+                assembly.sidebarProjection.sidebarSections(deviceIds = listOf(targetId))
             }
-            val encPinnedSessions = remember(targetId, state.mergeState, state.projectsByDevice) {
-                state.visibleMergedSessions.filter { it.deviceId == targetId && it.pinned }
+            val encPinnedSessions = remember(targetId, workspace.mergeState, workspace.projectsByDevice) {
+                workspace.visibleMergedSessions.filter { it.deviceId == targetId && it.pinned }
             }
             val cappedEncRecent = remember(encSections.recentTemporary, showAllEncRecent) {
                 if (showAllEncRecent) encSections.recentTemporary else encSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
             }
             val groupedEncRecent = remember(cappedEncRecent) {
-                val now = java.time.Instant.ofEpochMilli(state.peripheralServices.clock.nowMs())
+                val now = java.time.Instant.ofEpochMilli(kernel.peripherals.clock.nowMs())
                 cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt, now = now) }
             }
 
@@ -1150,13 +1159,13 @@ fun Sidebar(state: AppState) {
                 if (dev != null) {
                     item(key = "enc_dev_header") {
                         var encMenuAnchor by remember { mutableStateOf(Rect.Zero) }
-                        val devActive = (state.destination as? PrimaryDestination.Device)?.deviceId == dev.id
+                        val devActive = (navigation.destination as? PrimaryDestination.Device)?.deviceId == dev.id
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(ContinuousCapsule)
                                 .background(if (devActive) surface.selectionFill else Color.Transparent)
-                                .pressable(Press.Dim) { state.openDevice(dev.id) }
+                                .pressable(Press.Dim) { navigation.openDevice(dev.id) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1164,12 +1173,12 @@ fun Sidebar(state: AppState) {
                             DeviceStatusDotWithLock(
                                 device = dev,
                                 isPaired = isPaired,
-                                isDowngraded = state.isDeviceDowngraded(dev),
+                                isDowngraded = assembly.deviceTopology.isDeviceDowngraded(dev),
                                 resolvedColor = devResolvedColor,
                                 ringColorOverride = if (devActive) surface.selectionFill else surface.background,
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                UIKitText(state.resolveDeviceName(dev.id), font = UIKitFonts.body, weight = 500, color = c.label, maxLines = 1)
+                                UIKitText(assembly.deviceTopology.resolveDeviceName(dev.id), font = UIKitFonts.body, weight = 500, color = c.label, maxLines = 1)
                                 UIKitText(
                                     when {
                                         isNormalDowngraded -> "已切回标准保护 · 已拦截"
@@ -1226,7 +1235,7 @@ fun Sidebar(state: AppState) {
                                         .clip(ContinuousCapsule)
                                         .border(1.dp, c.orange.copy(alpha = 0.65f), ContinuousCapsule)
                                         .pressable(Press.Dim) {
-                                            state.requestNormalFallbackConfirm(dev.id)
+                                            assembly.deviceTrust.requestNormalFallbackConfirm(dev.id)
                                         },
                                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1259,7 +1268,7 @@ fun Sidebar(state: AppState) {
                                             .clip(ContinuousCapsule)
                                             .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                             .pressable(Press.Dim) {
-                                                state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
+                                                navigation.sasPairingSheet = SasPairingUiState.Ready(dev.id, assembly.deviceTopology.resolveDeviceName(dev.id))
                                             },
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1290,7 +1299,7 @@ fun Sidebar(state: AppState) {
                                                 Modifier
                                                     .clip(ContinuousCapsule)
                                                     .border(1.dp, c.red.copy(alpha = 0.55f), ContinuousCapsule)
-                                                    .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
+                                                    .pressable(Press.Dim) { assembly.deviceTrust.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
                                                 UIKitText("取消配对", font = UIKitFonts.caption, weight = 500, color = c.red)
@@ -1300,7 +1309,7 @@ fun Sidebar(state: AppState) {
                                                 Modifier
                                                     .clip(ContinuousCapsule)
                                                     .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
-                                                    .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
+                                                    .pressable(Press.Dim) { assembly.deviceTrust.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
                                                 UIKitText("重试连接", font = UIKitFonts.caption, weight = 500, color = c.label)
@@ -1311,7 +1320,7 @@ fun Sidebar(state: AppState) {
                             }
                         }
                         item(key = "enc_new") {
-                            val isNewOnDev = (state.destination as? PrimaryDestination.NewSession)?.deviceId == dev.id
+                            val isNewOnDev = (navigation.destination as? PrimaryDestination.NewSession)?.deviceId == dev.id
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -1328,7 +1337,7 @@ fun Sidebar(state: AppState) {
                                         },
                                         ContinuousCapsule,
                                     )
-                                    .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
+                                    .pressable(Press.Dim) { navigation.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -1359,22 +1368,22 @@ fun Sidebar(state: AppState) {
                                         },
                                         onNewSession = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                            navigation.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                         },
                                         onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
                                     )
                                 }
                                 if (!collapsed) {
                                     val showAll = proj.id in expandedSessionProjects
-                                    val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                    val part = partitionProjectSessions(proj.sessions, showAll, navigation.destination)
                                     items(part.visible, key = { "enc_pin_s_${proj.id}_${it.id}" }) { s ->
                                         SidebarSessionRow(
                                             session = s,
                                             indented = true,
                                             showAge = false,
-                                            unreadVisible = state.isSessionUnreadVisible(s),
-                                            selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                            onClick = { state.openConversation(s.deviceId, s.id) },
+                                            unreadVisible = settings.isSessionUnreadVisible(s),
+                                            selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                            onClick = { navigation.openConversation(s.deviceId, s.id) },
                                             onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                         )
                                     }
@@ -1400,9 +1409,9 @@ fun Sidebar(state: AppState) {
                                     session = s,
                                     indented = false,
                                     showAge = false,
-                                    unreadVisible = state.isSessionUnreadVisible(s),
-                                    selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                    onClick = { state.openConversation(s.deviceId, s.id) },
+                                    unreadVisible = settings.isSessionUnreadVisible(s),
+                                    selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                    onClick = { navigation.openConversation(s.deviceId, s.id) },
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                 )
                             }
@@ -1442,7 +1451,7 @@ fun Sidebar(state: AppState) {
                             val (visEncProjects, hiddenEncProjects) = partitionRegularProjects(
                                 encSections.regular,
                                 showAllEncProjects,
-                                state.destination,
+                                navigation.destination,
                             )
                             for (proj in visEncProjects) {
                                 val collapsed = proj.id in collapsedProjects
@@ -1457,22 +1466,22 @@ fun Sidebar(state: AppState) {
                                         },
                                         onNewSession = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            state.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
+                                            navigation.openNewConversation(deviceId = proj.deviceId, cwd = proj.cwd)
                                         },
                                         onLongClick = { anchor -> openProjectContextMenu(proj, anchor) },
                                     )
                                 }
                                 if (!collapsed) {
                                     val showAll = proj.id in expandedSessionProjects
-                                    val part = partitionProjectSessions(proj.sessions, showAll, state.destination)
+                                    val part = partitionProjectSessions(proj.sessions, showAll, navigation.destination)
                                     items(part.visible, key = { "enc_s_${proj.id}_${it.id}" }) { s ->
                                         SidebarSessionRow(
                                             session = s,
                                             indented = true,
                                             showAge = true,
-                                            unreadVisible = state.isSessionUnreadVisible(s),
-                                            selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                            onClick = { state.openConversation(s.deviceId, s.id) },
+                                            unreadVisible = settings.isSessionUnreadVisible(s),
+                                            selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                            onClick = { navigation.openConversation(s.deviceId, s.id) },
                                             onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                         )
                                     }
@@ -1530,9 +1539,9 @@ fun Sidebar(state: AppState) {
                                         session = s,
                                         indented = false,
                                         showAge = true,
-                                        unreadVisible = state.isSessionUnreadVisible(s),
-                                        selected = state.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
-                                        onClick = { state.openConversation(s.deviceId, s.id) },
+                                        unreadVisible = settings.isSessionUnreadVisible(s),
+                                        selected = navigation.destination == PrimaryDestination.Conversation(s.deviceId, s.id),
+                                        onClick = { navigation.openConversation(s.deviceId, s.id) },
                                         onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                     )
                                 }
@@ -1563,7 +1572,7 @@ fun Sidebar(state: AppState) {
         onDismiss = { pasteShareInviteOpen = false },
         onParsed = { token, serverOrigin ->
             pasteShareInviteOpen = false
-            state.openShareInvite(token, serverOrigin)
+            navigation.openShareInvite(token, serverOrigin, workspace.isSignedInCloud)
         },
     )
 
@@ -1576,7 +1585,7 @@ fun Sidebar(state: AppState) {
             confirmLabel = "保存名称",
             onConfirm = { next ->
                 renamingProject = null
-                state.renameProject(proj.deviceId, proj.projectId, proj.cwd, proj.name, next)
+                assembly.sidebarProjection.renameProject(proj.deviceId, proj.projectId, proj.cwd, proj.name, next)
             },
             onDismiss = { renamingProject = null },
         )
@@ -1591,7 +1600,7 @@ fun Sidebar(state: AppState) {
             confirmLabel = "添加项目",
             onConfirm = { cwd ->
                 creatingProjectForDevice = null
-                state.createProject(devId, cwd, name = null)
+                assembly.sidebarProjection.createProject(devId, cwd, name = null)
             },
             onDismiss = { creatingProjectForDevice = null },
         )

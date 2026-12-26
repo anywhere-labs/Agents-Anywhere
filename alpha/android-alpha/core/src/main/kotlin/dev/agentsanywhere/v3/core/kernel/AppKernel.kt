@@ -112,7 +112,7 @@ public data class BoundAccountResources(
 /**
  * Pure Layer 2 driver injection container consumed by [AppKernel].
  *
- * Platform shells (`AppState` on Android) supply real OS-backed drivers; headless tests supply
+ * Platform shells (`AppShellAssembly` on Android) supply real OS-backed drivers; headless tests supply
  * pure-memory fakes (`MockHttpService`, `InMemorySecretStoreService`, `FakeClockService`, etc.).
  */
 public class AppKernelDrivers(

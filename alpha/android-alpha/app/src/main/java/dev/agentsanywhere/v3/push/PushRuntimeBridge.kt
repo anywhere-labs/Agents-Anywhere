@@ -119,7 +119,7 @@ object JPushIncomingPolicy {
 }
 
 /**
- * Shared notification preference store uniting foreground `AppState` (`LocalConfigDomain`) and
+ * Shared notification preference store uniting foreground `AppKernel` (`LocalConfigDomain`) and
  * cold-process `AAJPushMessageReceiver` (`SharedPreferencesKvStorage` + detached `LocalConfigService`).
  */
 object NotificationPrefsStore {
@@ -174,7 +174,7 @@ object NotificationPrefsStore {
     }
 
     /**
-     * Cold-process synchronous loader used by `AAJPushMessageReceiver` before `AppState` exists.
+     * Cold-process synchronous loader used by `AAJPushMessageReceiver` before `AppShellAssembly` exists.
      * Uses a detached `LocalConfigService` (zero `Scope.root`) over `SharedPreferencesKvStorage`
      * so canonical keys, legacy keys, and mixed legacy types read identically with zero `ClassCastException`.
      */
@@ -237,7 +237,7 @@ object NotificationPrefsStore {
 }
 
 /**
- * Process-wide bridge connecting `AAJPushMessageReceiver`, `MainActivity`, `LiveUpdateManager`, and `AppState`.
+ * Process-wide bridge connecting `AAJPushMessageReceiver`, `MainActivity`, `LiveUpdateManager`, and `SettingsStore`.
  */
 object PushRuntimeBridge {
     val dedup = NotificationEventDedup(clockService = SystemClockService())

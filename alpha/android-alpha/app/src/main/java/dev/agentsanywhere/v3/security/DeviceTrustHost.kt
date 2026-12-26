@@ -18,7 +18,7 @@ import dev.agentsanywhere.v3.core.security.SasPairingSession
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 
 /**
- * Host contract between [DeviceTrustAndShareController] and `AppState`.
+ * Host contract between [DeviceTrustAndShareController] and [dev.agentsanywhere.v3.AppShellAssembly].
  * Keeps SAS pairing, tunnel revocation, E2EE trust cleanup, sharing REST APIs, and
  * normal-mode fallback decoupled from Android Framework for deterministic JVM unit testing.
  */
