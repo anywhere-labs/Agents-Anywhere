@@ -1297,7 +1297,7 @@ export default function SessionWorkspacePage() {
         list.push({
           name: cmdName,
           description: cmd.description ?? "",
-          ...(cmd.execution !== "action" ? { allowAttachments: true } : {}),
+          ...(cmd.execution !== "action" ? { allowAttachments: true, inline: true } : {}),
           run: async (arg, delivery) => {
             if (!tunnelManager || !tunnelDevice) return false
             if (cmd.execution === "action") {

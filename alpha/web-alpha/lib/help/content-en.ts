@@ -1689,7 +1689,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Queue**: Holds your message and runs it automatically as soon as the current turn finishes.",
               "**Steer**: Sends your guidance straight into the running turn so the agent adjusts course without canceling everything (`⌘Enter` / `Ctrl+Enter`).",
               "**Approvals & questions**: Sensitive commands or clarifying questions appear as inline cards that you can approve or answer from desktop or phone.",
-              "**Slash commands**: Type `/` in the message box to see built-in commands supported by the active agent.",
+              "**Slash commands**: Type `/` in the message box to see built-in commands supported by the active agent. Type `/` again later in the message (after a space or on a new line) to complete skills and other commands sent to the agent, so one message can include several.",
             ],
           },
         ],

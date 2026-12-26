@@ -11,6 +11,7 @@ import {
   compileComposerPrompt,
   decodeComposerDraft,
   detectAtTrigger,
+  detectSlashTrigger,
   encodeComposerDraft,
   hasComposerContent,
   hasMentions,
@@ -140,6 +141,27 @@ describe("detectAtTrigger", () => {
     expect(detectAtTrigger("a.b+1@foo")).toBeNull()
     expect(detectAtTrigger("@foo bar")).toBeNull()
     expect(detectAtTrigger("plain text without at")).toBeNull()
+  })
+})
+
+describe("detectSlashTrigger", () => {
+  it("matches a command word at the start or after whitespace, so later commands complete too", () => {
+    expect(detectSlashTrigger("/")).toEqual({ start: 0, end: 1, query: "" })
+    expect(detectSlashTrigger("/aapr")).toEqual({ start: 0, end: 5, query: "aapr" })
+    expect(detectSlashTrigger("/aapr write it /")).toEqual({ start: 15, end: 16, query: "" })
+    expect(detectSlashTrigger("/aapr then /code-rev")).toEqual({ start: 11, end: 20, query: "code-rev" })
+    expect(detectSlashTrigger("review \t/git:commit")).toEqual({ start: 8, end: 19, query: "git:commit" })
+  })
+
+  it("ignores paths, URLs, fractions and finished words", () => {
+    expect(detectSlashTrigger("open /Users/foo")).toBeNull()
+    expect(detectSlashTrigger("see https://example.com/a")).toBeNull()
+    expect(detectSlashTrigger("and/or")).toBeNull()
+    expect(detectSlashTrigger("1/2")).toBeNull()
+    expect(detectSlashTrigger("/aapr ")).toBeNull()
+    expect(detectSlashTrigger("/1st")).toBeNull()
+    expect(detectSlashTrigger("plain text")).toBeNull()
+    expect(detectSlashTrigger("")).toBeNull()
   })
 })
 
