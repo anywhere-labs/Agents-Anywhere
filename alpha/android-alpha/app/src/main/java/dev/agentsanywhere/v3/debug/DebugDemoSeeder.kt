@@ -33,7 +33,7 @@ internal class DebugDemoSeeder(
         if (!BuildConfig.DEBUG || screen.isNullOrBlank()) return
         if (screen in SIGNED_OUT_SCREENS) {
             state.stopBackgroundTasksForDebugDemo()
-            state.applyDebugDemoAccountState(scopeLabel = "signed_out")
+            state.kernel.accountLifecycle.applyDebugDemoLifecycle(scopeLabel = "signed_out")
             if (screen == "lan_confirm" || screen == "lan_connected") {
                 state.pendingLanPairingUri = null
                 state.addLanFromSignIn = true
@@ -53,7 +53,7 @@ internal class DebugDemoSeeder(
         resetTransientOverlays()
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
-        state.applyDebugDemoAccountState(
+        state.kernel.accountLifecycle.applyDebugDemoLifecycle(
             scopeLabel = "cloud:${demoUser.id}",
             signedInOverride = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser),
         )
@@ -93,7 +93,7 @@ internal class DebugDemoSeeder(
         state.activeSnapshotRaw = DebugDemoFixtures.activeSnapshotRaw()
 
         applyScreenSpecificOverlay(screen)
-        state.replayCurrentRouteToMain()
+        state.bridgeCoordinator.replayCurrentRouteToMain()
     }
 
     /**
@@ -109,7 +109,7 @@ internal class DebugDemoSeeder(
         state.debugDemoActive = true
 
         val previewState = DebugDemoFixtures.buildUpdatePreviewState(app, key) ?: return
-        state.appUpdateController.resetForDebugPreview(previewState)
+        state.appUpdateCoordinator.controller.resetForDebugPreview(previewState)
 
         val keepHostScreenVisible = demoScreen in setOf("drawer", "sidebar", "settings", "settings_about")
         state.updateSheetOpen = !keepHostScreenVisible
@@ -263,7 +263,7 @@ internal class DebugDemoSeeder(
 
     private fun applyLanOnlyScreen(screen: String) {
         val lanFixtures = DebugDemoFixtures.lanOnlyFixtureSet()
-        state.applyDebugDemoAccountState(scopeLabel = "lan")
+        state.kernel.accountLifecycle.applyDebugDemoLifecycle(scopeLabel = "lan")
         state.kernel.lanTopology.applyPreviewSnapshot(
             modeOverride = AccountLifecycleStatus.Lan,
             cloudDevices = emptyList(),

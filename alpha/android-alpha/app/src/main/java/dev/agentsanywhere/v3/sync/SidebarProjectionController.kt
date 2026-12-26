@@ -12,7 +12,6 @@ import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncEvent
-import dev.agentsanywhere.v3.core.sync.WorkspaceSyncSnapshot
 import dev.agentsanywhere.v3.core.sync.WorkspaceSyncUndoAction
 import dev.agentsanywhere.v3.core.sync.createProject
 import dev.agentsanywhere.v3.core.sync.hideProject
@@ -45,40 +44,26 @@ internal class SidebarProjectionController(
             getActiveSession = { state.activeSession },
             setActiveSession = { next -> runOnMain { state.activeSession = next } },
         )
-        state.kernel.workspaceSyncEngine.watch(appScope, emitCurrent = true) { next -> applySnapshot(next) }
         state.kernel.workspaceSyncEngine.watchEvents(appScope) { event -> runOnMain { handleEvent(event) } }
-    }
-
-    private fun applySnapshot(next: WorkspaceSyncSnapshot) {
-        runOnMain {
-            if (state.workspaceSyncSnapshot.revision <= next.revision) {
-                state.workspaceSyncSnapshot = next
-                if (next.lastError != state.lastError && next.lastError != null) {
-                    state.lastError = next.lastError
-                } else if (next.lastError == null && next.devicesError == null && next.devicesLoaded) {
-                    state.lastError = null
-                }
-            }
-        }
     }
 
     private fun handleEvent(event: WorkspaceSyncEvent) {
         when (event) {
-            is WorkspaceSyncEvent.ControlDevicesEvent -> state.applyDeviceEvent(event.event)
-            is WorkspaceSyncEvent.ControlDevicesSnapshot -> state.applyDevicesSnapshot(event.devices)
-            is WorkspaceSyncEvent.DeviceModeHintFlipped -> state.applyDeviceUpsert(event.device)
+            is WorkspaceSyncEvent.ControlDevicesEvent -> state.deviceTopology.applyDeviceEvent(event.event)
+            is WorkspaceSyncEvent.ControlDevicesSnapshot -> state.deviceTopology.applyDevicesSnapshot(event.devices)
+            is WorkspaceSyncEvent.DeviceModeHintFlipped -> state.deviceTopology.applyDeviceUpsert(event.device)
             is WorkspaceSyncEvent.SessionWatchEventReceived -> Unit
             WorkspaceSyncEvent.LiveUpdateSyncRequested -> Unit
             is WorkspaceSyncEvent.DeviceAppearanceChanged -> {
-                if (event.name != null) state.updateTrustNameHintAsync(event.deviceId, event.name)
+                if (event.name != null) state.deviceTopology.updateTrustNameHintAsync(event.deviceId, event.name)
                 if (event.notifyWebViews) {
-                    state.pushDevicesToActiveWebViews()
+                    state.bridgeCoordinator.pushDevicesToActiveWebViews()
                 }
             }
             is WorkspaceSyncEvent.ActiveConversationClosed -> {
                 if (state.destination == PrimaryDestination.Conversation(event.deviceId, event.sessionId)) {
                     state.destination = PrimaryDestination.NewSession()
-                    state.stopConversationWatch(clearState = true)
+                    state.conversationRuntime.stopWatch(clearState = true)
                 }
             }
             is WorkspaceSyncEvent.MutationToast -> {

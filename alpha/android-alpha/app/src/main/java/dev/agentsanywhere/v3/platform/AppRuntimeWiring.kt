@@ -9,6 +9,7 @@ import dev.agentsanywhere.v3.core.services.AppRuntimeService
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.NetworkRecoveryPolicy
 import dev.agentsanywhere.v3.core.services.bindAppRuntimeTransitions
+import dev.agentsanywhere.v3.core.sync.refreshAllDeviceProjects
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -61,27 +62,27 @@ internal class AppRuntimeController(
 
     fun onForeground() {
         state.isAppForegrounded = true
-        state.publishPushRuntimeSnapshot()
+        state.settings.publishPushRuntimeSnapshot()
         state.keepAliveCoordinator.onForegroundReset()
         if (state.debugDemoActive) return
         state.telemetry.onForeground()
-        state.resumePendingApkInstallIfPermitted(state.webPool.currentActivityOrApp)
+        state.appUpdateCoordinator.resumePendingApkInstallIfPermitted(state.webPool.currentActivityOrApp)
         if (hasEnteredBackground) {
-            state.maybeRunPeriodicUpdateCheckOnForeground()
+            state.appUpdateCoordinator.maybeRunPeriodicUpdateCheckOnForeground()
         }
         if (!state.canEnterWorkspace) return
         // Match iOS `handleForegroundWake`: only recover connections when returning from background,
         // never cancel the initial cold-start handshake that `onAuthStateChanged` just launched.
         if (!hasEnteredBackground) {
-            state.evaluateBackgroundKeepAlive()
+            state.keepAliveCoordinator.evaluateBackgroundKeepAlive()
             return
         }
         hasEnteredBackground = false
         val awayDurationMs = backgroundedAtMs?.let { (state.peripheralServices.clock.nowMs() - it).coerceAtLeast(0L) } ?: 0L
         backgroundedAtMs = null
         // Surface Reconnecting / Syncing feedback IMMEDIATELY before the 4s tunnel health check starts.
-        state.prepareConversationForForegroundResume(awayDurationMs)
-        state.evaluateBackgroundKeepAlive()
+        state.conversationRuntime.prepareForForegroundResume(awayDurationMs)
+        state.keepAliveCoordinator.evaluateBackgroundKeepAlive()
         if (state.isSignedInCloud) {
             state.syncAccountProfile(force = false)
             state.syncPushPreferencesFromServer(force = false)
@@ -100,7 +101,7 @@ internal class AppRuntimeController(
 
     fun onBackground() {
         state.isAppForegrounded = false
-        state.publishPushRuntimeSnapshot()
+        state.settings.publishPushRuntimeSnapshot()
         hasEnteredBackground = true
         backgroundedAtMs = state.peripheralServices.clock.nowMs()
         if (state.debugDemoActive) return
@@ -129,13 +130,13 @@ internal class AppRuntimeController(
             controlTask.await() to tunnelsTask.await()
         }
         if (state.isSignedInCloud && (!alive || !state.kernel.workspaceSyncEngine.isControlWatchActive || state.devicesError != null)) {
-            state.startControlPlaneSync()
+            state.kernel.workspaceSyncEngine.startControlPlaneSync()
         } else {
             if (state.isSignedInCloud && pruned.isNotEmpty()) {
                 state.scope.launch { state.refreshAllSessions() }
             }
-            state.syncDeviceWatchers(forceRebuild = forceWatcherRestart || pruned.isNotEmpty())
-            state.refreshAllDeviceProjects()
+            state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = forceWatcherRestart || pruned.isNotEmpty())
+            state.kernel.workspaceSyncEngine.refreshAllDeviceProjects()
         }
         // Re-probe any offline/pruned direct LAN peers and refresh jump host peer lists.
         for (peer in state.lanDirectPeers) {
@@ -148,7 +149,7 @@ internal class AppRuntimeController(
         }
         val current = state.destination
         if (current is PrimaryDestination.Conversation) {
-            state.handleConversationConnectivityRecovery(
+            state.conversationRuntime.handleConnectivityRecovery(
                 deviceId = current.deviceId,
                 sessionId = current.sessionId,
                 deviceTunnelPruned = current.deviceId in pruned,
@@ -156,6 +157,6 @@ internal class AppRuntimeController(
             )
         }
         state.connectivityEpoch += 1
-        state.evaluateBackgroundKeepAlive()
+        state.keepAliveCoordinator.evaluateBackgroundKeepAlive()
     }
 }
