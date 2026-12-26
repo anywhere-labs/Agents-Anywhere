@@ -11,6 +11,7 @@ import Testing
 struct ClientConfigContractTests {
 
     private struct SimulatedMigrationCrash: Error {}
+    private struct SimulatedStorageIOError: Error {}
 
     private static func loadContract() throws -> [String: Any] {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -333,7 +334,7 @@ struct ClientConfigContractTests {
             case "initial_v0_to_v1", "idempotent_v1", "set_if_absent":
                 let appScope = Scope.root("mig-\(name)")
                 let storage = InMemoryKvStorage(initialData: [LocalConfigService.deviceNamespace: seed])
-                let config = LocalConfigService(
+                let config = try LocalConfigService(
                     storage: storage,
                     appScope: appScope,
                     migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -359,7 +360,7 @@ struct ClientConfigContractTests {
             case "device_to_account_single_claim":
                 let appScope = Scope.root("mig-\(name)")
                 let storage = InMemoryKvStorage(initialData: [LocalConfigService.deviceNamespace: seed])
-                let config = LocalConfigService(
+                let config = try LocalConfigService(
                     storage: storage,
                     appScope: appScope,
                     migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -407,7 +408,7 @@ struct ClientConfigContractTests {
             case "downgrade_safety":
                 let appScope = Scope.root("mig-\(name)")
                 let storage = InMemoryKvStorage(initialData: [LocalConfigService.deviceNamespace: seed])
-                let config = LocalConfigService(
+                let config = try LocalConfigService(
                     storage: storage,
                     appScope: appScope,
                     migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -432,10 +433,10 @@ struct ClientConfigContractTests {
                 let errorBox = LockedCounter()
                 let failScope = Scope.root("mig-fail")
                 let failingMigration = ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device) { tx in
-                    tx.migrateKeyIfAbsent(ClientConfigKeys.chatDetail)
+                    try tx.migrateKeyIfAbsent(ClientConfigKeys.chatDetail)
                     throw SimulatedMigrationCrash()
                 }
-                let firstAttempt = LocalConfigService(
+                let firstAttempt = try LocalConfigService(
                     storage: storage,
                     appScope: failScope,
                     migrations: [failingMigration],
@@ -452,7 +453,7 @@ struct ClientConfigContractTests {
 
                 // Retry with healthy migration -> idempotent success.
                 let retryScope = Scope.root("mig-retry")
-                let retryConfig = LocalConfigService(
+                let retryConfig = try LocalConfigService(
                     storage: storage,
                     appScope: retryScope,
                     migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -486,7 +487,7 @@ struct ClientConfigContractTests {
             clock: FakeClockService(),
             kvStorage: storage
         )
-        let rootConfig = LocalConfigService(
+        let rootConfig = try LocalConfigService(
             storage: storage,
             appScope: boot1Scope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -590,7 +591,7 @@ struct ClientConfigContractTests {
 
         // ── Boot #2 (Cold Start): reconstruct fresh LocalConfigService over same InMemoryKvStorage ──
         let boot2Scope = Scope.root("app-boot2")
-        let boot2Config = LocalConfigService(
+        let boot2Config = try LocalConfigService(
             storage: storage,
             appScope: boot2Scope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -634,7 +635,7 @@ struct ClientConfigContractTests {
         ])
         let asyncOnly = AsyncOnlyKvStorage(backing: backing)
         let appScope = Scope.root("async-only")
-        let config = LocalConfigService(
+        let config = try LocalConfigService(
             storage: asyncOnly,
             appScope: appScope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -739,7 +740,7 @@ struct ClientConfigContractTests {
         // Simulate OS kill / storage drop after persisting 1 migrated key, BEFORE `__config.schema_version`.
         let crashingStorage = CrashAfterNWritesKvStorage(backing: backing, maxWrites: 1)
         let boot1Scope = Scope.root("crash-boot1")
-        let boot1Config = LocalConfigService(
+        let boot1Config = try LocalConfigService(
             storage: crashingStorage,
             appScope: boot1Scope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -754,7 +755,7 @@ struct ClientConfigContractTests {
 
         // Cold reboot with healthy storage over same backing map -> idempotent v0->v1 finishes cleanly.
         let boot2Scope = Scope.root("crash-boot2")
-        let boot2Config = LocalConfigService(
+        let boot2Config = try LocalConfigService(
             storage: backing,
             appScope: boot2Scope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -799,7 +800,7 @@ struct ClientConfigContractTests {
         )
 
         let appScope = Scope.root("rapid-switch")
-        let config = LocalConfigService(
+        let config = try LocalConfigService(
             storage: gatedStorage,
             appScope: appScope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -839,7 +840,7 @@ struct ClientConfigContractTests {
     }
 
     @Test("Stress 3: Higher-version downgrade (__config.schema_version = 99) + write-back preserves unknown future keys")
-    func stressHigherVersionDowngradeAndWriteBackPreservesFutureKeys() async {
+    func stressHigherVersionDowngradeAndWriteBackPreservesFutureKeys() async throws {
         let storage = InMemoryKvStorage(initialData: [
             LocalConfigService.deviceNamespace: [
                 LocalConfigService.schemaVersionKey: .int64(99),
@@ -850,7 +851,7 @@ struct ClientConfigContractTests {
         ])
 
         let scope1 = Scope.root("downgrade-wb-1")
-        let config1 = LocalConfigService(
+        let config1 = try LocalConfigService(
             storage: storage,
             appScope: scope1,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -868,7 +869,7 @@ struct ClientConfigContractTests {
         #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: "future.v99_blob") == .string("keep-across-downgrade"))
 
         let scope2 = Scope.root("downgrade-wb-2")
-        let config2 = LocalConfigService(
+        let config2 = try LocalConfigService(
             storage: storage,
             appScope: scope2,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -881,16 +882,16 @@ struct ClientConfigContractTests {
     }
 
     @Test("Stress 4: Repeated hydrateSync() and async hydrate() calls are strictly idempotent")
-    func stressRepeatedHydrateCallsAreIdempotent() async {
+    func stressRepeatedHydrateCallsAreIdempotent() async throws {
         let migrationRuns = LockedCounter()
         let watcherHits = LockedCounter()
         let customMigration = ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device) { tx in
             migrationRuns.increment()
-            tx.setIfAbsent(ClientConfigKeys.chatDetail.id, .string("compact"))
+            try tx.setIfAbsent(ClientConfigKeys.chatDetail.id, .string("compact"))
         }
         let storage = InMemoryKvStorage()
         let appScope = Scope.root("idempotent-hydrate")
-        let config = LocalConfigService(
+        let config = try LocalConfigService(
             storage: storage,
             appScope: appScope,
             migrations: [customMigration]
@@ -921,7 +922,7 @@ struct ClientConfigContractTests {
 
         // Process 1 (Main App): writes canonical device + account notification preferences.
         let mainScope = Scope.root("main-app")
-        let mainConfig = LocalConfigService(
+        let mainConfig = try LocalConfigService(
             storage: sharedStorage,
             appScope: mainScope,
             migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
@@ -955,7 +956,335 @@ struct ClientConfigContractTests {
 
         await mainScope.dispose()
     }
+
+    @Test("Audit 1: Strict migration chain validation and throwing MigrationTx guards")
+    func audit1StrictMigrationChainValidationAndThrowingMigrationTx() async throws {
+        let storage = InMemoryKvStorage()
+
+        #expect(throws: InvalidConfigMigrationChainError.self) {
+            _ = try LocalConfigService(
+                storage: storage,
+                migrations: [
+                    ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device) { _ in },
+                    ConfigMigration(fromVersion: 0, toVersion: 2, scope: .device) { _ in },
+                ]
+            )
+        }
+        #expect(throws: InvalidConfigMigrationChainError.self) {
+            _ = try LocalConfigService(
+                storage: storage,
+                migrations: [
+                    ConfigMigration(fromVersion: 0, toVersion: 2, scope: .device) { _ in },
+                    ConfigMigration(fromVersion: 1, toVersion: 2, scope: .device) { _ in },
+                ]
+            )
+        }
+        #expect(throws: InvalidConfigMigrationChainError.self) {
+            _ = try LocalConfigService(
+                storage: storage,
+                migrations: [
+                    ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device) { _ in },
+                    ConfigMigration(fromVersion: 2, toVersion: 3, scope: .device) { _ in },
+                ]
+            )
+        }
+
+        // Valid contiguous [2->3] chain must NOT jump from storedVersion=0.
+        let jumpRuns = LockedCounter()
+        let chainErrors = LockedArray<String>()
+        let jumpScope = Scope.root("jump-guard")
+        let jumpConfig = try LocalConfigService(
+            storage: InMemoryKvStorage(),
+            appScope: jumpScope,
+            migrations: [
+                ConfigMigration(fromVersion: 2, toVersion: 3, scope: .device) { _ in jumpRuns.increment() },
+            ],
+            onError: { err, _ in chainErrors.append("\(type(of: err))") }
+        )
+        await jumpConfig.hydrate()
+        #expect(jumpRuns.value == 0)
+        #expect(jumpConfig.schemaVersion(for: .device) == 0)
+        #expect(chainErrors.snapshot().contains("InvalidConfigMigrationChainError"))
+        await jumpScope.dispose()
+
+        // Throwing MigrationTx guards on blank, __config.*, and sensitive keys block version bump.
+        let invalidTxCases: [(String, @Sendable (MigrationTx) throws -> Void)] = [
+            ("blank_set", { try $0.set("  ", .string("x")) }),
+            ("reserved_setIfAbsent", { try $0.setIfAbsent("__config.schema_version", .int64(9)) }),
+            ("sensitive_remove", { try $0.remove("access_token") }),
+            ("blank_claim", { try $0.claimDeviceLegacyKey("") }),
+            ("sensitive_claim", { try $0.claimDeviceLegacyKey("refresh_token") }),
+        ]
+        for (label, action) in invalidTxCases {
+            let txStorage = InMemoryKvStorage()
+            let errCount = LockedCounter()
+            let txScope = Scope.root("tx-\(label)")
+            let txConfig = try LocalConfigService(
+                storage: txStorage,
+                appScope: txScope,
+                migrations: [
+                    ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device, migrate: action),
+                ],
+                onError: { _, _ in errCount.increment() }
+            )
+            await txConfig.hydrate()
+            #expect(errCount.value == 1, "Expected throwing MigrationTx for \(label)")
+            #expect(txConfig.schemaVersion(for: .device) == 0, "Version must not advance on \(label)")
+            await txScope.dispose()
+        }
+    }
+
+    @Test("Audit 2: Transient flush() storage failure requeues ops and recovers cleanly in same process")
+    func audit2TransientFlushFailureRequeuesAndRecoversInSameProcess() async throws {
+        let storage = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                "aa.v3.appearance": .string("dark"),
+                "aa.v3.chatDetail": .string("compact"),
+            ],
+        ])
+        let failFlag = LockedFlag(true)
+        storage.setFailureHooks(
+            onSet: { _, key, _ in
+                if failFlag.value && key == ClientConfigKeys.chatDetail.id {
+                    throw SimulatedStorageIOError()
+                }
+            }
+        )
+
+        let flushErrors = LockedCounter()
+        let appScope = Scope.root("flush-retry-same-proc")
+        let config = try LocalConfigService(
+            storage: storage,
+            appScope: appScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios"),
+            onError: { _, _ in flushErrors.increment() }
+        )
+
+        await config.hydrate()
+        #expect(flushErrors.value == 1)
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == nil)
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == nil)
+
+        // Newer write while retry is pending must not be clobbered by older failed ops.
+        config.set(ClientConfigKeys.uiAppearance, "light")
+        // Storage recovers in same process -> next flush commits retried ops, newer write, AND schema_version=1.
+        failFlag.set(false)
+        await config.flush()
+
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(1))
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.chatDetail.id) == .string("compact"))
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: ClientConfigKeys.uiAppearance.id) == .string("light"))
+        await appScope.dispose()
+    }
+
+    @Test("Audit 3: Split loaded vs migrated retries failed device and account migrations in same process")
+    func audit3SplitLoadedAndMigratedRetriesInSameProcess() async throws {
+        let storage = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                "aa.v3.appearance": .string("dark"),
+                "aa.v3.notifySharedActivity": .bool(true),
+            ],
+        ])
+        let failDevice = LockedFlag(true)
+        let failAccount = LockedFlag(true)
+        let migrations = ClientConfigMigrations.standardV0ToV1(
+            platform: "ios",
+            extraDeviceMigrator: { _ in
+                if failDevice.compareAndSet(expected: true, new: false) {
+                    throw SimulatedMigrationCrash()
+                }
+            },
+            extraAccountMigrator: { _ in
+                if failAccount.compareAndSet(expected: true, new: false) {
+                    throw SimulatedMigrationCrash()
+                }
+            }
+        )
+
+        let errors = LockedCounter()
+        let appScope = Scope.root("same-proc-mig-retry")
+        let config = try LocalConfigService(
+            storage: storage,
+            appScope: appScope,
+            migrations: migrations,
+            onError: { _, _ in errors.increment() }
+        )
+
+        // First hydrateSync fails device migration -> loaded=true, migrated=false.
+        config.hydrateSync()
+        #expect(config.schemaVersion(for: .device) == 0)
+        #expect(errors.value == 1)
+
+        // Same-process retry via hydrateSync() succeeds without process restart.
+        config.hydrateSync()
+        await config.flush()
+        #expect(config.schemaVersion(for: .device) == 1)
+        #expect(config.get(ClientConfigKeys.uiAppearance) == "dark")
+
+        // First bindAccountScope fails account migration -> account stays unmigrated.
+        let scopeA = try appScope.fork("account:a")
+        let viewA = config.bindAccountScope(accountID: "acct-a", accountScope: scopeA)
+        #expect(viewA.schemaVersion(for: .account) == 0)
+        #expect(errors.value == 2)
+
+        // Same-process retry via forAccount() completes account migration cleanly.
+        let viewA2 = config.forAccount(accountID: "acct-a", accountScope: scopeA)
+        await config.flush()
+        #expect(viewA2.schemaVersion(for: .account) == 1)
+        #expect(viewA2.get(ClientConfigKeys.notificationsSharedActivity) == true)
+
+        await appScope.dispose()
+    }
+
+    @Test("Audit 5: Dynamic and direct ConfigKeys with sensitive id cannot bypass guard")
+    func audit5SensitiveIdsCannotBypassGuard() async {
+        let appScope = Scope.root("sec-lockdown")
+        let storage = InMemoryKvStorage()
+        let config = LocalConfigService(storage: storage, appScope: appScope)
+        await config.hydrate()
+
+        let dynamicSensitive = ConfigKey<String>.dynamicString(prefix: "composer.draft.", suffix: "access_token")
+        let dynamicBoolSensitive = ConfigKey<Bool>.dynamicBoolean(prefix: "ui.flag.", suffix: "private_key")
+        let directSensitive = ConfigKey<String>.string(id: "access_token", defaultValue: "safe")
+
+        #expect(throws: SensitiveConfigKeyError.self) {
+            try config.setValidated(dynamicSensitive, "leaked")
+        }
+        #expect(throws: SensitiveConfigKeyError.self) {
+            try config.setValidated(dynamicBoolSensitive, true)
+        }
+        #expect(throws: SensitiveConfigKeyError.self) {
+            try config.setValidated(directSensitive, "leaked")
+        }
+        config.set(dynamicSensitive, "leaked")
+        config.set(dynamicBoolSensitive, true)
+        #expect(config.get(dynamicSensitive) == "")
+        #expect(config.get(dynamicBoolSensitive) == false)
+        #expect(storage.writeCount == 0)
+        await appScope.dispose()
+    }
+
+    @Test("Audit 6: Colliding dynamicLegacyKeys claim once and late v0 async hydrate racing A->B never steals or pollutes")
+    func audit6CollidingDynamicLegacyKeysAndLateV0AsyncHydrateRace() async throws {
+        // Part A: Colliding dynamic legacy key (modeling JVM "Aa".hashCode() == "BB".hashCode() == 2112).
+        let collidingLegacyKey = "shared_device_colors_2112"
+        let collidingColorKey = ConfigKey<[String: String]>.stringMap(
+            id: ClientConfigKeys.workspaceSharedDeviceColors.id,
+            defaultValue: [:],
+            scope: .account,
+            legacyKeys: ["aa.v3.localSharedDeviceColors"],
+            dynamicLegacyKeys: { accountID in
+                if accountID == "Aa" || accountID == "BB" { return [collidingLegacyKey] }
+                return []
+            }
+        )
+        let collisionStorage = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                collidingLegacyKey: .string(#"{"dev-1":"coral"}"#),
+            ],
+        ])
+        let appScope1 = Scope.root("hash-collision")
+        let config1 = try LocalConfigService(
+            storage: collisionStorage,
+            appScope: appScope1,
+            migrations: [
+                ConfigMigration(fromVersion: 0, toVersion: 1, scope: .account) { tx in
+                    try tx.migrateKeyIfAbsent(collidingColorKey)
+                },
+            ]
+        )
+        await config1.hydrate()
+
+        let scopeAa = try appScope1.fork("acct:Aa")
+        let viewAa = config1.bindAccountScope(accountID: "Aa", accountScope: scopeAa)
+        await config1.flush()
+        #expect(viewAa.get(collidingColorKey) == ["dev-1": "coral"])
+        #expect(
+            collisionStorage.rawValue(
+                namespace: LocalConfigService.deviceNamespace,
+                key: "\(LocalConfigService.claimedLegacyPrefix)\(collidingLegacyKey)"
+            ) == .bool(true)
+        )
+
+        // Account "BB" colliding on the same legacy key MUST NOT inherit "Aa"'s data!
+        await scopeAa.dispose()
+        let scopeBB = try appScope1.fork("acct:BB")
+        let viewBB = config1.bindAccountScope(accountID: "BB", accountScope: scopeBB)
+        await config1.flush()
+        #expect(viewBB.get(collidingColorKey) == [:])
+        await appScope1.dispose()
+
+        // Also verify read-time fallback (no migrations) claims once and blocks "BB".
+        let fbStorage = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                collidingLegacyKey: .string(#"{"dev-2":"teal"}"#),
+            ],
+        ])
+        let fbScope = Scope.root("hash-collision-fb")
+        let fbConfig = LocalConfigService(storage: fbStorage, appScope: fbScope)
+        await fbConfig.hydrate()
+        let fbAa = fbConfig.bindAccountScope(accountID: "Aa", accountScope: try fbScope.fork("fb:Aa"))
+        #expect(fbAa.get(collidingColorKey) == ["dev-2": "teal"])
+        let fbBB = fbConfig.bindAccountScope(accountID: "BB", accountScope: try fbScope.fork("fb:BB"))
+        #expect(fbBB.get(collidingColorKey) == [:])
+        await fbScope.dispose()
+
+        // Part B: Late v0 async hydrate racing with rapid A -> B switch on async-only storage.
+        let v0Backing = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                "aa.v3.localSharedDeviceColors": .stringMap(["dev-9": "amber"]),
+                "aa.v3.notifySharedActivity": .bool(true),
+            ],
+        ])
+        let deviceGate = SimpleAsyncGate()
+        let gatedV0 = GatedAsyncOnlyKvStorage(
+            backing: v0Backing,
+            gatedNamespace: LocalConfigService.deviceNamespace,
+            gate: deviceGate
+        )
+        let raceScope = Scope.root("v0-async-race")
+        let raceConfig = try LocalConfigService(
+            storage: gatedV0,
+            appScope: raceScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        raceConfig.hydrateSync()
+
+        let raceScopeA = try raceScope.fork("race:A")
+        let raceViewA = raceConfig.bindAccountScope(accountID: "acct-a", accountScope: raceScopeA)
+        let lateHydrateA = Task { await raceConfig.hydrateAccount("acct-a") }
+        await deviceGate.waitUntilEntered()
+
+        // Rapidly switch A -> B while v0 device loadAll is still suspended.
+        await raceScopeA.dispose()
+        let raceScopeB = try raceScope.fork("race:B")
+        let raceViewB = raceConfig.bindAccountScope(accountID: "acct-b", accountScope: raceScopeB)
+
+        await deviceGate.release()
+        await lateHydrateA.value
+        await raceConfig.hydrateAccount("acct-b")
+
+        #expect(raceConfig.currentAccountID == "acct-b")
+        #expect(raceViewB.schemaVersion(for: .account) == 1)
+        #expect(raceViewB.get(ClientConfigKeys.workspaceSharedDeviceColors) == ["dev-9": "amber"])
+        #expect(raceViewB.get(ClientConfigKeys.notificationsSharedActivity) == true)
+        #expect(raceViewA.isDisposed == true)
+        #expect(raceViewA.get(ClientConfigKeys.workspaceSharedDeviceColors) == [:])
+
+        // Re-signing A later sees B already claimed the legacy keys.
+        await raceScopeB.dispose()
+        let raceScopeA2 = try raceScope.fork("race:A2")
+        let raceViewA2 = raceConfig.bindAccountScope(accountID: "acct-a", accountScope: raceScopeA2)
+        await raceConfig.hydrateAccount("acct-a")
+        #expect(raceViewA2.schemaVersion(for: .account) == 1)
+        #expect(raceViewA2.get(ClientConfigKeys.workspaceSharedDeviceColors) == [:])
+        #expect(raceViewA2.get(ClientConfigKeys.notificationsSharedActivity) == false)
+
+        await raceScope.dispose()
+    }
 }
+
+private struct SimulatedStorageCrashError: Error {}
 
 private final class CrashAfterNWritesKvStorage: KvStorageService, @unchecked Sendable {
     private let backing: InMemoryKvStorage
@@ -976,25 +1305,23 @@ private final class CrashAfterNWritesKvStorage: KvStorageService, @unchecked Sen
         await backing.loadAll(namespace: namespace)
     }
 
-    func set(namespace: String, key: String, value: KvValue) async {
+    func set(namespace: String, key: String, value: KvValue) async throws {
         let allow: Bool = lock.withLock {
             if writes >= maxWrites { return false }
             writes += 1
             return true
         }
-        if allow {
-            await backing.set(namespace: namespace, key: key, value: value)
-        }
+        guard allow else { throw SimulatedStorageCrashError() }
+        try await backing.set(namespace: namespace, key: key, value: value)
     }
 
-    func remove(namespace: String, key: String) async {
+    func remove(namespace: String, key: String) async throws {
         let allow: Bool = lock.withLock { writes < maxWrites }
-        if allow {
-            await backing.remove(namespace: namespace, key: key)
-        }
+        guard allow else { throw SimulatedStorageCrashError() }
+        try await backing.remove(namespace: namespace, key: key)
     }
 
-    func flush(namespace: String?) async {}
+    func flush(namespace: String?) async throws {}
 }
 
 private actor SimpleAsyncGate {
@@ -1049,16 +1376,16 @@ private final class GatedAsyncOnlyKvStorage: KvStorageService, @unchecked Sendab
         return await backing.loadAll(namespace: namespace)
     }
 
-    func set(namespace: String, key: String, value: KvValue) async {
-        await backing.set(namespace: namespace, key: key, value: value)
+    func set(namespace: String, key: String, value: KvValue) async throws {
+        try await backing.set(namespace: namespace, key: key, value: value)
     }
 
-    func remove(namespace: String, key: String) async {
-        await backing.remove(namespace: namespace, key: key)
+    func remove(namespace: String, key: String) async throws {
+        try await backing.remove(namespace: namespace, key: key)
     }
 
-    func flush(namespace: String?) async {
-        await backing.flush(namespace: namespace)
+    func flush(namespace: String?) async throws {
+        try await backing.flush(namespace: namespace)
     }
 }
 
@@ -1082,16 +1409,31 @@ private final class AsyncOnlyKvStorage: KvStorageService, @unchecked Sendable {
         await backing.loadAll(namespace: namespace)
     }
 
-    func set(namespace: String, key: String, value: KvValue) async {
-        await backing.set(namespace: namespace, key: key, value: value)
+    func set(namespace: String, key: String, value: KvValue) async throws {
+        try await backing.set(namespace: namespace, key: key, value: value)
     }
 
-    func remove(namespace: String, key: String) async {
-        await backing.remove(namespace: namespace, key: key)
+    func remove(namespace: String, key: String) async throws {
+        try await backing.remove(namespace: namespace, key: key)
     }
 
-    func flush(namespace: String?) async {
-        await backing.flush(namespace: namespace)
+    func flush(namespace: String?) async throws {
+        try await backing.flush(namespace: namespace)
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Bool
+    init(_ initial: Bool) { self._value = initial }
+    var value: Bool { lock.withLock { _value } }
+    func set(_ next: Bool) { lock.withLock { _value = next } }
+    func compareAndSet(expected: Bool, new: Bool) -> Bool {
+        lock.withLock {
+            guard _value == expected else { return false }
+            _value = new
+            return true
+        }
     }
 }
 

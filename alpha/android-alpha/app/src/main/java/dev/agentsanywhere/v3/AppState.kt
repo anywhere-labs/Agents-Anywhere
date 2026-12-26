@@ -250,11 +250,9 @@ class AppState(
     var cache: LocalCache = LocalCache(accountCacheStore)
         internal set
     private val detachedUsageScopeContainer: Scope = appScope.fork("usage", dispatcher = ioDispatcher)
-    private val detachedUsageScope: CoroutineScope
-        get() = detachedUsageScopeContainer.coroutineScope
     private val settingsPreferences = SettingsPreferencesCoordinator(this, ioDispatcher)
     var subscriptionUsageStore: SubscriptionUsageStore =
-        settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, accountCacheStore)
+        settingsPreferences.createSubscriptionUsageStore(detachedUsageScopeContainer, accountCacheStore)
         internal set
 
     val control = ControlPlaneClient(auth, peripheralServices.clock, appScope, ioDispatcher = ioDispatcher) { force ->
@@ -1486,7 +1484,7 @@ class AppState(
         settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
 
     internal fun createSubscriptionUsageStore(store: dev.agentsanywhere.v3.core.cache.CacheStore): SubscriptionUsageStore =
-        settingsPreferences.createSubscriptionUsageStore(detachedUsageScope, store)
+        settingsPreferences.createSubscriptionUsageStore(detachedUsageScopeContainer, store)
 
     internal fun observeSubscriptionUsageStore() = settingsPreferences.observeSubscriptionUsageStore()
 

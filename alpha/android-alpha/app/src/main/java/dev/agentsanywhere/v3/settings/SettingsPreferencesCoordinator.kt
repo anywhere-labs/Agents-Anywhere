@@ -206,11 +206,11 @@ internal class SettingsPreferencesCoordinator(
         }
 
     fun createSubscriptionUsageStore(
-        detachedUsageScope: CoroutineScope,
+        ownerScope: Scope,
         store: CacheStore,
     ): SubscriptionUsageStore =
         SubscriptionUsageStore(
-            scope = detachedUsageScope,
+            ownerScope = ownerScope,
             cacheStore = store,
             clockService = state.peripheralServices.clock,
             fetcher = { deviceId, agentId, refresh ->

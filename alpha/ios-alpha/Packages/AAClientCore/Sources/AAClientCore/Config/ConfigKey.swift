@@ -97,7 +97,8 @@ public struct AnyConfigKey: Sendable, Hashable {
     public let storageDomain: ConfigStorageDomain
     public let legacyKeys: [String]
     public let isChromePref: Bool
-    public let securityCheckID: String
+
+    internal var securityCheckID: String { id }
 
     public init<T>(_ key: ConfigKey<T>) {
         self.id = key.id
@@ -105,7 +106,6 @@ public struct AnyConfigKey: Sendable, Hashable {
         self.storageDomain = key.storageDomain
         self.legacyKeys = key.legacyKeys
         self.isChromePref = key.isChromePref
-        self.securityCheckID = key.securityCheckID
     }
 
     public static func == (lhs: AnyConfigKey, rhs: AnyConfigKey) -> Bool {
@@ -132,10 +132,11 @@ public struct ConfigKey<T: Sendable & Equatable>: Sendable {
     public let legacyKeys: [String]
     public let dynamicLegacyKeys: (@Sendable (String) -> [String])?
     public let isChromePref: Bool
-    public let securityCheckID: String
     public let decode: @Sendable (KvValue) -> T?
     public let encode: @Sendable (T) -> KvValue?
     public let normalize: @Sendable (T) -> T
+
+    internal var securityCheckID: String { id }
 
     private static var epochSecondsThresholdInt64: Int64 { 100_000_000_000 }
     private static var epochSecondsThresholdDouble: Double { 100_000_000_000.0 }
@@ -148,7 +149,6 @@ public struct ConfigKey<T: Sendable & Equatable>: Sendable {
         legacyKeys: [String] = [],
         dynamicLegacyKeys: (@Sendable (String) -> [String])? = nil,
         isChromePref: Bool = false,
-        securityCheckID: String? = nil,
         decode: @escaping @Sendable (KvValue) -> T?,
         encode: @escaping @Sendable (T) -> KvValue?,
         normalize: @escaping @Sendable (T) -> T = { $0 }
@@ -160,7 +160,6 @@ public struct ConfigKey<T: Sendable & Equatable>: Sendable {
         self.legacyKeys = legacyKeys
         self.dynamicLegacyKeys = dynamicLegacyKeys
         self.isChromePref = isChromePref
-        self.securityCheckID = securityCheckID ?? id
         self.decode = decode
         self.encode = encode
         self.normalize = normalize
@@ -182,7 +181,6 @@ public extension ConfigKey where T == String {
         legacyKeys: [String] = [],
         dynamicLegacyKeys: (@Sendable (String) -> [String])? = nil,
         isChromePref: Bool = false,
-        securityCheckID: String? = nil,
         normalize: @escaping @Sendable (String) -> String = { $0 }
     ) -> ConfigKey<String> {
         ConfigKey(
@@ -193,7 +191,6 @@ public extension ConfigKey where T == String {
             legacyKeys: legacyKeys,
             dynamicLegacyKeys: dynamicLegacyKeys,
             isChromePref: isChromePref,
-            securityCheckID: securityCheckID,
             decode: { $0.asString },
             encode: { .string($0) },
             normalize: normalize
@@ -251,8 +248,7 @@ public extension ConfigKey where T == String {
             id: "\(prefix)\(suffix)",
             defaultValue: defaultValue,
             scope: .device,
-            legacyKeys: legacyKeys,
-            securityCheckID: prefix
+            legacyKeys: legacyKeys
         )
     }
 }
@@ -266,7 +262,6 @@ public extension ConfigKey where T == String? {
         legacyKeys: [String] = [],
         dynamicLegacyKeys: (@Sendable (String) -> [String])? = nil,
         isChromePref: Bool = false,
-        securityCheckID: String? = nil,
         normalize: @escaping @Sendable (String?) -> String? = { value in
             guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
                 return nil
@@ -282,7 +277,6 @@ public extension ConfigKey where T == String? {
             legacyKeys: legacyKeys,
             dynamicLegacyKeys: dynamicLegacyKeys,
             isChromePref: isChromePref,
-            securityCheckID: securityCheckID,
             decode: { raw in
                 guard let trimmed = raw.asString?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
                     return nil
@@ -308,8 +302,7 @@ public extension ConfigKey where T == Bool {
         storageDomain: ConfigStorageDomain? = nil,
         legacyKeys: [String] = [],
         dynamicLegacyKeys: (@Sendable (String) -> [String])? = nil,
-        isChromePref: Bool = false,
-        securityCheckID: String? = nil
+        isChromePref: Bool = false
     ) -> ConfigKey<Bool> {
         ConfigKey(
             id: id,
@@ -319,7 +312,6 @@ public extension ConfigKey where T == Bool {
             legacyKeys: legacyKeys,
             dynamicLegacyKeys: dynamicLegacyKeys,
             isChromePref: isChromePref,
-            securityCheckID: securityCheckID,
             decode: { raw in
                 switch raw {
                 case .bool(let v): return v
@@ -360,8 +352,7 @@ public extension ConfigKey where T == Bool {
             id: "\(prefix)\(suffix)",
             defaultValue: defaultValue,
             scope: .device,
-            legacyKeys: legacyKeys,
-            securityCheckID: prefix
+            legacyKeys: legacyKeys
         )
     }
 }

@@ -71,13 +71,13 @@ nonisolated enum IOSConfigMigrations {
         ClientConfigMigrations.standardV0ToV1(
             platform: "ios",
             extraDeviceMigrator: { tx in
-                tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivitiesEnabled)
-                tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivityPushToStartEnabled)
-                tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivityExpandOnProgress)
-                tx.migrateKeyIfAbsent(IOSConfigKeys.panelSheetDetent)
-                tx.migrateKeyIfAbsent(IOSConfigKeys.newSessionLastStart)
+                try tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivitiesEnabled)
+                try tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivityPushToStartEnabled)
+                try tx.migrateKeyIfAbsent(IOSConfigKeys.liveActivityExpandOnProgress)
+                try tx.migrateKeyIfAbsent(IOSConfigKeys.panelSheetDetent)
+                try tx.migrateKeyIfAbsent(IOSConfigKeys.newSessionLastStart)
                 // Migrate dynamic `aa.v3.composerDraft.<key>` -> `composer.draft.<key>` (preserving legacy keys).
-                tx.migratePrefixIfAbsent(
+                try tx.migratePrefixIfAbsent(
                     legacyPrefix: ComposerDraftStore.legacyPrefix,
                     canonicalPrefix: ComposerDraftStore.canonicalPrefix
                 )
@@ -98,7 +98,7 @@ nonisolated enum IOSConfigMigrations {
                     default: nil
                     }
                     if let boolVal {
-                        tx.setIfAbsent(canonicalKey, boolVal)
+                        try tx.setIfAbsent(canonicalKey, boolVal)
                     }
                 }
             }

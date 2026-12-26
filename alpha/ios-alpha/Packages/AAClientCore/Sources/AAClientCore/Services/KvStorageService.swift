@@ -68,31 +68,35 @@ public protocol KvStorageService: Sendable {
     func loadAll(namespace: String) async -> [String: KvValue]
 
     /// Asynchronously persists `value` under `key` within `namespace`.
-    func set(namespace: String, key: String, value: KvValue) async
+    func set(namespace: String, key: String, value: KvValue) async throws
 
     /// Asynchronously removes `key` from `namespace`.
-    func remove(namespace: String, key: String) async
+    func remove(namespace: String, key: String) async throws
 
     /// Flushes any pending platform writes to durable storage (optionally scoped to `namespace`).
-    func flush(namespace: String?) async
+    func flush(namespace: String?) async throws
 }
 
 public extension KvStorageService {
-    func flush() async {
-        await flush(namespace: nil)
+    func flush() async throws {
+        try await flush(namespace: nil)
     }
 }
 
 /// Pure Swift thread-safe in-memory `KvStorageService` for unit, contract, and app-entry tests.
 ///
 /// Tracks `writeCount`, `removeCount`, and `flushCount` so tests can verify write-once legacy
-/// migration backfill and dispose-time flush guarantees deterministically.
+/// migration backfill, transient write failure recovery, and dispose-time flush guarantees
+/// deterministically.
 public final class InMemoryKvStorage: KvStorageService, @unchecked Sendable {
     private let lock = NSLock()
     private var namespaces: [String: [String: KvValue]]
     private var _writeCount: Int = 0
     private var _removeCount: Int = 0
     private var _flushCount: Int = 0
+    private var _onSet: (@Sendable (String, String, KvValue) throws -> Void)?
+    private var _onRemove: (@Sendable (String, String) throws -> Void)?
+    private var _onFlush: (@Sendable (String?) throws -> Void)?
 
     public init(initialData: [String: [String: KvValue]] = [:]) {
         self.namespaces = initialData
@@ -108,6 +112,19 @@ public final class InMemoryKvStorage: KvStorageService, @unchecked Sendable {
 
     public var flushCount: Int {
         lock.withLock { _flushCount }
+    }
+
+    /// Test hook to inject transient or persistent storage failures into `set` / `remove` / `flush`.
+    public func setFailureHooks(
+        onSet: (@Sendable (String, String, KvValue) throws -> Void)? = nil,
+        onRemove: (@Sendable (String, String) throws -> Void)? = nil,
+        onFlush: (@Sendable (String?) throws -> Void)? = nil
+    ) {
+        lock.withLock {
+            _onSet = onSet
+            _onRemove = onRemove
+            _onFlush = onFlush
+        }
     }
 
     /// Test helper to synchronously seed entries into `namespace` before hydration.
@@ -139,7 +156,9 @@ public final class InMemoryKvStorage: KvStorageService, @unchecked Sendable {
         loadAllSync(namespace: namespace) ?? [:]
     }
 
-    public func set(namespace: String, key: String, value: KvValue) async {
+    public func set(namespace: String, key: String, value: KvValue) async throws {
+        let hook = lock.withLock { _onSet }
+        try hook?(namespace, key, value)
         lock.withLock {
             var map = namespaces[namespace] ?? [:]
             map[key] = value
@@ -148,14 +167,18 @@ public final class InMemoryKvStorage: KvStorageService, @unchecked Sendable {
         }
     }
 
-    public func remove(namespace: String, key: String) async {
+    public func remove(namespace: String, key: String) async throws {
+        let hook = lock.withLock { _onRemove }
+        try hook?(namespace, key)
         lock.withLock {
             namespaces[namespace]?.removeValue(forKey: key)
             _removeCount += 1
         }
     }
 
-    public func flush(namespace: String? = nil) async {
+    public func flush(namespace: String? = nil) async throws {
+        let hook = lock.withLock { _onFlush }
+        try hook?(namespace)
         lock.withLock {
             _flushCount += 1
         }

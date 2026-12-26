@@ -310,7 +310,7 @@ class ArchitectureRatchetTest {
 
         val allowedOkHttpFiles = httpDriverAllowlist + wsTransportOkHttpAllowlist + waveBUpdateOkHttpAllowlist
         val androidPlatformRegex = Regex(
-            """(?m)^\s*import\s+android(?:x)?\.|(?<![.\-/"'A-Za-z0-9_])android(?:x)?\.[a-z][a-z0-9_]*\.[A-Z]""",
+            """(?m)^\s*import\s+android(?:x)?\.|(?<![.\-/"'A-Za-z0-9_])android(?:x)?(?:\.[a-z][a-z0-9_]*)+(?:\.[A-Z])""",
         )
         val rawStorageRegex = Regex("""\b(?:SharedPreferences|getSharedPreferences)\b""")
         val httpUrlConnectionRegex = Regex("""\bHttpURLConnection\b""")
@@ -371,6 +371,14 @@ class ArchitectureRatchetTest {
 
         assertTrue(observedHttpDriver, "Guard must observe services/HttpService.kt (non-vacuous check)")
         assertTrue(
+            androidPlatformRegex.containsMatchIn("val r = androidx.activity.result.ActivityResult(0, null)"),
+            "Gate 1 regex must catch multi-level AndroidX fully-qualified names",
+        )
+        assertTrue(
+            !androidPlatformRegex.containsMatchIn("""val key = "android.background_keep_alive""""),
+            "Gate 1 regex must not false-positive on lowercase config keys",
+        )
+        assertTrue(
             violations.isEmpty(),
             "Android Gate 1 (Core Import & Symbol Isolation) violated:\n${violations.joinToString("\n")}",
         )
@@ -403,7 +411,7 @@ class ArchitectureRatchetTest {
             """\b(?:OkHttpClient\s*\(|OkHttpClient\.Builder\b|OkHttpService\s*\(|OkHttpService\.(?:default|directLan|anonymousTelemetry|createAnonymous))""",
         )
         val forbiddenClockCalls = Regex(
-            """\b(?:SystemClockService\s*\(|System\.currentTimeMillis\s*\(|System\.nanoTime\s*\(|Instant\.now\s*\(|LocalDate\.now\s*\(|ZonedDateTime\.now\s*\(|Clock\.system)""",
+            """\b(?:SystemClockService\s*\(|System\.currentTimeMillis\s*\(|System\.nanoTime\s*\(|SystemClock\.elapsedRealtime\w*\s*\(|SystemClock\.uptimeMillis\s*\(|Instant\.now\s*\(|LocalDate\.now\s*\(|ZonedDateTime\.now\s*\(|Clock\.system)""",
         )
         val forbiddenSystemEnv = Regex("""\bSystem\.getenv\s*\(""")
 
@@ -433,6 +441,14 @@ class ArchitectureRatchetTest {
 
         assertTrue(observedHttpDriver, "Guard must observe OkHttpService driver in services/HttpService.kt (non-vacuous check)")
         assertTrue(observedClockDriver, "Guard must observe SystemClockService driver in services/ClockService.kt (non-vacuous check)")
+        assertTrue(
+            forbiddenClockCalls.containsMatchIn("val t = SystemClock.elapsedRealtime()"),
+            "Gate 2 regex must catch SystemClock.elapsedRealtime()",
+        )
+        assertTrue(
+            forbiddenClockCalls.containsMatchIn("val t = SystemClock.uptimeMillis()"),
+            "Gate 2 regex must catch SystemClock.uptimeMillis()",
+        )
         assertTrue(
             violations.isEmpty(),
             "Android Gate 2 (Default-Constructor Bypass Gate) violated:\n${violations.joinToString("\n")}",

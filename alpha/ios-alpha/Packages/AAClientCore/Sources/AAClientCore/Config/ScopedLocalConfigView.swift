@@ -99,7 +99,7 @@ final class ScopedLocalConfigView: LocalConfigDomain, @unchecked Sendable {
     ) -> Disposable {
         if blockedBySecurity { return {} }
         do {
-            try ConfigKeySecurity.assertSafeKeyID(key.securityCheckID)
+            try ConfigKeySecurity.assertSafeKeyID(key.id)
             if key.scope == .scoped {
                 try ConfigKeySecurity.assertSafeKeyID(LocalConfigService.qualifiedScopedKey(prefix: prefix, keyID: key.id))
             }

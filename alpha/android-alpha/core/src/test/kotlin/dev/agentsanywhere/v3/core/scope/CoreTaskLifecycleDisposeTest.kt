@@ -292,7 +292,7 @@ class CoreTaskLifecycleDisposeTest {
         val fetchCancelled = CompletableDeferred<Unit>()
 
         val store = SubscriptionUsageStore(
-            scope = ownerScope.coroutineScope,
+            ownerScope = ownerScope,
             cacheStore = InMemoryCacheStore(),
             clockService = clock,
             fetcher = { _, _, _ ->

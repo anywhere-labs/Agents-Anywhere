@@ -375,6 +375,10 @@ public final class Scope: @unchecked Sendable {
         lock.withLock { abortListeners.count }
     }
 
+    internal var activeTaskLatchCountForTest: Int {
+        lock.withLock { activeTaskLatches.count }
+    }
+
     public func fork(_ name: String = "child") throws -> Scope {
         if parent?.isDisposed == true {
             throw ScopeError.disposed("Cannot fork disposed scope \"\(self.name)\"")
@@ -540,11 +544,15 @@ public final class Scope: @unchecked Sendable {
             detachAbort()
         }
         do {
-            return try await withTaskCancellationHandler {
+            let result = try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
             }
+            if isDisposed || Task.isCancelled {
+                throw CancellationError()
+            }
+            return result
         } catch {
             if isDisposed || Task.isCancelled {
                 throw CancellationError()
@@ -555,7 +563,7 @@ public final class Scope: @unchecked Sendable {
 
     /// Schedules a best-effort async cleanup (e.g. closing an evicted socket or cancelling a stream).
     /// Tracked in `activeTaskLatches` when live so `dispose()` drains it without aborting cleanup;
-    /// still executes cleanly if invoked during or after disposal.
+    /// still executes reliably if invoked during/after disposal or if `self` deallocates early.
     public func scheduleCleanup(_ cleanup: @escaping CleanupFn) {
         let id = taskIdCounter.next()
         let latch = AsyncLatch()
@@ -564,6 +572,8 @@ public final class Scope: @unchecked Sendable {
             activeTaskLatches[id] = latch
             return true
         }
+        let errorHandler = onError
+        let context = tracked ? "scheduleCleanup" : "scheduleCleanup(disposed)"
         Task { [weak self] in
             defer {
                 if tracked {
@@ -571,7 +581,7 @@ public final class Scope: @unchecked Sendable {
                     latch.signal()
                 }
             }
-            await self?.runCleanupSafely(cleanup, context: tracked ? "scheduleCleanup" : "scheduleCleanup(disposed)")
+            await Self.executeCleanupSafely(cleanup, context: context, errorHandler: errorHandler)
         }
     }
 
@@ -585,9 +595,10 @@ public final class Scope: @unchecked Sendable {
             effects.append(rec)
             return rec
         }
+        let errorHandler = onError
         guard let record else {
-            Task { [weak self] in
-                await self?.runCleanupSafely(cleanup, context: "effect(disposed)")
+            Task {
+                await Self.executeCleanupSafely(cleanup, context: "effect(disposed)", errorHandler: errorHandler)
             }
             return {}
         }
@@ -596,8 +607,8 @@ public final class Scope: @unchecked Sendable {
             self?.lock.withLock {
                 self?.effects.removeAll { $0.id == record.id }
             }
-            Task { [weak self] in
-                await self?.runCleanupSafely(record.fn, context: "effect(manual)")
+            Task {
+                await Self.executeCleanupSafely(record.fn, context: "effect(manual)", errorHandler: errorHandler)
             }
         }
     }
@@ -953,10 +964,19 @@ public final class Scope: @unchecked Sendable {
     }
 
     private func runCleanupSafely(_ fn: CleanupFn, context: String) async {
+        await Self.executeCleanupSafely(fn, context: context, errorHandler: onError)
+    }
+
+    private static func executeCleanupSafely(
+        _ fn: CleanupFn,
+        context: String,
+        errorHandler: ErrorHandler?
+    ) async {
         do {
             try await fn()
         } catch {
-            reportError(error, context: context)
+            if error is CancellationError { return }
+            errorHandler?(error, context)
         }
     }
 }

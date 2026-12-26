@@ -399,4 +399,92 @@ struct ScopeTests {
         #expect(conv.state == .disposed)
         await root.dispose()
     }
+
+    @Test("14. runCancellable throws CancellationError when non-cooperative operation returns a value after scope dispose")
+    func runCancellableRejectsNonCooperativeReturnAfterDispose() async throws {
+        let root = Scope.root("run-cancellable-noncoop")
+        let child = try root.fork("child")
+        let started = AsyncGate()
+        let release = AsyncGate()
+
+        let task = Task<String, Error> {
+            try await child.runCancellable {
+                await started.open()
+                // Deliberately ignore Task cancellation (non-cooperative underlying call) and return a value.
+                await release.wait()
+                return "stale-value-must-never-escape"
+            }
+        }
+
+        await started.wait()
+        await child.dispose()
+        await release.open()
+
+        do {
+            let escaped = try await task.value
+            Issue.record("runCancellable must not return '\(escaped)' to a disposed Scope")
+        } catch is CancellationError {
+            // Expected
+        }
+        #expect(child.abortListenerCountForTest == 0)
+        await root.dispose()
+    }
+
+    @Test("15. scheduleCleanup executes reliably during/after disposal and early deallocation with zero latch leaks")
+    func scheduleCleanupReliabilityAndLatchCleanup() async throws {
+        // Case A: Live scope drains tracked scheduleCleanup during dispose and clears latches to 0.
+        let root = Scope.root("cleanup-live")
+        let cleanupGate = AsyncGate()
+        let cleanupStarted = AsyncGate()
+        let liveRuns = CounterBox()
+
+        root.scheduleCleanup {
+            await cleanupStarted.open()
+            await cleanupGate.wait()
+            _ = await liveRuns.increment()
+        }
+        await cleanupStarted.wait()
+        #expect(root.activeTaskLatchCountForTest == 1)
+
+        let disposeTask = root.disposeAsync()
+        await cleanupGate.open()
+        await disposeTask.value
+        #expect(root.activeTaskLatchCountForTest == 0)
+        let (liveCount, _, _) = await liveRuns.snapshot()
+        #expect(liveCount == 1)
+
+        // Case B: scheduleCleanup on an already-disposed scope whose strong reference is dropped immediately
+        // MUST still execute cleanup reliably (never skipped by `[weak self]` deallocation).
+        let disposedDone = AsyncGate()
+        let disposedRuns = CounterBox()
+        do {
+            let ephemeral = Scope.root("ephemeral-disposed")
+            await ephemeral.dispose()
+            ephemeral.scheduleCleanup {
+                _ = await disposedRuns.increment()
+                await disposedDone.open()
+            }
+        }
+        await disposedDone.wait()
+        let (disposedCount, _, _) = await disposedRuns.snapshot()
+        #expect(disposedCount == 1)
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        guard !isOpen else { return }
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for w in pending { w.resume() }
+    }
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
 }

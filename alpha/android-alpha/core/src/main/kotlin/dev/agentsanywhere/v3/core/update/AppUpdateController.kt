@@ -15,13 +15,13 @@
  */
 package dev.agentsanywhere.v3.core.update
 
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.services.ClockService
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import dev.agentsanywhere.v3.core.services.ClockService
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -31,7 +31,7 @@ sealed interface ApkSignatureVerdict {
 }
 
 class AppUpdateController(
-    private val scope: CoroutineScope,
+    private val ownerScope: Scope,
     initialState: AppUpdateState,
     private val checkForUpdate: suspend (
         currentVersion: String,
@@ -125,6 +125,7 @@ class AppUpdateController(
             checkJob = null
         }
 
+        if (ownerScope.isDisposed) return
         val previousState = cur
         if (
             manual || (
@@ -142,7 +143,8 @@ class AppUpdateController(
         val directApk = state.supportsInAppApkUpdate
         val currentVersion = state.currentVersion
 
-        checkJob = scope.launch {
+        checkJob = try {
+            ownerScope.launch {
             try {
                 val result = checkForUpdate(currentVersion, requestedAllowPre, directApk)
                 if (!isCheckStillValid(myCheckGen, requestedAllowPre)) return@launch
@@ -343,6 +345,9 @@ class AppUpdateController(
                 }
             }
         }
+        } catch (_: ScopeDisposedException) {
+            null
+        }
     }
 
     fun downloadUpdate() {
@@ -394,30 +399,35 @@ class AppUpdateController(
             ),
         )
 
-        downloadJob = scope.launch {
-            val targetFile = apkFileForVersion(version)
-            try {
-                val downloadedFile = downloadAndVerifyApk(
-                    url,
-                    expectedSha,
-                    targetFile,
-                ) { downloaded, total, bps ->
-                    scope.launch {
-                        if (
-                            myAttemptId == downloadAttemptId &&
-                            state.status == AppUpdateStatus.DOWNLOADING &&
-                            state.latestVersion == version
-                        ) {
-                            publishState(
-                                state.copy(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                    bytesPerSecond = bps,
-                                ),
-                            )
+        if (ownerScope.isDisposed) return
+        downloadJob = try {
+            ownerScope.launch {
+                val targetFile = apkFileForVersion(version)
+                try {
+                    val downloadedFile = downloadAndVerifyApk(
+                        url,
+                        expectedSha,
+                        targetFile,
+                    ) { downloaded, total, bps ->
+                        if (ownerScope.isDisposed) return@downloadAndVerifyApk
+                        runCatching {
+                            ownerScope.launch {
+                                if (
+                                    myAttemptId == downloadAttemptId &&
+                                    state.status == AppUpdateStatus.DOWNLOADING &&
+                                    state.latestVersion == version
+                                ) {
+                                    publishState(
+                                        state.copy(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = total,
+                                            bytesPerSecond = bps,
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
                 if (myAttemptId != downloadAttemptId) return@launch
 
                 val finalBytes = downloadedFile.length()
@@ -487,6 +497,9 @@ class AppUpdateController(
                     ),
                 )
             }
+        }
+        } catch (_: ScopeDisposedException) {
+            null
         }
     }
 

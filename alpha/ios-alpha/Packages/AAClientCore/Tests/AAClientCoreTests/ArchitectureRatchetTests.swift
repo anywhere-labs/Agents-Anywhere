@@ -619,10 +619,11 @@ struct ArchitectureRatchetTests {
         ]
         let registryByFile = Dictionary(uniqueKeysWithValues: managedTaskPrimitiveRegistry.map { ($0.file, $0) })
 
-        // Matches raw Task creation (`Task {`, `Task(priority:...)`, `Task.detached`, `Task<T, E> {`, `Task<T, E>(...)`)
-        // while excluding Swift type annotations (`-> Task<Void, Never> {`) below.
+        // Matches raw Task creation (`Task {`, `Task(priority:...)`, `Task.detached`, `Task<T, E> {`,
+        // `Swift.Task {`, `Swift.Task.detached`, `Swift.Task<T, E>(...)`) while excluding return-type
+        // annotations (`-> Task<Void, Never> {`) below.
         let rawTaskCreationRegex = try NSRegularExpression(
-            pattern: #"(?<![.\w])Task(?:\s*\.detached\b|\s*(?:<[^>\n]+>)?\s*(?:\{|\())"#
+            pattern: #"(?:(?<![.\w])|\bSwift\.)Task(?:\s*\.detached\b|\s*(?:<[^>\n]+>)?\s*(?:\{|\())"#
         )
         let forbiddenTimerQueueRegex = try NSRegularExpression(
             pattern: #"\b(?:DispatchQueue\.global\b|Timer\.scheduledTimer\b|DispatchSource\.makeTimerSource\b)"#
@@ -683,6 +684,10 @@ struct ArchitectureRatchetTests {
             matchedRegistryFiles.contains("Packages/AAClientCore/Sources/AAClientCore/Scope/Scope.swift"),
             "Gate 4 must observe Scope.swift (non-vacuous check)"
         )
+        #expect(hasForbiddenTaskOrTimer(in: "Swift.Task { print(1) }"), "Gate 4 must catch Swift.Task {")
+        #expect(hasForbiddenTaskOrTimer(in: "Swift.Task.detached { print(1) }"), "Gate 4 must catch Swift.Task.detached")
+        #expect(hasForbiddenTaskOrTimer(in: "Swift.Task<Void, Never> { print(1) }"), "Gate 4 must catch Swift.Task<")
+        #expect(!hasForbiddenTaskOrTimer(in: "func foo() -> Swift.Task<Void, Never> { fatalError() }"), "Gate 4 must allow return type annotations")
         #expect(
             violations.isEmpty,
             "iOS Gate 4 (AAClientCore Unmanaged-Task Lifecycle Gate) violated:\n\(violations.joined(separator: "\n"))"

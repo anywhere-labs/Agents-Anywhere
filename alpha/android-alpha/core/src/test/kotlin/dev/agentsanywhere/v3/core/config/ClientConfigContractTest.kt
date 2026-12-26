@@ -669,13 +669,13 @@ class ClientConfigContractTest {
             ),
         )
 
-        // Simulate I/O failure on the 2nd write during migration flush (after 1st migrated key, before schema_version).
+        // Simulate persistent I/O outage starting on the 2nd write during migration flush (until reboot).
         val writeAttempts = AtomicInteger(0)
         val flakyStorage = object : KvStorageService {
             override fun loadAllSync(namespace: String): Map<String, KvValue> = backing.loadAllSync(namespace)
             override suspend fun loadAll(namespace: String): Map<String, KvValue> = backing.loadAll(namespace)
             override suspend fun set(namespace: String, key: String, value: KvValue) {
-                if (writeAttempts.incrementAndGet() == 2) {
+                if (writeAttempts.incrementAndGet() >= 2) {
                     throw IOException("simulated disk full mid-migration")
                 }
                 backing.set(namespace, key, value)
@@ -898,5 +898,363 @@ class ClientConfigContractTest {
         assertEquals(0, watcherHits.get(), "Idempotent re-hydration must not emit spurious watcher updates")
         assertEquals(writesAfterInitial, storage.writeCount, "Idempotent re-hydration must perform 0 extra writes")
         appScope.dispose()
+    }
+
+    @Test
+    fun audit1StrictMigrationChainValidationAndSensitiveMigrationTxRejection() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storage = InMemoryKvStorage()
+
+        // Duplicate fromVersion rejected on construction.
+        assertFailsWith<InvalidConfigMigrationChainException> {
+            LocalConfigService(
+                storage = storage,
+                migrations = listOf(
+                    ConfigMigration(0, 1, ConfigScope.Device) {},
+                    ConfigMigration(0, 2, ConfigScope.Device) {},
+                ),
+            )
+        }
+        // Duplicate toVersion rejected on construction.
+        assertFailsWith<InvalidConfigMigrationChainException> {
+            LocalConfigService(
+                storage = storage,
+                migrations = listOf(
+                    ConfigMigration(0, 2, ConfigScope.Device) {},
+                    ConfigMigration(1, 2, ConfigScope.Device) {},
+                ),
+            )
+        }
+        // Discontiguous gap (0->1 and 2->3 missing 1->2) rejected on construction.
+        assertFailsWith<InvalidConfigMigrationChainException> {
+            LocalConfigService(
+                storage = storage,
+                migrations = listOf(
+                    ConfigMigration(0, 1, ConfigScope.Device) {},
+                    ConfigMigration(2, 3, ConfigScope.Device) {},
+                ),
+            )
+        }
+
+        // Valid contiguous chain [2->3] MUST NOT run from storedVersion=0 (must abort without advancing schema_version).
+        val jumpAttemptRan = AtomicInteger(0)
+        val chainErrors = mutableListOf<Throwable>()
+        val scopeJump = Scope.root("jump-guard", dispatcher = dispatcher)
+        val jumpConfig = LocalConfigService(
+            storage = InMemoryKvStorage(),
+            appScope = scopeJump,
+            migrations = listOf(
+                ConfigMigration(2, 3, ConfigScope.Device) { jumpAttemptRan.incrementAndGet() },
+            ),
+            ioDispatcher = dispatcher,
+            onError = { err, _ -> chainErrors.add(err) },
+        )
+        jumpConfig.hydrate()
+        assertEquals(0, jumpAttemptRan.get(), "Migration 2->3 must never execute from storedVersion=0")
+        assertEquals(0, jumpConfig.schemaVersion(ConfigScope.Device))
+        assertTrue(chainErrors.any { it is InvalidConfigMigrationChainException })
+        scopeJump.dispose()
+
+        // MigrationTx must throw on blank, reserved __config.*, and sensitive keys, blocking version bump.
+        val txErrors = mutableListOf<Throwable>()
+        val txStorage = InMemoryKvStorage()
+        val txScope = Scope.root("tx-guard", dispatcher = dispatcher)
+        val badTxConfig = LocalConfigService(
+            storage = txStorage,
+            appScope = txScope,
+            migrations = listOf(
+                ConfigMigration(0, 1, ConfigScope.Device) { tx ->
+                    tx.set("access_token", KvValue.StringValue("secret"))
+                },
+            ),
+            ioDispatcher = dispatcher,
+            onError = { err, _ -> txErrors.add(err) },
+        )
+        badTxConfig.hydrate()
+        assertEquals(0, badTxConfig.schemaVersion(ConfigScope.Device))
+        assertNull(txStorage.rawValue(LocalConfigService.DEVICE_NAMESPACE, "access_token"))
+        assertTrue(txErrors.any { it is SensitiveConfigKeyException })
+        txScope.dispose()
+    }
+
+    @Test
+    fun audit2FlushRequeuesFailedOpsAndRecoversInSameProcessWithoutClobberingNewerWrites() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val backing = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    "appearance" to KvValue.StringValue("dark"),
+                    "chat_font_size" to KvValue.StringValue("large"),
+                ),
+            ),
+        )
+        var failWrites = true
+        val flaky = object : KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue> = backing.loadAllSync(namespace)
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> = backing.loadAll(namespace)
+            override suspend fun set(namespace: String, key: String, value: KvValue) {
+                if (failWrites && key == ClientConfigKeys.uiChatFontSize.id) {
+                    throw IOException("transient write failure")
+                }
+                backing.set(namespace, key, value)
+            }
+            override suspend fun remove(namespace: String, key: String) = backing.remove(namespace, key)
+            override suspend fun flush(namespace: String?) = backing.flush(namespace)
+        }
+
+        val errors = mutableListOf<Throwable>()
+        val appScope = Scope.root("same-proc-flush-retry", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = flaky,
+            appScope = appScope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+            onError = { err, _ -> errors.add(err) },
+        )
+
+        // First flush hits transient I/O error on ui.chat_font_size -> schema_version skipped & failed ops requeued.
+        config.hydrate()
+        assertEquals(1, errors.size)
+        assertNull(
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY),
+            "__config.schema_version must NOT be committed while ui.chat_font_size failed",
+        )
+        assertNull(backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.uiChatFontSize.id))
+
+        // While ui.chat_font_size is pending retry, a newer write supersedes it -> requeue must preserve newer value.
+        config.set(ClientConfigKeys.uiAppearance, "light")
+        // Storage recovers in the SAME process -> next flush commits both retried ops, newer write, AND schema_version=1!
+        failWrites = false
+        config.flush()
+
+        assertEquals(
+            KvValue.Int64Value(1L),
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY),
+        )
+        assertEquals(
+            KvValue.StringValue("large"),
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.uiChatFontSize.id),
+        )
+        assertEquals(
+            KvValue.StringValue("light"),
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, ClientConfigKeys.uiAppearance.id),
+        )
+        appScope.dispose()
+    }
+
+    @Test
+    fun audit3SplitLoadedAndMigratedAllowsSameProcessMigrationRetryAcrossAllEntrypoints() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storage = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    "appearance" to KvValue.StringValue("dark"),
+                    "aa.v3.notifySharedActivity" to KvValue.BoolValue(true),
+                ),
+            ),
+        )
+        var failDeviceOnce = true
+        var failAccountOnce = true
+        val migrations = ClientConfigMigrations.standardV0ToV1(
+            platform = "android",
+            extraDeviceMigrator = {
+                if (failDeviceOnce) {
+                    failDeviceOnce = false
+                    throw IllegalStateException("transient device migration error")
+                }
+            },
+            extraAccountMigrator = {
+                if (failAccountOnce) {
+                    failAccountOnce = false
+                    throw IllegalStateException("transient account migration error")
+                }
+            },
+        )
+
+        val errors = mutableListOf<String>()
+        val appScope = Scope.root("same-proc-mig-retry", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = storage,
+            appScope = appScope,
+            migrations = migrations,
+            ioDispatcher = dispatcher,
+            onError = { err, _ -> errors.add(err.message ?: "") },
+        )
+
+        // 1) Initial hydrateSync fails device migration -> loaded=true, migrated=false, schemaVersion=0.
+        config.hydrateSync()
+        assertEquals(0, config.schemaVersion(ConfigScope.Device))
+        assertEquals(1, errors.size)
+
+        // 2) Same-process retry via hydrateSync() succeeds without restarting process!
+        config.hydrateSync()
+        config.flush()
+        assertEquals(1, config.schemaVersion(ConfigScope.Device))
+        assertEquals("dark", config.get(ClientConfigKeys.uiAppearance))
+
+        // 3) First bindAccountScope fails account migration -> account stays loaded=true, migrated=false.
+        val scopeA = appScope.fork("account:a", dispatcher = dispatcher)
+        val viewA = config.bindAccountScope("acct-a", scopeA)
+        assertEquals(0, viewA.schemaVersion(ConfigScope.Account))
+        assertEquals(2, errors.size)
+
+        // 4) Same-process retry via forAccount() (or hydrateAccount) retries and completes account migration!
+        val viewA2 = config.forAccount("acct-a", scopeA)
+        config.flush()
+        assertEquals(1, viewA2.schemaVersion(ConfigScope.Account))
+        assertEquals(true, viewA2.get(ClientConfigKeys.notificationsSharedActivity))
+
+        appScope.dispose()
+    }
+
+    @Test
+    fun audit5SecurityCheckIdCannotBeBypassedEvenViaDynamicOrScopedKeys() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val appScope = Scope.root("sec-lockdown", dispatcher = dispatcher)
+        val storage = InMemoryKvStorage()
+        val config = LocalConfigService(storage = storage, appScope = appScope, ioDispatcher = dispatcher)
+        config.hydrate()
+
+        assertFailsWith<SensitiveConfigKeyException> {
+            ConfigKey.string(id = "access_token", defaultValue = "")
+        }
+        assertFailsWith<SensitiveConfigKeyException> {
+            ConfigKey.dynamicString(prefix = "composer.draft.", suffix = "access_token")
+        }
+        assertFailsWith<SensitiveConfigKeyException> {
+            ConfigKey.dynamicBoolean(prefix = "ui.flag.", suffix = "private_key")
+        }
+        assertFailsWith<ReservedConfigMetaKeyException> {
+            ConfigKey.dynamicString(prefix = "__config.", suffix = "schema_version")
+        }
+        assertEquals(0, storage.writeCount)
+        appScope.dispose()
+    }
+
+    @Test
+    fun audit6HashCodeCollidingDynamicLegacyKeysClaimedOnceAndLateV0AsyncHydrateNeverStealsOrPollutes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // Part A: "Aa" and "BB" collide in String.hashCode() == 2112 on JVM/Kotlin!
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        val collidingKey = "shared_device_colors_${"Aa".hashCode()}"
+        val collisionStorage = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    collidingKey to KvValue.StringValue("""{"dev-1":"coral"}"""),
+                ),
+            ),
+        )
+        val appScope1 = Scope.root("hash-collision", dispatcher = dispatcher)
+        val config1 = LocalConfigService(
+            storage = collisionStorage,
+            appScope = appScope1,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        config1.hydrate()
+
+        val scopeAa = appScope1.fork("acct:Aa", dispatcher = dispatcher)
+        val viewAa = config1.bindAccountScope("Aa", scopeAa)
+        config1.flush()
+        assertEquals(mapOf("dev-1" to "coral"), viewAa.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(
+            KvValue.BoolValue(true),
+            collisionStorage.rawValue(LocalConfigService.DEVICE_NAMESPACE, "${LocalConfigService.CLAIMED_LEGACY_PREFIX}$collidingKey"),
+        )
+
+        // Account "BB" has the EXACT same hashCode -> MUST NOT cross-read "Aa"'s old shared_device_colors!
+        scopeAa.dispose()
+        val scopeBB = appScope1.fork("acct:BB", dispatcher = dispatcher)
+        val viewBB = config1.bindAccountScope("BB", scopeBB)
+        config1.flush()
+        assertEquals(emptyMap(), viewBB.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        appScope1.dispose()
+
+        // Also verify direct read-time fallback (without running v0->v1 migration) claims once and blocks "BB".
+        val fallbackStorage = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    collidingKey to KvValue.StringValue("""{"dev-2":"teal"}"""),
+                ),
+            ),
+        )
+        val fbScope = Scope.root("hash-collision-fallback", dispatcher = dispatcher)
+        val fbConfig = LocalConfigService(storage = fallbackStorage, appScope = fbScope, ioDispatcher = dispatcher)
+        fbConfig.hydrate()
+        val fbAa = fbConfig.bindAccountScope("Aa", fbScope.fork("fb:Aa", dispatcher = dispatcher))
+        assertEquals(mapOf("dev-2" to "teal"), fbAa.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        val fbBB = fbConfig.bindAccountScope("BB", fbScope.fork("fb:BB", dispatcher = dispatcher))
+        assertEquals(emptyMap(), fbBB.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        fbScope.dispose()
+
+        // Part B: Late v0 async hydrate racing with rapid A -> B switch on async-only storage.
+        val v0Backing = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    "aa.v3.localSharedDeviceColors" to KvValue.StringMapValue(mapOf("dev-9" to "amber")),
+                    "aa.v3.notifySharedActivity" to KvValue.BoolValue(true),
+                ),
+            ),
+        )
+        val deviceGateEntered = CompletableDeferred<Unit>()
+        val releaseDeviceGate = CompletableDeferred<Unit>()
+        val gatedV0Storage = object : KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue>? = null
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> {
+                if (namespace == LocalConfigService.DEVICE_NAMESPACE) {
+                    deviceGateEntered.complete(Unit)
+                    releaseDeviceGate.await()
+                }
+                return v0Backing.loadAll(namespace)
+            }
+            override suspend fun set(namespace: String, key: String, value: KvValue) = v0Backing.set(namespace, key, value)
+            override suspend fun remove(namespace: String, key: String) = v0Backing.remove(namespace, key)
+            override suspend fun flush(namespace: String?) = v0Backing.flush(namespace)
+        }
+
+        val raceScope = Scope.root("v0-async-race", dispatcher = dispatcher)
+        val raceConfig = LocalConfigService(
+            storage = gatedV0Storage,
+            appScope = raceScope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        raceConfig.hydrateSync() // marks syncHydrateUnsupported without migrating
+
+        // Bind A and start suspended v0 hydrateAccount("acct-a") (blocked on device loadAll).
+        val raceScopeA = raceScope.fork("race:A", dispatcher = dispatcher)
+        val raceViewA = raceConfig.bindAccountScope("acct-a", raceScopeA)
+        val lateHydrateA = async(dispatcher) { raceConfig.hydrateAccount("acct-a") }
+        advanceUntilIdle()
+        deviceGateEntered.await()
+
+        // Rapidly dispose A and switch to active account B BEFORE v0 device load completes!
+        raceScopeA.dispose()
+        val raceScopeB = raceScope.fork("race:B", dispatcher = dispatcher)
+        val raceViewB = raceConfig.bindAccountScope("acct-b", raceScopeB)
+
+        // Release v0 load -> valid active account B claims the device legacy keys; evicted A does NOT steal or pollute B!
+        releaseDeviceGate.complete(Unit)
+        lateHydrateA.await()
+        raceConfig.hydrateAccount("acct-b")
+
+        assertEquals("acct-b", raceConfig.currentAccountId)
+        assertEquals(1, raceViewB.schemaVersion(ConfigScope.Account))
+        assertEquals(mapOf("dev-9" to "amber"), raceViewB.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(true, raceViewB.get(ClientConfigKeys.notificationsSharedActivity))
+        assertTrue(raceViewA.isDisposed)
+        assertEquals(emptyMap(), raceViewA.get(ClientConfigKeys.workspaceSharedDeviceColors))
+
+        // If A signs back in later, A sees B already claimed the legacy keys (zero double-claim).
+        raceScopeB.dispose()
+        val raceScopeA2 = raceScope.fork("race:A2", dispatcher = dispatcher)
+        val raceViewA2 = raceConfig.bindAccountScope("acct-a", raceScopeA2)
+        raceConfig.hydrateAccount("acct-a")
+        assertEquals(1, raceViewA2.schemaVersion(ConfigScope.Account))
+        assertEquals(emptyMap(), raceViewA2.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(false, raceViewA2.get(ClientConfigKeys.notificationsSharedActivity))
+
+        raceScope.dispose()
     }
 }

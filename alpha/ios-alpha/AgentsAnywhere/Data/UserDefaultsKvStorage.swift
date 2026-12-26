@@ -139,7 +139,7 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
         loadAllSync(namespace: namespace) ?? [:]
     }
 
-    func set(namespace: String, key: String, value: KvValue) async {
+    func set(namespace: String, key: String, value: KvValue) async throws {
         let (store, _) = targetDefaults(for: namespace)
         let physical = Self.physicalKey(namespace: namespace, key: key)
         switch value {
@@ -158,12 +158,12 @@ final class UserDefaultsKvStorage: KvStorageService, @unchecked Sendable {
         }
     }
 
-    func remove(namespace: String, key: String) async {
+    func remove(namespace: String, key: String) async throws {
         let (store, _) = targetDefaults(for: namespace)
         store.removeObject(forKey: Self.physicalKey(namespace: namespace, key: key))
     }
 
-    func flush(namespace: String?) async {
+    func flush(namespace: String?) async throws {
         // UserDefaults persists asynchronously via cfprefsd; explicit flush is a safe no-op on iOS 26+.
     }
 

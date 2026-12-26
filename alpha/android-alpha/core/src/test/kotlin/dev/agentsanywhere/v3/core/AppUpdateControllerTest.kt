@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.core
 
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.OkHttpService
 import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
@@ -14,8 +15,6 @@ import dev.agentsanywhere.v3.core.update.UpdateCheckResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -114,13 +113,13 @@ class AppUpdateControllerTest {
             clock = FakeClockService(),
             allowInsecureLocalhost = true,
         )
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
         val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.12-android.apk")
 
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -184,7 +183,7 @@ class AppUpdateControllerTest {
             val lingeringParts = tempDir.listFiles().orEmpty().filter { it.name.endsWith(".part") }
             assertTrue(lingeringParts.isEmpty(), "Expected no lingering .part files, found: $lingeringParts")
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -197,12 +196,12 @@ class AppUpdateControllerTest {
         val releaseAttempt2 = CompletableDeferred<Unit>()
         val attemptCalls = AtomicInteger(0)
         val targetApk = File(tempDir, "AgentsAnywhere-3.0.0-beta.12-android.apk")
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
 
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -259,7 +258,7 @@ class AppUpdateControllerTest {
             awaitUntil(2_000L) { controller.state.status == AppUpdateStatus.READY }
             assertEquals(AppUpdateStatus.READY, controller.state.status)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -270,12 +269,12 @@ class AppUpdateControllerTest {
         val check2Done = CompletableDeferred<Unit>()
         val checkCalls = AtomicInteger(0)
         val seenAllowFlags = mutableListOf<Boolean>()
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
 
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -328,7 +327,7 @@ class AppUpdateControllerTest {
             assertNull(controller.state.latestVersion, "Stale beta candidate MUST NOT be committed after turning allowPrerelease off")
             assertEquals(listOf(true, false), seenAllowFlags)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -337,12 +336,12 @@ class AppUpdateControllerTest {
         val downloadAttempts = AtomicInteger(0)
         val toasts = mutableListOf<String>()
         var sheetOpened = false
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
 
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -392,7 +391,7 @@ class AppUpdateControllerTest {
             assertEquals(AppUpdateStatus.IDLE, controller.state.status)
             assertNull(controller.state.latestVersion)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -401,12 +400,12 @@ class AppUpdateControllerTest {
         val checkEntered = CompletableDeferred<Unit>()
         val releaseCheck = CompletableDeferred<Unit>()
         val persistedIgnored = mutableListOf<String?>()
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
 
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -455,7 +454,7 @@ class AppUpdateControllerTest {
             assertTrue(controller.state.isIgnored, "isIgnored MUST remain true after failing background check")
             assertFalse(controller.state.showsSidebarIndicator, "Sidebar indicator MUST stay hidden after ignore")
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -463,11 +462,11 @@ class AppUpdateControllerTest {
     fun midFlightIgnorePreservesIgnoredVersionWhenManualCheckFails() = runBlocking {
         val checkEntered = CompletableDeferred<Unit>()
         val releaseCheck = CompletableDeferred<Unit>()
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -498,7 +497,7 @@ class AppUpdateControllerTest {
             assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
             assertTrue(controller.state.isIgnored)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -508,11 +507,11 @@ class AppUpdateControllerTest {
         val releaseCheck = CompletableDeferred<Unit>()
         val downloadCalls = AtomicInteger(0)
         var sheetOpenedCount = 0
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -557,7 +556,7 @@ class AppUpdateControllerTest {
             assertEquals(0, downloadCalls.get(), "Must NEVER auto-download a version ignored mid-flight")
             assertEquals(0, sheetOpenedCount)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 
@@ -565,11 +564,11 @@ class AppUpdateControllerTest {
     fun midFlightIgnorePreservesPackageUnavailableAndIgnoredVersionOnBackgroundCheckFailure() = runBlocking {
         val checkEntered = CompletableDeferred<Unit>()
         val releaseCheck = CompletableDeferred<Unit>()
-        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = Scope.root("update-ctrl-test", dispatcher = Dispatchers.Default)
         try {
             val controller = AppUpdateController(
                 clock = FakeClockService(),
-                scope = scope,
+                ownerScope = scope,
                 initialState = AppUpdateState(
                     currentVersion = "3.0.0-beta.11",
                     channel = InstallChannel.DIRECT_APK,
@@ -599,7 +598,7 @@ class AppUpdateControllerTest {
             assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
             assertTrue(controller.state.isIgnored)
         } finally {
-            scope.cancel()
+            scope.dispose()
         }
     }
 }

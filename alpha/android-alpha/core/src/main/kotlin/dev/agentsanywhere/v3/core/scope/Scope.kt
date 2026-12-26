@@ -9,7 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
@@ -259,6 +261,9 @@ public class Scope private constructor(
 
     internal val abortListenerCountForTest: Int
         get() = synchronized(lock) { abortListeners.size }
+
+    internal val isInternalRunnerActiveForTest: Boolean
+        get() = internalRunner.isActive
 
     public fun fork(
         name: String = "child",
@@ -560,11 +565,18 @@ public class Scope private constructor(
             }
         } finally {
             deferred.complete(Unit)
+            if (parent == null) {
+                internalRunner.cancel()
+            }
         }
     }
 
     internal fun launchInternal(block: suspend CoroutineScope.() -> Unit) {
-        internalRunner.launch(block = block)
+        if (internalRunner.isActive) {
+            internalRunner.launch(block = block)
+        } else {
+            CoroutineScope(Job() + dispatcher).launch(block = block)
+        }
     }
 
     internal fun lookupBinding(keyId: Long): ServiceBinding? {

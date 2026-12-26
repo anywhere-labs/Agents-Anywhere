@@ -5,6 +5,78 @@
 
 import Foundation
 
+/// Thrown when a migration transaction attempts to write or claim a blank key.
+public enum MigrationTxError: Error, Sendable, Equatable, CustomStringConvertible {
+    case blankKey
+    case blankClaimKey
+
+    public var description: String {
+        switch self {
+        case .blankKey: return "Migration key must not be blank"
+        case .blankClaimKey: return "claimKey must not be blank"
+        }
+    }
+}
+
+/// Thrown when a migration chain has duplicate versions, gaps, invalid scope, or missing next step.
+public struct InvalidConfigMigrationChainError: Error, Sendable, Equatable, CustomStringConvertible {
+    public let message: String
+
+    public init(_ message: String) {
+        self.message = message
+    }
+
+    public var description: String { message }
+}
+
+/// Validates strict contiguous migration chains per scope (`fromVersion -> toVersion`).
+public enum ConfigMigrationValidator {
+    public static func validateAll(
+        _ migrations: [ConfigMigration]
+    ) throws -> (device: [ConfigMigration], account: [ConfigMigration]) {
+        if migrations.contains(where: { $0.scope == .scoped }) {
+            throw InvalidConfigMigrationChainError(
+                "Migrations cannot target ConfigScope.scoped directly; register under .device or .account scope"
+            )
+        }
+        let device = try validateScopeChain(migrations.filter { $0.scope == .device }, scope: .device)
+        let account = try validateScopeChain(migrations.filter { $0.scope == .account }, scope: .account)
+        return (device, account)
+    }
+
+    public static func validateScopeChain(
+        _ migrations: [ConfigMigration],
+        scope: ConfigScope
+    ) throws -> [ConfigMigration] {
+        guard !migrations.isEmpty else { return [] }
+        var seenFrom = Set<Int>()
+        var seenTo = Set<Int>()
+        for m in migrations {
+            if !seenFrom.insert(m.fromVersion).inserted {
+                throw InvalidConfigMigrationChainError(
+                    "Duplicate migration fromVersion=\(m.fromVersion) in \(scope) scope"
+                )
+            }
+            if !seenTo.insert(m.toVersion).inserted {
+                throw InvalidConfigMigrationChainError(
+                    "Duplicate migration toVersion=\(m.toVersion) in \(scope) scope"
+                )
+            }
+        }
+        let sorted = migrations.sorted { $0.fromVersion < $1.fromVersion }
+        for i in 0..<(sorted.count - 1) {
+            let current = sorted[i]
+            let next = sorted[i + 1]
+            if current.toVersion != next.fromVersion {
+                throw InvalidConfigMigrationChainError(
+                    "Discontiguous migration chain in \(scope) scope: \(current.fromVersion)->\(current.toVersion) followed by \(next.fromVersion)->\(next.toVersion)"
+                )
+            }
+        }
+        return sorted
+    }
+}
+
 /// Isolated staging transaction passed into a `ConfigMigration`.
 ///
 /// All mutations are staged in memory and committed atomically by `LocalConfigService` together
@@ -42,8 +114,9 @@ public final class MigrationTx {
     /// Stages `value` under `rawKey` ONLY if `rawKey` is not already present in the target
     /// namespace (naturally idempotent; never overwrites an existing canonical value).
     @discardableResult
-    public func setIfAbsent(_ rawKey: String, _ value: KvValue) -> Bool {
-        guard isWritableKey(rawKey), targetView[rawKey] == nil else { return false }
+    public func setIfAbsent(_ rawKey: String, _ value: KvValue) throws -> Bool {
+        try assertWritableKey(rawKey)
+        guard targetView[rawKey] == nil else { return false }
         targetView[rawKey] = value
         stagedTargetRemovals.remove(rawKey)
         stagedTargetWrites[rawKey] = value
@@ -51,16 +124,16 @@ public final class MigrationTx {
     }
 
     /// Unconditionally stages `value` under `rawKey` in the target namespace.
-    public func set(_ rawKey: String, _ value: KvValue) {
-        guard isWritableKey(rawKey) else { return }
+    public func set(_ rawKey: String, _ value: KvValue) throws {
+        try assertWritableKey(rawKey)
         targetView[rawKey] = value
         stagedTargetRemovals.remove(rawKey)
         stagedTargetWrites[rawKey] = value
     }
 
     /// Stages removal of `rawKey` from the target namespace.
-    public func remove(_ rawKey: String) {
-        guard isWritableKey(rawKey) else { return }
+    public func remove(_ rawKey: String) throws {
+        try assertWritableKey(rawKey)
         targetView.removeValue(forKey: rawKey)
         stagedTargetWrites.removeValue(forKey: rawKey)
         stagedTargetRemovals.insert(rawKey)
@@ -99,9 +172,10 @@ public final class MigrationTx {
     /// for the first account that claims it. Subsequent accounts see `false` and never inherit
     /// the previous account's legacy device-global state.
     @discardableResult
-    public func claimDeviceLegacyKey(_ claimKey: String) -> Bool {
+    public func claimDeviceLegacyKey(_ claimKey: String) throws -> Bool {
         let trimmed = claimKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty else { throw MigrationTxError.blankClaimKey }
+        try ConfigKeySecurity.assertSafeKeyID(trimmed)
         let markerKey = "\(LocalConfigService.claimedLegacyPrefix)\(trimmed)"
         if deviceView[markerKey]?.asBool == true {
             return false
@@ -114,7 +188,7 @@ public final class MigrationTx {
 
     /// Helper that migrates a typed `ConfigKey` from its first matching legacy key via `setIfAbsent`.
     @discardableResult
-    public func migrateKeyIfAbsent<T>(_ key: ConfigKey<T>) -> Bool {
+    public func migrateKeyIfAbsent<T>(_ key: ConfigKey<T>) throws -> Bool {
         if get(key.id) != nil { return false }
         switch key.scope {
         case .device, .scoped:
@@ -123,20 +197,29 @@ public final class MigrationTx {
                       let decoded = key.decodeRaw(raw),
                       let encoded = key.encode(decoded)
                 else { continue }
-                return setIfAbsent(key.id, encoded)
+                return try setIfAbsent(key.id, encoded)
             }
             return false
 
         case .account:
             guard let aid = accountID else { return false }
-            // 1) Per-account dynamic legacy keys (isolated per accountID, never cross-bleed).
+            // 1) Per-account dynamic legacy keys: account namespace first, then single-claim
+            // from device namespace so hashCode-colliding accounts (e.g. "Aa" vs "BB") never cross-bleed.
             if let dynamicKeys = key.dynamicLegacyKeys?(aid) {
                 for dynamicKey in dynamicKeys {
-                    guard let raw = get(dynamicKey) ?? deviceGet(dynamicKey),
-                          let decoded = key.decodeRaw(raw),
+                    if let fromAccount = get(dynamicKey) {
+                        guard let decoded = key.decodeRaw(fromAccount),
+                              let encoded = key.encode(decoded)
+                        else { continue }
+                        return try setIfAbsent(key.id, encoded)
+                    }
+                    guard let fromDevice = deviceGet(dynamicKey),
+                          let decoded = key.decodeRaw(fromDevice),
                           let encoded = key.encode(decoded)
                     else { continue }
-                    return setIfAbsent(key.id, encoded)
+                    if try claimDeviceLegacyKey(dynamicKey) {
+                        return try setIfAbsent(key.id, encoded)
+                    }
                 }
             }
             // 2) Flat legacy keys: account namespace first, then single-claim from device namespace.
@@ -145,14 +228,14 @@ public final class MigrationTx {
                     guard let decoded = key.decodeRaw(fromAccount),
                           let encoded = key.encode(decoded)
                     else { continue }
-                    return setIfAbsent(key.id, encoded)
+                    return try setIfAbsent(key.id, encoded)
                 }
                 guard let fromDevice = deviceGet(legacyKey),
                       let decoded = key.decodeRaw(fromDevice),
                       let encoded = key.encode(decoded)
                 else { continue }
-                if claimDeviceLegacyKey(legacyKey) {
-                    return setIfAbsent(key.id, encoded)
+                if try claimDeviceLegacyKey(legacyKey) {
+                    return try setIfAbsent(key.id, encoded)
                 }
             }
             return false
@@ -165,7 +248,7 @@ public final class MigrationTx {
         legacyPrefix: String,
         canonicalPrefix: String,
         transform: (KvValue) -> KvValue? = { $0 }
-    ) {
+    ) throws {
         for rawKey in keysWithPrefix(legacyPrefix) {
             let suffix = String(rawKey.dropFirst(legacyPrefix.count))
             guard !suffix.isEmpty else { continue }
@@ -174,13 +257,14 @@ public final class MigrationTx {
             guard let rawVal = get(rawKey),
                   let transformed = transform(rawVal)
             else { continue }
-            setIfAbsent(canonicalKey, transformed)
+            try setIfAbsent(canonicalKey, transformed)
         }
     }
 
-    private func isWritableKey(_ rawKey: String) -> Bool {
-        !rawKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !ConfigKeySecurity.isReservedMetaKeyID(rawKey)
+    private func assertWritableKey(_ rawKey: String) throws {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw MigrationTxError.blankKey }
+        try ConfigKeySecurity.assertSafeKeyID(trimmed)
     }
 }
 
@@ -229,35 +313,35 @@ public enum ClientConfigMigrations {
             toVersion: currentSchemaVersion,
             scope: .device
         ) { tx in
-            tx.migrateKeyIfAbsent(ClientConfigKeys.uiAppearance)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.uiSortMode)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.uiChatFontSize)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.chatDetail)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.chatSubagentDetail)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.chatSendWhileRunning)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.composerPlacement)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.chatAutoReorderSessionOnSend)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.chatAutoReorderProjectOnSend)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsPushEnabled)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnApproval)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnQuestion)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsQuestionSound)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnComplete)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnError)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsSound)
-            tx.migrateKeyIfAbsent(onlyWhenBgKey)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.connectionServerURL)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.connectionWebOrigin)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.connectionLanOnlyMode)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.appPrivacyConsented)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.appOnboardingSeen)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryEnabled)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryAnonID)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryAnonIDMonth)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.updatesAllowPrerelease)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.updatesAutoDownload)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.updatesIgnoredVersions)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.updatesLastCheckedAtMs)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.uiAppearance)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.uiSortMode)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.uiChatFontSize)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.chatDetail)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.chatSubagentDetail)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.chatSendWhileRunning)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.composerPlacement)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.chatAutoReorderSessionOnSend)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.chatAutoReorderProjectOnSend)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsPushEnabled)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnApproval)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnQuestion)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsQuestionSound)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnComplete)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsOnError)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsSound)
+            try tx.migrateKeyIfAbsent(onlyWhenBgKey)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.connectionServerURL)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.connectionWebOrigin)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.connectionLanOnlyMode)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.appPrivacyConsented)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.appOnboardingSeen)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryEnabled)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryAnonID)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.telemetryAnonIDMonth)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.updatesAllowPrerelease)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.updatesAutoDownload)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.updatesIgnoredVersions)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.updatesLastCheckedAtMs)
             try extraDeviceMigrator?(tx)
         }
 
@@ -266,8 +350,8 @@ public enum ClientConfigMigrations {
             toVersion: currentSchemaVersion,
             scope: .account
         ) { tx in
-            tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsSharedActivity)
-            tx.migrateKeyIfAbsent(ClientConfigKeys.workspaceSharedDeviceColors)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.notificationsSharedActivity)
+            try tx.migrateKeyIfAbsent(ClientConfigKeys.workspaceSharedDeviceColors)
             try extraAccountMigrator?(tx)
         }
 
