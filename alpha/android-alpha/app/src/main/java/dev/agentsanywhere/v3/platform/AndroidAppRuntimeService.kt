@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Android production Layer 2 driver for [AppRuntimeService].
  *
  * Encapsulates `ProcessLifecycleOwner` and `ConnectivityManager.registerDefaultNetworkCallback`
- * so `App.kt` and `AppState.kt` have zero direct OS connectivity or process-lifecycle coupling.
+ * so `App.kt` and `AppShellAssembly.kt` have zero direct OS connectivity or process-lifecycle coupling.
  * Unregisters both callbacks cleanly when the bound `appScope` disposes.
  */
 class AndroidAppRuntimeService(

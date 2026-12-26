@@ -6,7 +6,7 @@
  * 1:1 mirror of iOS `AAClientCore/Services/DomainServices.swift`.
  *
  * ## Injection & Resolution Guide
- * - **App root composition (`AppState` / `AppModel`)**: constructs the concrete Layer 4 service
+ * - **Core runtime root (`AppKernel`)**: constructs the concrete Layer 4 service
  *   implementations (`WorkspaceSyncService`, `ConversationSyncService`, `DeviceTrustService`,
  *   `BridgeTransportDispatcher`, `LocalConfigService`), mounts them once onto `appScope` (or
  *   `bridgeScope`) via `mountCoreDomainServices(...)` / `scope.provide(DomainKeys.bridgeTransport, ...)`,

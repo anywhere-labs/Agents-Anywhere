@@ -69,8 +69,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import dev.agentsanywhere.v3.ActiveNativeOverlay
-import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.ComplexWebSheetState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.ToastBanner
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFonts
@@ -121,12 +123,16 @@ import kotlinx.coroutines.withContext
  * - `nav.open_sheet` → Full-height native Liquid Glass Sheet hosting complex Web subviews (Agent settings / Drive move)
  */
 @Composable
-fun NativeOverlaysHost(state: AppState) {
+fun NativeOverlaysHost() {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+
     // 1. Complex multi-field Web subview inside full-height native Liquid Glass Sheet
-    ComplexWebFormSheet(state = state, sheet = state.complexWebSheet)
+    ComplexWebFormSheet(sheet = navigation.complexWebSheet)
 
     // 2. Simple native overlays (confirm / menu / prompt / image viewer)
-    when (val ov = state.activeOverlay) {
+    when (val ov = navigation.activeOverlay) {
         null -> Unit
         is ActiveNativeOverlay.Confirm -> GlassConfirmDialog(
             title = ov.title,
@@ -134,49 +140,50 @@ fun NativeOverlaysHost(state: AppState) {
             confirmLabel = ov.confirmLabel,
             cancelLabel = ov.cancelLabel ?: "取消",
             destructive = ov.destructive,
-            onDismiss = { state.resolveConfirmOverlay(false) },
-            onConfirm = { state.resolveConfirmOverlay(true) },
+            onDismiss = { assembly.bridgeCoordinator.resolveConfirmOverlay(false) },
+            onConfirm = { assembly.bridgeCoordinator.resolveConfirmOverlay(true) },
         )
-        is ActiveNativeOverlay.Menu -> NativeMenuSheet(ov, state::resolveMenuOverlay)
-        is ActiveNativeOverlay.Prompt -> NativePromptDialog(ov, state::resolvePromptOverlay)
-        is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(state, ov) { state.activeOverlay = null }
+        is ActiveNativeOverlay.Menu -> NativeMenuSheet(ov, assembly.bridgeCoordinator::resolveMenuOverlay)
+        is ActiveNativeOverlay.Prompt -> NativePromptDialog(ov, assembly.bridgeCoordinator::resolvePromptOverlay)
+        is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(ov) { navigation.activeOverlay = null }
     }
 
     // 2b. E2EE anti-downgrade (`encrypted -> normal`) explicit confirmation dialog (Scenario 2)
-    state.activeNormalFallbackDevice?.let { dev ->
-        val name = state.resolveDeviceName(dev.id)
+    val fallbackDevice = navigation.activeNormalFallbackDevice(workspace)
+    fallbackDevice?.let { dev ->
+        val name = assembly.deviceTopology.resolveDeviceName(dev.id)
         NativeE2eeActionDialog(
             title = "保护级别已切换为标准保护",
             message = "「$name」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在那台电脑上的操作，更新信任后即可重新连接；如果不是，请取消以继续拦截。",
             confirmLabel = "以标准保护重新连接",
             cancelLabel = "保持拦截",
             destructive = true,
-            pending = state.confirmingNormalFallback,
-            onCancel = { state.dismissNormalFallbackConfirm(dev.id) },
-            onConfirm = { state.confirmNormalModeFallback(dev.id) },
+            pending = navigation.confirmingNormalFallback,
+            onCancel = { assembly.deviceTrust.dismissNormalFallbackConfirm(dev.id) },
+            onConfirm = { assembly.deviceTrust.confirmNormalModeFallback(dev.id) },
         )
     }
 
     // 2c. Secondary confirmation dialog for local E2EE unpair (Scenario 1 Path 2)
-    if (state.activeNormalFallbackDevice == null) {
-        state.unpairConfirmDeviceId?.let { devId ->
-            val name = state.resolveDeviceName(devId)
+    if (fallbackDevice == null) {
+        navigation.unpairConfirmDeviceId?.let { devId ->
+            val name = assembly.deviceTopology.resolveDeviceName(devId)
             NativeE2eeActionDialog(
                 title = "取消配对「$name」？",
                 message = "取消配对后，这台手机将断开连接并清除离线缓存。你的电脑代码和历史对话不会受影响；如需再次访问，重新核对 8 位安全码即可。",
                 confirmLabel = "取消配对",
                 cancelLabel = "取消",
                 destructive = true,
-                pending = state.unpairingDevice,
-                onCancel = { state.dismissUnpairDeviceConfirm() },
-                onConfirm = { state.confirmUnpairDevice(devId) },
+                pending = navigation.unpairingDevice,
+                onCancel = { assembly.deviceTrust.dismissUnpairDeviceConfirm() },
+                onConfirm = { assembly.deviceTrust.confirmUnpairDevice(devId) },
             )
         }
     }
 
     // 3. Top floating Liquid Glass Toast (supports Undo action for unified hide/recovery)
     GlassToastHost(
-        toast = state.toast?.let { banner ->
+        toast = navigation.toast?.let { banner ->
             GlassToastData(
                 message = banner.message,
                 tone = when (banner.tone) {
@@ -189,15 +196,16 @@ fun NativeOverlaysHost(state: AppState) {
                 onAction = banner.onAction,
             )
         },
-        onDismiss = { state.toast = null },
+        onDismiss = { navigation.toast = null },
     )
 }
 
 @Composable
-private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
-    ModalSheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
+private fun ComplexWebFormSheet(sheet: ComplexWebSheetState?) {
+    val assembly = LocalAppShell.current
+    ModalSheet(visible = sheet != null, onDismiss = { assembly.bridgeCoordinator.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
         val current = sheet ?: return@ModalSheet
-        val sheetBridge = rememberDeferredSheetBridge(state, current.kind)
+        val sheetBridge = rememberDeferredSheetBridge(current.kind)
         val dark = LocalDark.current
         val config = LocalConfiguration.current
 
@@ -218,7 +226,7 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
             if (bridge.isReady) bridge.setSafeTop(0f)
         }
 
-        SheetHeader(title = current.title) { state.closeComplexWebSheet() }
+        SheetHeader(title = current.title) { assembly.bridgeCoordinator.closeComplexWebSheet() }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (sheetBridge != null) {
                 WebViewHost(
@@ -438,10 +446,11 @@ private fun NativePromptDialog(
 
 @Composable
 private fun NativeImageViewer(
-    state: AppState,
     ov: ActiveNativeOverlay.ImageViewer,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
@@ -471,7 +480,7 @@ private fun NativeImageViewer(
         }
         loading = true
         try {
-            rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
+            rawBytes = withContext(Dispatchers.IO) { assembly.deviceRpcActions.readRemoteDeviceFileBytes(devId, remotePath) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -512,7 +521,7 @@ private fun NativeImageViewer(
                     runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
                 }
                 if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
-                    state.showToast("无法分享图片", "warning")
+                    navigation.showToast("无法分享图片", "warning")
                 }
             }
         },

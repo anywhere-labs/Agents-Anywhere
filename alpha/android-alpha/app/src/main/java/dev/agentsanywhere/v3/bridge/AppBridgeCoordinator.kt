@@ -5,7 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.util.Base64
 import dev.agentsanywhere.v3.ActiveNativeOverlay
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.ComplexWebSheetState
 import dev.agentsanywhere.v3.DeviceSettingsSection
 import dev.agentsanywhere.v3.PanelSheetState
@@ -31,7 +31,6 @@ import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -47,7 +46,7 @@ import kotlinx.serialization.json.put
  * under `accountScope`), route projection, native overlay resolution, and device file actions.
  */
 internal class AppBridgeCoordinator(
-    private val state: AppState,
+    private val assembly: AppShellAssembly,
     private val ioDispatcher: CoroutineDispatcher,
     private val bridgeDispatcher: CoroutineDispatcher,
 ) {
@@ -71,10 +70,10 @@ internal class AppBridgeCoordinator(
     }
 
     fun wireDeviceFileReader() {
-        state.webPool.setDeviceFileReader { deviceId, path ->
+        assembly.webPool.setDeviceFileReader { deviceId, path ->
             runCatching {
                 val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
-                val res = state.tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
+                val res = assembly.kernel.tunnels.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
                 if (res.encoding == "base64") {
                     Base64.decode(res.content, Base64.DEFAULT)
                 } else {
@@ -90,7 +89,7 @@ internal class AppBridgeCoordinator(
         bridgeMainScope = null
         mainBridgeDispatcher = null
         lastMainRouteKey = null
-        val boundScope = state.accountScope
+        val boundScope = assembly.kernel.accountScope
         val mainScope = try {
             boundScope.fork("bridge-main", dispatcher = bridgeDispatcher)
         } catch (_: ScopeDisposedException) {
@@ -99,12 +98,12 @@ internal class AppBridgeCoordinator(
         bridgeMainScope = mainScope
         val dispatcher = BridgeTransportDispatcher(
             bridgeScope = mainScope,
-            sendToWeb = { state.webPool.main.send(it) },
-            tunnelPool = state.tunnelPool,
-            authSession = state.auth,
-            registerHttpBlob = { bytes, mime -> state.webPool.sharedBlobStore.register(bytes, mime) },
+            sendToWeb = { assembly.webPool.main.send(it) },
+            tunnelPool = assembly.kernel.tunnels,
+            authSession = assembly.kernel.auth,
+            registerHttpBlob = { bytes, mime -> assembly.webPool.sharedBlobStore.register(bytes, mime) },
             defaultDeviceId = {
-                when (val d = state.destination) {
+                when (val d = assembly.navigation.destination) {
                     is PrimaryDestination.Conversation -> d.deviceId
                     is PrimaryDestination.Device -> d.deviceId
                     else -> null
@@ -112,30 +111,30 @@ internal class AppBridgeCoordinator(
             },
             onActiveTerminalsChanged = { active ->
                 launchOn(boundScope) {
-                    state.mainHasActiveTerminals = active
-                    state.evaluateBackgroundKeepAlive()
+                    assembly.conversation.mainHasActiveTerminals = active
+                    assembly.keepAliveCoordinator.evaluateBackgroundKeepAlive()
                 }
             },
         )
-        state.mainHasActiveTerminals = false
+        assembly.conversation.mainHasActiveTerminals = false
         mainBridgeDispatcher = dispatcher
         try {
             mainScope.provide(DomainKeys.bridgeTransport, dispatcher)
         } catch (_: ScopeDisposedException) {
             // Bridge scope disposed concurrently; ignore safely.
         }
-        state.webPool.main.onMessage = { msg -> handleBridgeMessage(state.webPool.main, dispatcher, msg) }
-        state.webPool.main.onReady = { replayCurrentRouteToMain() }
+        assembly.webPool.main.onMessage = { msg -> handleBridgeMessage(assembly.webPool.main, dispatcher, msg) }
+        assembly.webPool.main.onReady = { replayCurrentRouteToMain() }
     }
 
     fun acquireSheetBridge(): NativeWebViewBridge {
-        val bridge = state.webPool.acquireSheet()
+        val bridge = assembly.webPool.acquireSheet()
         sheetDispatcher?.cancelAll(includeTerminals = true)
         bridgeSheetScope?.disposeAsync()
         bridgeSheetScope = null
         sheetDispatcher = null
-        state.sheetHasActiveTerminals = false
-        val boundScope = state.accountScope
+        assembly.conversation.sheetHasActiveTerminals = false
+        val boundScope = assembly.kernel.accountScope
         val sheetScope = try {
             boundScope.fork("bridge-sheet", dispatcher = bridgeDispatcher)
         } catch (_: ScopeDisposedException) {
@@ -146,19 +145,19 @@ internal class AppBridgeCoordinator(
         val dispatcher = BridgeTransportDispatcher(
             bridgeScope = sheetScope,
             sendToWeb = { bridge.send(it) },
-            tunnelPool = state.tunnelPool,
-            authSession = state.auth,
-            registerHttpBlob = { bytes, mime -> state.webPool.sharedBlobStore.register(bytes, mime) },
+            tunnelPool = assembly.kernel.tunnels,
+            authSession = assembly.kernel.auth,
+            registerHttpBlob = { bytes, mime -> assembly.webPool.sharedBlobStore.register(bytes, mime) },
             defaultDeviceId = {
-                state.panelSheet?.deviceId
-                    ?: state.deviceSettingsRequest?.deviceId
-                    ?: (state.destination as? PrimaryDestination.Conversation)?.deviceId
-                    ?: (state.destination as? PrimaryDestination.Device)?.deviceId
+                assembly.navigation.panelSheet?.deviceId
+                    ?: assembly.navigation.deviceSettingsRequest?.deviceId
+                    ?: (assembly.navigation.destination as? PrimaryDestination.Conversation)?.deviceId
+                    ?: (assembly.navigation.destination as? PrimaryDestination.Device)?.deviceId
             },
             onActiveTerminalsChanged = { active ->
                 launchOn(boundScope) {
-                    state.sheetHasActiveTerminals = active
-                    state.evaluateBackgroundKeepAlive()
+                    assembly.conversation.sheetHasActiveTerminals = active
+                    assembly.keepAliveCoordinator.evaluateBackgroundKeepAlive()
                 }
             },
         )
@@ -173,33 +172,34 @@ internal class AppBridgeCoordinator(
     }
 
     fun closePanelSheet() {
-        state.panelSheet = null
+        assembly.navigation.panelSheet = null
         releaseSettingsSheetBridgeIfIdle()
     }
 
     fun closeComplexWebSheet() {
-        state.complexWebSheet = null
+        assembly.navigation.complexWebSheet = null
         releaseSettingsSheetBridgeIfIdle()
     }
 
     fun closeDeviceSettingsSheet() {
-        val targetDeviceId = state.deviceSettingsRequest?.deviceId
-        state.deviceSettingsRequest = null
+        val targetDeviceId = assembly.navigation.deviceSettingsRequest?.deviceId
+        assembly.navigation.deviceSettingsRequest = null
         releaseSettingsSheetBridgeIfIdle()
-        if (targetDeviceId != null && state.devices.any { it.id == targetDeviceId }) {
-            launchOn(state.accountScope) { state.refreshDeviceProjects(targetDeviceId) }
+        if (targetDeviceId != null && assembly.workspace.devices.any { it.id == targetDeviceId }) {
+            launchOn(assembly.kernel.accountScope) { assembly.workspace.refreshDeviceProjects(targetDeviceId) }
         }
     }
 
     fun releaseSettingsSheetBridgeIfIdle() {
-        if (state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null && !state.settingsOpen) {
+        val nav = assembly.navigation
+        if (nav.panelSheet == null && nav.complexWebSheet == null && nav.deviceSettingsRequest == null && !nav.settingsOpen) {
             sheetDispatcher?.cancelAll(includeTerminals = true)
             bridgeSheetScope?.disposeAsync()
             bridgeSheetScope = null
             sheetDispatcher = null
-            state.sheetHasActiveTerminals = false
-            state.webPool.releaseSheet(hasActiveTerminal = false)
-            state.evaluateBackgroundKeepAlive()
+            assembly.conversation.sheetHasActiveTerminals = false
+            assembly.webPool.releaseSheet(hasActiveTerminal = false)
+            assembly.keepAliveCoordinator.evaluateBackgroundKeepAlive()
         }
     }
 
@@ -208,9 +208,9 @@ internal class AppBridgeCoordinator(
      * plus optional `is_lan` / `lan_*` fields so embedded `web-v3` Device pages hide `Previews` and show jump-host info.
      */
     fun devicesJsonForBridge(): JsonElement {
-        val elements = state.devices.map { rawDev ->
+        val elements = assembly.workspace.devices.map { rawDev ->
             val dev = if (DeviceSync.isSharedDevice(rawDev)) {
-                rawDev.copy(color = state.resolveDeviceColor(rawDev.id))
+                rawDev.copy(color = assembly.deviceTopology.resolveDeviceColor(rawDev.id))
             } else {
                 rawDev
             }
@@ -218,7 +218,7 @@ internal class AppBridgeCoordinator(
                 ListDevicesResponseDeviceRecord.serializer(),
                 dev,
             ) as? JsonObject
-            val meta = state.lanDeviceMeta(dev.id)
+            val meta = assembly.workspace.lanDeviceMeta(dev.id)
             if (baseObj == null || meta == null) {
                 baseObj ?: JsonNull
             } else {
@@ -250,36 +250,36 @@ internal class AppBridgeCoordinator(
     }
 
     fun pairedDeviceIdsForBridge(): List<String> =
-        state.devices.filter { state.isDevicePaired(it.id) }.map { it.id }
+        assembly.workspace.devices.filter { assembly.deviceTopology.isDevicePaired(it.id) }.map { it.id }
 
     fun pushDevicesToActiveWebViews() {
-        val dest = state.destination
-        if (!state.webPool.main.isReady) return
+        val dest = assembly.navigation.destination
+        if (!assembly.webPool.main.isReady) return
         when (dest) {
             is PrimaryDestination.Device -> {
-                val isEnc = state.tunnelPool.requiresE2ee(dest.deviceId)
-                state.webPool.main.send(
+                val isEnc = assembly.kernel.tunnels.requiresE2ee(dest.deviceId)
+                assembly.webPool.main.send(
                     NativeToWebMessage.ChromeRoute(
                         BridgeRoute(
                             kind = "device",
                             deviceId = dest.deviceId,
                             tab = dest.initialTab,
                             encrypted = isEnc,
-                            paired = if (isEnc) state.isDevicePaired(dest.deviceId) else null,
-                            me = state.auth.currentUser?.label,
-                            userId = state.auth.currentUser?.id,
+                            paired = if (isEnc) assembly.deviceTopology.isDevicePaired(dest.deviceId) else null,
+                            me = assembly.kernel.auth.currentUser?.label,
+                            userId = assembly.kernel.auth.currentUser?.id,
                             devices = devicesJsonForBridge(),
                         ),
                     ),
                 )
             }
             is PrimaryDestination.Orches -> {
-                state.webPool.main.send(
+                assembly.webPool.main.send(
                     NativeToWebMessage.ChromeRoute(
                         BridgeRoute(
                             kind = "orches",
-                            me = state.auth.currentUser?.label,
-                            userId = state.auth.currentUser?.id,
+                            me = assembly.kernel.auth.currentUser?.label,
+                            userId = assembly.kernel.auth.currentUser?.id,
                             devices = devicesJsonForBridge(),
                             pairedDeviceIds = pairedDeviceIdsForBridge(),
                         ),
@@ -287,10 +287,10 @@ internal class AppBridgeCoordinator(
                 )
             }
             is PrimaryDestination.Conversation -> {
-                val dev = state.devices.firstOrNull { it.id == dest.deviceId } ?: return
+                val dev = assembly.workspace.devices.firstOrNull { it.id == dest.deviceId } ?: return
                 val shared = DeviceSync.isSharedDevice(dev)
                 val ownerName = if (shared) dev.ownerDisplayName else null
-                val current = state.webPool.main.activeRoute
+                val current = assembly.webPool.main.activeRoute
                 if (
                     current != null &&
                     current.kind == "chat" &&
@@ -298,16 +298,16 @@ internal class AppBridgeCoordinator(
                     current.sessionId == dest.sessionId &&
                     (current.isShared != shared || current.sharedOwnerName != ownerName)
                 ) {
-                    val isEnc = state.tunnelPool.requiresE2ee(dest.deviceId)
-                    state.webPool.main.syncRouteMetadata(
+                    val isEnc = assembly.kernel.tunnels.requiresE2ee(dest.deviceId)
+                    assembly.webPool.main.syncRouteMetadata(
                         BridgeRoute(
                             kind = "chat",
                             deviceId = dest.deviceId,
                             sessionId = dest.sessionId,
                             encrypted = isEnc,
-                            paired = if (isEnc) state.isDevicePaired(dest.deviceId) else null,
-                            me = state.auth.currentUser?.label,
-                            userId = state.auth.currentUser?.id,
+                            paired = if (isEnc) assembly.deviceTopology.isDevicePaired(dest.deviceId) else null,
+                            me = assembly.kernel.auth.currentUser?.label,
+                            userId = assembly.kernel.auth.currentUser?.id,
                             isShared = shared,
                             sharedOwnerName = ownerName,
                         ),
@@ -319,7 +319,7 @@ internal class AppBridgeCoordinator(
     }
 
     fun panelBridgeRoute(panel: PanelSheetState): BridgeRoute {
-        val encrypted = state.tunnelPool.requiresE2ee(panel.deviceId)
+        val encrypted = assembly.kernel.tunnels.requiresE2ee(panel.deviceId)
         return BridgeRoute(
             kind = "panel",
             deviceId = panel.deviceId,
@@ -329,8 +329,8 @@ internal class AppBridgeCoordinator(
             slotId = panel.slotId,
             terminalId = panel.terminalId,
             encrypted = encrypted,
-            paired = if (encrypted) state.isDevicePaired(panel.deviceId) else null,
-            userId = state.auth.currentUser?.id,
+            paired = if (encrypted) assembly.deviceTopology.isDevicePaired(panel.deviceId) else null,
+            userId = assembly.kernel.auth.currentUser?.id,
         )
     }
 
@@ -358,59 +358,59 @@ internal class AppBridgeCoordinator(
         when (dest) {
             is PrimaryDestination.NewSession -> Unit
             is PrimaryDestination.Conversation -> {
-                val isEnc = overrideEncrypted ?: state.tunnelPool.requiresE2ee(dest.deviceId)
-                val dev = state.devices.firstOrNull { it.id == dest.deviceId }
+                val isEnc = overrideEncrypted ?: assembly.kernel.tunnels.requiresE2ee(dest.deviceId)
+                val dev = assembly.workspace.devices.firstOrNull { it.id == dest.deviceId }
                 val shared: Boolean? = dev?.let(DeviceSync::isSharedDevice)
-                state.webPool.main.navigate(
+                assembly.webPool.main.navigate(
                     BridgeRoute(
                         kind = "chat",
                         deviceId = dest.deviceId,
                         sessionId = dest.sessionId,
                         encrypted = isEnc,
-                        paired = overridePaired ?: if (isEnc) state.isDevicePaired(dest.deviceId) else null,
-                        me = state.auth.currentUser?.label,
-                        userId = state.auth.currentUser?.id,
+                        paired = overridePaired ?: if (isEnc) assembly.deviceTopology.isDevicePaired(dest.deviceId) else null,
+                        me = assembly.kernel.auth.currentUser?.label,
+                        userId = assembly.kernel.auth.currentUser?.id,
                         isShared = shared,
                         sharedOwnerName = if (shared == true) dev.ownerDisplayName else null,
                     ),
                 )
                 if (replayActiveSnapshot) {
-                    state.activeSnapshotRaw?.let { snap ->
-                        state.webPool.main.send(NativeToWebMessage.AapSnapshot(dest.deviceId, dest.sessionId, snap))
+                    assembly.conversation.activeSnapshotRaw?.let { snap ->
+                        assembly.webPool.main.send(NativeToWebMessage.AapSnapshot(dest.deviceId, dest.sessionId, snap))
                     }
                 }
             }
             is PrimaryDestination.Device -> {
-                val isEnc = overrideEncrypted ?: state.tunnelPool.requiresE2ee(dest.deviceId)
-                state.webPool.main.navigate(
+                val isEnc = overrideEncrypted ?: assembly.kernel.tunnels.requiresE2ee(dest.deviceId)
+                assembly.webPool.main.navigate(
                     BridgeRoute(
                         kind = "device",
                         deviceId = dest.deviceId,
                         tab = dest.initialTab,
                         encrypted = isEnc,
-                        paired = overridePaired ?: if (isEnc) state.isDevicePaired(dest.deviceId) else null,
-                        me = state.auth.currentUser?.label,
-                        userId = state.auth.currentUser?.id,
+                        paired = overridePaired ?: if (isEnc) assembly.deviceTopology.isDevicePaired(dest.deviceId) else null,
+                        me = assembly.kernel.auth.currentUser?.label,
+                        userId = assembly.kernel.auth.currentUser?.id,
                         devices = devicesJsonForBridge(),
                     ),
                 )
             }
             is PrimaryDestination.Drive -> {
-                state.webPool.main.navigate(
+                assembly.webPool.main.navigate(
                     BridgeRoute(
                         kind = "drive",
                         path = dest.path,
-                        me = state.auth.currentUser?.label,
-                        userId = state.auth.currentUser?.id,
+                        me = assembly.kernel.auth.currentUser?.label,
+                        userId = assembly.kernel.auth.currentUser?.id,
                     ),
                 )
             }
             PrimaryDestination.Orches -> {
-                state.webPool.main.navigate(
+                assembly.webPool.main.navigate(
                     BridgeRoute(
                         kind = "orches",
-                        me = state.auth.currentUser?.label,
-                        userId = state.auth.currentUser?.id,
+                        me = assembly.kernel.auth.currentUser?.label,
+                        userId = assembly.kernel.auth.currentUser?.id,
                         devices = devicesJsonForBridge(),
                         pairedDeviceIds = pairedDeviceIdsForBridge(),
                     ),
@@ -420,7 +420,7 @@ internal class AppBridgeCoordinator(
     }
 
     fun replayCurrentRouteToMain() =
-        navigateMainForDestination(state.destination, replayActiveSnapshot = true)
+        navigateMainForDestination(assembly.navigation.destination, replayActiveSnapshot = true)
 
     private fun handleBridgeMessage(
         bridge: NativeWebViewBridge,
@@ -433,21 +433,22 @@ internal class AppBridgeCoordinator(
         ) {
             val agentId = (msg.payload as? JsonObject)?.get("agent_id")?.let { (it as? JsonPrimitive)?.content }
             if (!agentId.isNullOrBlank()) {
-                state.subscriptionUsageStore.invalidate(msg.deviceId, agentId)
+                assembly.kernel.subscriptionUsageStore.invalidate(msg.deviceId, agentId)
             } else {
-                state.subscriptionUsageStore.invalidateDevice(msg.deviceId)
+                assembly.kernel.subscriptionUsageStore.invalidateDevice(msg.deviceId)
             }
         }
         if (dispatcher.handle(msg)) return
 
+        val nav = assembly.navigation
         when (msg) {
             is WebToNativeMessage.Copy -> {
                 copyToClipboard(msg.text)
-                state.showToast("已复制")
+                nav.showToast("已复制")
             }
-            is WebToNativeMessage.UiToast -> state.showToast(msg.message, msg.tone)
+            is WebToNativeMessage.UiToast -> nav.showToast(msg.message, msg.tone)
             is WebToNativeMessage.UiConfirm -> {
-                state.activeOverlay = ActiveNativeOverlay.Confirm(
+                nav.activeOverlay = ActiveNativeOverlay.Confirm(
                     reqId = msg.reqId,
                     bridge = bridge,
                     title = msg.title,
@@ -459,7 +460,7 @@ internal class AppBridgeCoordinator(
                 )
             }
             is WebToNativeMessage.UiMenu -> {
-                state.activeOverlay = ActiveNativeOverlay.Menu(
+                nav.activeOverlay = ActiveNativeOverlay.Menu(
                     reqId = msg.reqId,
                     bridge = bridge,
                     title = msg.title,
@@ -468,7 +469,7 @@ internal class AppBridgeCoordinator(
                 )
             }
             is WebToNativeMessage.UiPrompt -> {
-                state.activeOverlay = ActiveNativeOverlay.Prompt(
+                nav.activeOverlay = ActiveNativeOverlay.Prompt(
                     reqId = msg.reqId,
                     bridge = bridge,
                     title = msg.title,
@@ -480,11 +481,11 @@ internal class AppBridgeCoordinator(
             }
             is WebToNativeMessage.UiImageViewer -> {
                 val resolvedDeviceId = msg.deviceId
-                    ?: state.panelSheet?.deviceId
-                    ?: (state.destination as? PrimaryDestination.Conversation)?.deviceId
-                    ?: (state.destination as? PrimaryDestination.Device)?.deviceId
-                    ?: state.deviceSettingsRequest?.deviceId
-                state.activeOverlay = ActiveNativeOverlay.ImageViewer(
+                    ?: nav.panelSheet?.deviceId
+                    ?: (nav.destination as? PrimaryDestination.Conversation)?.deviceId
+                    ?: (nav.destination as? PrimaryDestination.Device)?.deviceId
+                    ?: nav.deviceSettingsRequest?.deviceId
+                nav.activeOverlay = ActiveNativeOverlay.ImageViewer(
                     title = msg.title,
                     dataBase64 = msg.dataBase64,
                     path = msg.path,
@@ -492,10 +493,10 @@ internal class AppBridgeCoordinator(
                 )
             }
             is WebToNativeMessage.AapLoadOlder -> {
-                val boundScope = state.accountScope
+                val boundScope = assembly.kernel.accountScope
                 launchOn(boundScope) {
                     try {
-                        val slice = state.tunnelPool.withAapSessions(msg.deviceId) {
+                        val slice = assembly.kernel.tunnels.withAapSessions(msg.deviceId) {
                             it.getTimelineRaw(
                                 sessionId = msg.sessionId,
                                 beforeTurnSeq = msg.beforeTurnSeq,
@@ -503,9 +504,9 @@ internal class AppBridgeCoordinator(
                             )
                         }
                         if (boundScope.isDisposed) return@launchOn
-                        val liveConv = state.destination as? PrimaryDestination.Conversation
+                        val liveConv = nav.destination as? PrimaryDestination.Conversation
                         if (liveConv?.deviceId == msg.deviceId && liveConv.sessionId == msg.sessionId) {
-                            (slice as? JsonObject)?.get("has_more")?.bool?.let { state.activeHasMore = it }
+                            (slice as? JsonObject)?.get("has_more")?.bool?.let { assembly.conversation.activeHasMore = it }
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, slice))
                     } catch (e: CancellationException) {
@@ -517,28 +518,28 @@ internal class AppBridgeCoordinator(
                         val fallback = buildJsonObject {
                             put("epoch", msg.epoch.orEmpty())
                             put("turns", JsonArray(emptyList()))
-                            put("has_more", state.activeHasMore)
+                            put("has_more", assembly.conversation.activeHasMore)
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
-                        state.showToast(err.message ?: "加载历史消息失败", "danger")
+                        nav.showToast(err.message ?: "加载历史消息失败", "danger")
                     }
                 }
             }
-            is WebToNativeMessage.AapInteract -> state.respondInteraction(msg.interactionId, msg.actionId, msg.input)
-            is WebToNativeMessage.AapOpenSlot -> state.openPanelSheet(tab = "subagent", slotId = msg.slotId)
+            is WebToNativeMessage.AapInteract -> assembly.conversationActions.respondInteraction(msg.interactionId, msg.actionId, msg.input)
+            is WebToNativeMessage.AapOpenSlot -> nav.openPanelSheet(tab = "subagent", slotId = msg.slotId)
             is WebToNativeMessage.NavOpenPanel -> {
-                if (state.settingsOpen && state.onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
+                if (nav.settingsOpen && nav.onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
                     // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
-                } else if (state.deviceSettingsRequest != null && state.onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
+                } else if (nav.deviceSettingsRequest != null && nav.onDeviceSettingsWebNav?.invoke(msg.tab) == true) {
                     // Handled inside DeviceSettingsSheet (remote device sign-out confirmation).
                 } else if (msg.tab == "close") {
-                    if (state.deviceSettingsRequest != null) {
+                    if (nav.deviceSettingsRequest != null) {
                         closeDeviceSettingsSheet()
                     } else {
                         closePanelSheet()
                     }
                 } else {
-                    state.openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
+                    nav.openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
                 }
             }
             is WebToNativeMessage.NavOpenFile -> {
@@ -547,38 +548,38 @@ internal class AppBridgeCoordinator(
                 if (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx")) {
                     openBinaryFileExternally(msg.deviceId, resolvedPath)
                 } else {
-                    state.openPanelSheet(tab = "file", path = resolvedPath)
+                    nav.openPanelSheet(tab = "file", path = resolvedPath)
                 }
             }
             is WebToNativeMessage.NavDownloadFile -> {
                 downloadAndShareDeviceFile(msg.deviceId, msg.path, msg.filename)
             }
             is WebToNativeMessage.NavOpenSession -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.openConversation(msg.deviceId, msg.sessionId)
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.openConversation(msg.deviceId, msg.sessionId)
             }
             is WebToNativeMessage.NavOpenNewSession -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
             }
             is WebToNativeMessage.NavOpenDeviceSettings -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
             }
             is WebToNativeMessage.NavPairDevice -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, state.resolveDeviceName(msg.deviceId))
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, assembly.deviceTopology.resolveDeviceName(msg.deviceId))
             }
             is WebToNativeMessage.NavExportContext -> {
-                val active = state.destination as? PrimaryDestination.Conversation
+                val active = nav.destination as? PrimaryDestination.Conversation
                 if (active != null && active.deviceId == msg.deviceId && active.sessionId == msg.sessionId) {
-                    state.panelSheet = null
-                    state.complexWebSheet = null
-                    state.exportContextOpen = true
+                    nav.panelSheet = null
+                    nav.complexWebSheet = null
+                    nav.exportContextOpen = true
                 }
             }
             is WebToNativeMessage.NavOpenRoute -> handleNavOpenRoute(msg)
@@ -589,23 +590,23 @@ internal class AppBridgeCoordinator(
                     sessionId = msg.sessionId,
                     tab = msg.tab ?: msg.kind,
                     path = msg.path,
-                    userId = state.auth.currentUser?.id,
+                    userId = assembly.kernel.auth.currentUser?.id,
                 )
-                state.complexWebSheet = ComplexWebSheetState(
+                nav.complexWebSheet = ComplexWebSheetState(
                     kind = msg.kind,
                     title = msg.title ?: msg.kind,
                     route = route,
                 )
             }
-            is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(state.app, msg.url)
-            is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(state.app, msg.url)
+            is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(assembly.app, msg.url)
+            is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(assembly.app, msg.url)
             is WebToNativeMessage.NavOpenDrive -> {
-                if (!state.isSignedInCloud) {
-                    state.showToast("云盘需要登录云端账号后使用。", "info")
+                if (!assembly.workspace.isSignedInCloud) {
+                    nav.showToast("云盘需要登录云端账号后使用。", "info")
                 } else {
-                    state.panelSheet = null
-                    state.complexWebSheet = null
-                    state.openDrive(msg.refOrPath)
+                    nav.panelSheet = null
+                    nav.complexWebSheet = null
+                    nav.openDrive(msg.refOrPath)
                 }
             }
             else -> Unit
@@ -613,14 +614,15 @@ internal class AppBridgeCoordinator(
     }
 
     private fun handleNavOpenRoute(msg: WebToNativeMessage.NavOpenRoute) {
+        val nav = assembly.navigation
         when (msg.kind) {
             "device" -> {
                 val devId = msg.deviceId?.takeIf { it.isNotBlank() } ?: return
-                state.panelSheet = null
-                state.complexWebSheet = null
+                nav.panelSheet = null
+                nav.complexWebSheet = null
                 val settingsSection = DeviceSettingsSection.fromWire(msg.section)
                 if (settingsSection != null) {
-                    state.openDeviceSettings(devId, settingsSection)
+                    nav.openDeviceSettings(devId, settingsSection)
                     return
                 }
                 val normalizedTab = msg.tab?.trim()?.lowercase()
@@ -629,35 +631,35 @@ internal class AppBridgeCoordinator(
                     "sessions" -> "conversations"
                     else -> null
                 }
-                state.openDevice(devId, tab = validTab)
+                nav.openDevice(devId, tab = validTab)
             }
             "orches" -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.openOrches()
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.openOrches()
             }
             "settings" -> {
-                state.panelSheet = null
-                state.complexWebSheet = null
-                state.pendingSettingsSection = msg.section
-                state.settingsOpen = true
+                nav.panelSheet = null
+                nav.complexWebSheet = null
+                nav.pendingSettingsSection = msg.section
+                nav.settingsOpen = true
             }
-            "help" -> CustomTabsLauncher.open(state.app, state.resolveHelpCenterUrl(msg.slug))
+            "help" -> CustomTabsLauncher.open(assembly.app, assembly.workspace.resolveHelpCenterUrl(msg.slug))
             else -> Unit
         }
     }
 
     fun copyToClipboard(text: String) {
-        val cm = state.app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val cm = assembly.app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText(AppChannelConfig.current.appName, text))
     }
 
     private fun openBinaryFileExternally(deviceId: String, path: String) {
         val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
-        val boundScope = state.accountScope
+        val boundScope = assembly.kernel.accountScope
         launchOn(boundScope) {
             try {
-                val res = state.tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
+                val res = assembly.kernel.tunnels.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
                 if (boundScope.isDisposed) return@launchOn
                 val bytes = if (res.encoding == "base64") {
                     Base64.decode(res.content, Base64.DEFAULT)
@@ -671,15 +673,15 @@ internal class AppBridgeCoordinator(
                     fileName.endsWith(".xlsx", true) -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     else -> "*/*"
                 }
-                val file = withContext(ioDispatcher) { FileIntentLauncher.writePreviewFile(state.app, fileName, bytes) }
-                if (!boundScope.isDisposed && !FileIntentLauncher.openWithSystemViewer(state.app, file, mime)) {
-                    state.showToast("未找到可打开该文件的应用", "warning")
+                val file = withContext(ioDispatcher) { FileIntentLauncher.writePreviewFile(assembly.app, fileName, bytes) }
+                if (!boundScope.isDisposed && !FileIntentLauncher.openWithSystemViewer(assembly.app, file, mime)) {
+                    assembly.navigation.showToast("未找到可打开该文件的应用", "warning")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (!boundScope.isDisposed) {
-                    state.showToast(err.message ?: "无法预览文件", "danger")
+                    assembly.navigation.showToast(err.message ?: "无法预览文件", "danger")
                 }
             }
         }
@@ -688,40 +690,40 @@ internal class AppBridgeCoordinator(
     private fun downloadAndShareDeviceFile(deviceId: String, path: String, suggestedFilename: String? = null) {
         val resolvedPath = resolveActiveSessionFilePath(deviceId, path).trim()
         if (resolvedPath.isEmpty()) return
-        state.showToast("正在下载文件…", "info")
-        val boundScope = state.accountScope
+        assembly.navigation.showToast("正在下载文件…", "info")
+        val boundScope = assembly.kernel.accountScope
         launchOn(boundScope) {
             try {
                 FileIntentLauncher.downloadAndShare(
-                    context = state.app,
+                    context = assembly.app,
                     displayName = FileIntentLauncher.sanitizeDownloadFileName(suggestedFilename, resolvedPath),
                     readChunk = { offset, maxBytes ->
-                        state.tunnelPool.withDeviceClient(deviceId) {
+                        assembly.kernel.tunnels.withDeviceClient(deviceId) {
                             it.fsRead(filePath = resolvedPath, maxBytes = maxBytes, offsetBytes = offset)
                         }
                     },
-                    onOversize = { state.showToast("文件超过 10 MB，请使用「转存到云盘」下载。", "warning") },
-                    onShareFailed = { state.showToast("未能打开系统分享面板", "warning") },
+                    onOversize = { assembly.navigation.showToast("文件超过 10 MB，请使用「转存到云盘」下载。", "warning") },
+                    onShareFailed = { assembly.navigation.showToast("未能打开系统分享面板", "warning") },
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (!boundScope.isDisposed) {
-                    state.showToast(err.message ?: "文件下载失败", "danger")
+                    assembly.navigation.showToast(err.message ?: "文件下载失败", "danger")
                 }
             }
         }
     }
 
     fun resolveConfirmOverlay(confirmed: Boolean) {
-        val ov = state.activeOverlay as? ActiveNativeOverlay.Confirm ?: return
-        state.activeOverlay = null
+        val ov = assembly.navigation.activeOverlay as? ActiveNativeOverlay.Confirm ?: return
+        assembly.navigation.activeOverlay = null
         ov.bridge.send(NativeToWebMessage.UiResult(ov.reqId, buildJsonObject { put("confirmed", confirmed) }))
     }
 
     fun resolveMenuOverlay(selectedId: String?) {
-        val ov = state.activeOverlay as? ActiveNativeOverlay.Menu ?: return
-        state.activeOverlay = null
+        val ov = assembly.navigation.activeOverlay as? ActiveNativeOverlay.Menu ?: return
+        assembly.navigation.activeOverlay = null
         ov.bridge.send(
             NativeToWebMessage.UiResult(
                 ov.reqId,
@@ -733,8 +735,8 @@ internal class AppBridgeCoordinator(
     }
 
     fun resolvePromptOverlay(value: String?) {
-        val ov = state.activeOverlay as? ActiveNativeOverlay.Prompt ?: return
-        state.activeOverlay = null
+        val ov = assembly.navigation.activeOverlay as? ActiveNativeOverlay.Prompt ?: return
+        assembly.navigation.activeOverlay = null
         ov.bridge.send(
             NativeToWebMessage.UiResult(
                 ov.reqId,
@@ -751,22 +753,22 @@ internal class AppBridgeCoordinator(
     }
 
     fun chromePrefsPayload(): Map<String, JsonElement> = mapOf(
-        "detail" to JsonPrimitive(state.chatDetail),
-        "subagent_detail" to JsonPrimitive(state.subagentDetail),
-        "send_while_running" to JsonPrimitive(state.sendWhileRunning),
+        "detail" to JsonPrimitive(assembly.settings.chatDetail),
+        "subagent_detail" to JsonPrimitive(assembly.settings.subagentDetail),
+        "send_while_running" to JsonPrimitive(assembly.settings.sendWhileRunning),
     )
 
     fun broadcastChromePrefs() {
         val msg = NativeToWebMessage.ChromePrefs(chromePrefsPayload())
-        state.webPool.main.send(msg)
-        state.webPool.sheetIfCreated?.send(msg)
+        assembly.webPool.main.send(msg)
+        assembly.webPool.sheetIfCreated?.send(msg)
     }
 
     private fun activeSessionCwdFor(deviceId: String): String? {
-        val conv = state.destination as? PrimaryDestination.Conversation
+        val conv = assembly.navigation.destination as? PrimaryDestination.Conversation
         if (conv?.deviceId == deviceId) {
-            state.activeSession?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-            state.mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == conv.sessionId }
+            assembly.conversation.activeSession?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            assembly.workspace.mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == conv.sessionId }
                 ?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         return null

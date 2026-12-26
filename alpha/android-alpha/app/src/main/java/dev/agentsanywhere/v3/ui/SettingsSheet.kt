@@ -51,7 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
@@ -206,42 +210,46 @@ private fun SettingsPage.providersTabAndPath(): Pair<String, String?>? = when (t
  * - Preserves full Android Liquid Glass controls inside `通用 -> 显示与亮度`.
  */
 @Composable
-fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
+fun SettingsSheet(glass: GlassSettings, visible: Boolean) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     var privacyOpen by remember { mutableStateOf(false) }
 
     ModalSheet(
         visible = visible,
-        onDismiss = { state.settingsOpen = false },
+        onDismiss = { navigation.settingsOpen = false },
         allowsLarge = true,
         initialLarge = true,
     ) {
         val c = UIKit.colors
-        val signedIn = state.authState as? AuthState.SignedIn
+        val signedIn = workspace.authState as? AuthState.SignedIn
         val stack = rememberNavigationStack<SettingsPage>(SettingsPage.Root)
         // Initialize stack ONLY when the sheet opens (or debug flags change). Do NOT key on `pendingSettingsSection`
         // here, otherwise clearing `pendingSettingsSection = null` immediately re-triggers this effect and bounces
         // the stack straight back to `SettingsPage.Root`.
-        LaunchedEffect(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
+        LaunchedEffect(visible, navigation.debugSettingsInitialAbout, navigation.debugSettingsInitialPage) {
             if (visible) {
-                val pendingSec = state.pendingSettingsSection
+                val pendingSec = navigation.pendingSettingsSection
                 if (pendingSec != null) {
-                    state.pendingSettingsSection = null
+                    navigation.pendingSettingsSection = null
                 }
                 val initial = resolveSettingsSheetInitialStack(
                     pendingSection = pendingSec,
                     isSignedIn = signedIn != null,
-                    debugInitialAbout = state.debugSettingsInitialAbout,
-                    debugInitialPage = state.debugSettingsInitialPage,
+                    debugInitialAbout = navigation.debugSettingsInitialAbout,
+                    debugInitialPage = navigation.debugSettingsInitialPage,
                 )
                 stack.reset(initial)
             }
         }
         // Handle subsequent `aa://settings/<section>` deep-link requests while the sheet is already open.
         // Clearing `pendingSettingsSection = null` safely early-returns on the recomposition without touching `stack`.
-        LaunchedEffect(state.pendingSettingsSection) {
-            val pendingSec = state.pendingSettingsSection ?: return@LaunchedEffect
+        LaunchedEffect(navigation.pendingSettingsSection) {
+            val pendingSec = navigation.pendingSettingsSection ?: return@LaunchedEffect
             if (!visible) return@LaunchedEffect
-            state.pendingSettingsSection = null
+            navigation.pendingSettingsSection = null
             val mapped = resolveSettingsNavPage(pendingSec, isSignedIn = signedIn != null)
             if (mapped != null) {
                 stack.reset(SettingsPage.Root, mapped)
@@ -257,7 +265,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         DisposableEffect(visible) {
             if (visible) {
-                state.onSettingsWebNav = { tab, routePath, slotId ->
+                navigation.onSettingsWebNav = { tab, routePath, slotId ->
                     when (tab) {
                         "syncPin" -> {
                             stack.push(SettingsPage.SyncPin)
@@ -301,16 +309,16 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 }
             }
             onDispose {
-                state.onSettingsWebNav = null
+                navigation.onSettingsWebNav = null
             }
         }
 
         DisposableEffect(Unit) {
             onDispose {
-                state.onSettingsWebNav = null
+                navigation.onSettingsWebNav = null
                 if (providersBridge != null) {
                     providersBridge = null
-                    state.releaseSettingsSheetBridgeIfIdle()
+                    assembly.bridgeCoordinator.releaseSettingsSheetBridgeIfIdle()
                 }
             }
         }
@@ -320,8 +328,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
             // Defer non-urgent background metadata refresh past the 380ms sheet entry spring so
             // network responses never trigger a mid-slide recomposition of `SettingsRootPage`.
             delay(380L)
-            launch { state.ensureServerWebOriginLoaded(signedIn.serverUrl) }
-            runCatching { state.fetchDriveQuota() }.onSuccess { q ->
+            launch { workspace.ensureServerWebOriginLoaded(signedIn.serverUrl) }
+            runCatching { settings.fetchDriveQuota() }.onSuccess { q ->
                 driveQuota = q
                 if (q.enabled) {
                     val used = formatFileSize(q.usedBytes)
@@ -381,7 +389,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         SheetNavigationStack(
             stack = stack,
-            onClose = { state.settingsOpen = false },
+            onClose = { navigation.settingsOpen = false },
             modifier = Modifier.fillMaxWidth().weight(1f),
             trailingContent = editorTrailingContent,
         ) { page ->
@@ -415,34 +423,29 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
             }
             when (page) {
                 SettingsPage.Root -> SettingsRootPage(
-                    state = state,
                     signedIn = signedIn,
                     driveQuotaSummary = driveQuotaSummary,
                     onNavigate = { stack.push(it) },
                 )
 
                 SettingsPage.Account -> SettingsAccountPage(
-                    state = state,
                     signedIn = signedIn,
-                    onSignedOut = { state.settingsOpen = false },
+                    onSignedOut = { navigation.settingsOpen = false },
                 )
 
                 SettingsPage.Providers -> SettingsProvidersWebPage(
-                    state = state,
                     sheetBridge = providersBridge,
                     onBridgeAcquired = { providersBridge = it },
                     tab = "providers",
                 )
 
                 SettingsPage.ProviderNewCustom -> SettingsProvidersWebPage(
-                    state = state,
                     sheetBridge = providersBridge,
                     onBridgeAcquired = { providersBridge = it },
                     tab = "new-custom",
                 )
 
                 is SettingsPage.ProviderEdit -> SettingsProvidersWebPage(
-                    state = state,
                     sheetBridge = providersBridge,
                     onBridgeAcquired = { providersBridge = it },
                     tab = "edit",
@@ -450,30 +453,27 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 )
 
                 SettingsPage.SyncPin -> SettingsProvidersWebPage(
-                    state = state,
                     sheetBridge = providersBridge,
                     onBridgeAcquired = { providersBridge = it },
                     tab = "syncPin",
                 )
 
                 SettingsPage.Drive -> SettingsDrivePage(
-                    state = state,
                     initialQuota = driveQuota,
                     onOpenDrive = {
-                        state.settingsOpen = false
-                        state.openDrive("/")
+                        navigation.settingsOpen = false
+                        navigation.openDrive("/")
                     },
                 )
 
-                SettingsPage.Apps -> SettingsAuthorizedAppsPage(state = state)
+                SettingsPage.Apps -> SettingsAuthorizedAppsPage()
 
                 SettingsPage.General -> SettingsGeneralPage(
-                    state = state,
                     glass = glass,
                     onNavigate = { stack.push(it) },
                 )
 
-                SettingsPage.Appearance -> SettingsAppearancePage(state = state)
+                SettingsPage.Appearance -> SettingsAppearancePage()
 
                 SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(
                     glass = glass,
@@ -483,7 +483,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.LiquidGlassMore -> SettingsLiquidGlassMorePage(glass = glass)
 
-                SettingsPage.ChatFontSize -> SettingsChatFontSizePage(state = state)
+                SettingsPage.ChatFontSize -> SettingsChatFontSizePage()
 
                 SettingsPage.NewSessionComposer -> SettingsChoiceListPage(
                     options = listOf(
@@ -491,8 +491,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         Triple("center", "居中", "输入框始终居中显示在「新对话」标题下方。"),
                         Triple("bottom", "底部", "输入框始终停靠在屏幕底部，便于单手拇指操作。"),
                     ),
-                    selected = state.composerPlacement,
-                    onSelect = { state.updateComposerPlacement(it) },
+                    selected = settings.composerPlacement,
+                    onSelect = { settings.updateComposerPlacement(it) },
                 )
 
                 SettingsPage.ChatDetail -> SettingsChoiceListPage(
@@ -502,9 +502,9 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
                         Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
                     ),
-                    selected = state.chatDetail,
+                    selected = settings.chatDetail,
                     footer = "控制主对话步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。",
-                    onSelect = { state.updateChatDetail(it) },
+                    onSelect = { settings.updateChatDetail(it) },
                 )
 
                 SettingsPage.SubagentDetail -> SettingsChoiceListPage(
@@ -514,9 +514,9 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
                         Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
                     ),
-                    selected = state.subagentDetail,
+                    selected = settings.subagentDetail,
                     footer = "在工作区面板查看子代理时，步骤默认展开多少（默认「详细」，与主对话独立）；手动展开或收起过的步骤会保留你的选择。",
-                    onSelect = { state.updateSubagentDetail(it) },
+                    onSelect = { settings.updateSubagentDetail(it) },
                 )
 
                 SettingsPage.SendWhileRunning -> SettingsChoiceListPage(
@@ -524,18 +524,17 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                         Triple("queue", "排队发送", "Agent 正在回复时发送的消息先进入队列，按顺序执行。"),
                         Triple("steer", "插话引导", "若 Agent 支持插话，发送后立即引导当前轮次调整方向。"),
                     ),
-                    selected = state.sendWhileRunning,
-                    onSelect = { state.updateSendWhileRunning(it) },
+                    selected = settings.sendWhileRunning,
+                    onSelect = { settings.updateSendWhileRunning(it) },
                 )
 
-                SettingsPage.Notifications -> NotificationsSettingsPage(state = state)
+                SettingsPage.Notifications -> NotificationsSettingsPage()
 
-                SettingsPage.Encryption -> SettingsEncryptionPage(state = state)
+                SettingsPage.Encryption -> SettingsEncryptionPage()
 
-                SettingsPage.Telemetry -> SettingsTelemetryPage(state = state)
+                SettingsPage.Telemetry -> SettingsTelemetryPage()
 
                 SettingsPage.About -> SettingsAboutPage(
-                    state = state,
                     onOpenPrivacy = { privacyOpen = true },
                 )
             }
@@ -549,26 +548,30 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
 @Composable
 private fun SettingsRootPage(
-    state: AppState,
     signedIn: AuthState.SignedIn?,
     driveQuotaSummary: String?,
     onNavigate: (SettingsPage) -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val context = LocalContext.current
-    val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
+    val trustedCount = remember(workspace.trustStoreRevision) { kernel.trustStore.all().size }
     var notifGranted by remember { mutableStateOf(true) }
-    LaunchedEffect(state.pushState) {
-        notifGranted = state.notificationService.permissionState().canDeliverAlerts
+    LaunchedEffect(settings.pushState) {
+        notifGranted = kernel.peripherals.notification.permissionState().canDeliverAlerts
     }
-    val availability = state.pushState.availability(
-        userEnabled = state.pushEnabled && state.privacyConsented,
+    val availability = settings.pushState.availability(
+        userEnabled = settings.pushEnabled && settings.privacyConsented,
         osPermissionGranted = notifGranted,
     )
     val pushShort = resolveNotificationsRootBadge(
-        pushEnabled = state.pushEnabled,
-        liveUpdatesEnabled = state.liveUpdatesEnabled,
-        isSignedInCloud = state.isSignedInCloud,
+        pushEnabled = settings.pushEnabled,
+        liveUpdatesEnabled = settings.liveUpdatesEnabled,
+        isSignedInCloud = workspace.isSignedInCloud,
         availability = availability,
     )
 
@@ -602,7 +605,7 @@ private fun SettingsRootPage(
                 AccountAvatar(
                     name = signedIn.user.label,
                     size = 54.dp,
-                    avatarUrl = state.currentUserAvatarUrl,
+                    avatarUrl = workspace.currentUserAvatarUrl,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     UIKitText(signedIn.user.label, font = UIKitFonts.title3, weight = 700, color = c.label, maxLines = 1)
@@ -629,14 +632,14 @@ private fun SettingsRootPage(
         } else {
             // Single-host LAN-only top hero card (1:1 `docs/v3/lan-mode-spec.md` §7.3):
             // Primary host name -> stacked Prominent「设备设置」+ Secondary「断开连接」G2 Liquid Glass buttons -> helper note.
-            val primaryHost = state.primaryLanHost
-            val primaryHostName = primaryHost?.let { state.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
+            val primaryHost = workspace.primaryLanHost
+            val primaryHostName = primaryHost?.let { assembly.deviceTopology.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
             var confirmLanDisconnect by remember { mutableStateOf(false) }
             val hostOnline = primaryHost?.let {
-                state.devices.firstOrNull { d -> d.id == it.peerDeviceId }?.presence == "online"
+                workspace.devices.firstOrNull { d -> d.id == it.peerDeviceId }?.presence == "online"
             } ?: false
             val hostColor = primaryHost?.let {
-                semanticDeviceColor(it.peerDeviceId, state.resolveDeviceColor(it.peerDeviceId))
+                semanticDeviceColor(it.peerDeviceId, assembly.deviceTopology.resolveDeviceColor(it.peerDeviceId))
             } ?: c.label
             Column(
                 Modifier.fillMaxWidth(),
@@ -697,8 +700,8 @@ private fun SettingsRootPage(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 val target = primaryHost ?: return@GlassButton
-                                state.settingsOpen = false
-                                state.openDeviceSettings(target.peerDeviceId, null)
+                                navigation.settingsOpen = false
+                                navigation.openDeviceSettings(target.peerDeviceId, null)
                             },
                         )
                         GlassButton(
@@ -721,7 +724,7 @@ private fun SettingsRootPage(
                         onDismiss = { confirmLanDisconnect = false },
                         onConfirm = {
                             confirmLanDisconnect = false
-                            state.disconnectLanAndReturnToSignIn()
+                            assembly.lanUiActions.disconnectLanAndReturnToSignIn()
                         },
                     )
                 }
@@ -747,22 +750,22 @@ private fun SettingsRootPage(
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
             GroupedDivider()
-            SettingsTelemetryInlineRow(state = state)
+            SettingsTelemetryInlineRow()
             GroupedDivider()
             GroupedNavigationRow(
                 "帮助中心",
                 "CircleHelp",
                 trailingSymbol = "ArrowUpRight",
                 onClick = {
-                    val helpUrl = state.resolveHelpCenterUrl()
+                    val helpUrl = workspace.resolveHelpCenterUrl()
                     if (!SystemBrowserLauncher.open(context, helpUrl)) {
-                        state.copyToClipboard(helpUrl)
-                        state.showToast("未找到可用浏览器，已复制帮助中心链接")
+                        assembly.bridgeCoordinator.copyToClipboard(helpUrl)
+                        navigation.showToast("未找到可用浏览器，已复制帮助中心链接")
                     }
                 },
             )
             GroupedDivider()
-            val update = state.appUpdateState
+            val update = assembly.appUpdateCoordinator.appUpdateState
             val (aboutValue, aboutValueColor) = when {
                 !update.latestVersion.isNullOrBlank() && update.status == AppUpdateStatus.READY ->
                     "可安装更新" to c.green
@@ -800,10 +803,12 @@ private fun SettingsRootPage(
 
 @Composable
 private fun SettingsAccountPage(
-    state: AppState,
     signedIn: AuthState.SignedIn?,
     onSignedOut: () -> Unit,
 ) {
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
     val surfaceState = LocalSurfaceState.current
@@ -815,7 +820,7 @@ private fun SettingsAccountPage(
     LaunchedEffect(signedIn?.user?.id, surfaceState) {
         if (signedIn != null) {
             surfaceState.awaitActive()
-            state.syncAccountProfile(force = true)
+            workspace.syncAccountProfile(force = true)
         }
     }
 
@@ -839,7 +844,7 @@ private fun SettingsAccountPage(
                 AccountAvatar(
                     name = signedIn.user.label,
                     size = 60.dp,
-                    avatarUrl = state.currentUserAvatarUrl,
+                    avatarUrl = workspace.currentUserAvatarUrl,
                 )
                 UIKitText(signedIn.user.label, font = UIKitFonts.title3, weight = 600, color = c.label, maxLines = 1)
                 signedIn.user.email?.takeIf { it.isNotBlank() }?.let {
@@ -870,11 +875,11 @@ private fun SettingsAccountPage(
                             refreshing = true
                             scope.launch {
                                 dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown()
-                                runCatching { state.auth.refreshProfile(force = true) }
-                                    .onSuccess { state.showToast("已刷新账号信息", "success") }
+                                runCatching { kernel.auth.refreshProfile(force = true) }
+                                    .onSuccess { navigation.showToast("已刷新账号信息", "success") }
                                     .onFailure {
                                         if (it is CancellationException) throw it
-                                        state.showToast(it.message ?: "刷新失败", "danger")
+                                        navigation.showToast(it.message ?: "刷新失败", "danger")
                                     }
                                 refreshing = false
                             }
@@ -917,7 +922,7 @@ private fun SettingsAccountPage(
             onConfirm = {
                 confirmSignOut = false
                 onSignedOut()
-                state.signOut()
+                workspace.signOut()
             },
         )
     }
@@ -927,13 +932,14 @@ private fun SettingsAccountPage(
 
 @Composable
 private fun SettingsProvidersWebPage(
-    state: AppState,
     sheetBridge: NativeWebViewBridge?,
     onBridgeAcquired: (NativeWebViewBridge) -> Unit,
     tab: String,
     path: String? = null,
 ) {
-    val deferredBridge = if (sheetBridge == null) rememberDeferredSheetBridge(state, "settings_providers") else null
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val deferredBridge = if (sheetBridge == null) rememberDeferredSheetBridge("settings_providers") else null
     LaunchedEffect(deferredBridge) {
         if (deferredBridge != null && sheetBridge == null) {
             onBridgeAcquired(deferredBridge)
@@ -965,8 +971,8 @@ private fun SettingsProvidersWebPage(
                 kind = "providers",
                 tab = tab,
                 path = path,
-                userId = state.auth.currentUser?.id,
-                devices = state.devicesJsonForBridge(),
+                userId = kernel.auth.currentUser?.id,
+                devices = assembly.bridgeCoordinator.devicesJsonForBridge(),
             ),
         )
     }
@@ -982,10 +988,10 @@ private fun SettingsProvidersWebPage(
 
 @Composable
 private fun SettingsDrivePage(
-    state: AppState,
     initialQuota: DriveQuotaResponse?,
     onOpenDrive: () -> Unit,
 ) {
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val surfaceState = LocalSurfaceState.current
     var quota by remember { mutableStateOf(initialQuota) }
@@ -995,7 +1001,7 @@ private fun SettingsDrivePage(
     LaunchedEffect(Unit) {
         if (quota == null) {
             loading = true
-            val res = runCatching { state.fetchDriveQuota() }
+            val res = runCatching { settings.fetchDriveQuota() }
             res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             surfaceState.awaitActive()
             res
@@ -1057,7 +1063,9 @@ private fun SettingsDrivePage(
 // ── Authorized MCP Apps Subpage ──
 
 @Composable
-private fun SettingsAuthorizedAppsPage(state: AppState) {
+private fun SettingsAuthorizedAppsPage() {
+    val navigation = LocalNavigationStore.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val scope = rememberCoroutineScope()
     val surfaceState = LocalSurfaceState.current
@@ -1067,7 +1075,7 @@ private fun SettingsAuthorizedAppsPage(state: AppState) {
 
     LaunchedEffect(Unit) {
         loading = true
-        val res = runCatching { state.listMcpGrants() }
+        val res = runCatching { settings.listMcpGrants() }
         res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         surfaceState.awaitActive()
         res
@@ -1130,15 +1138,15 @@ private fun SettingsAuthorizedAppsPage(state: AppState) {
                                     if (revoking) return@GlassConfirmDialog
                                     revoking = true
                                     scope.launch {
-                                        runCatching { state.revokeMcpGrant(g.id) }
+                                        runCatching { settings.revokeMcpGrant(g.id) }
                                             .onSuccess {
                                                 confirmingRevoke = false
                                                 grants = grants.filterNot { it.id == g.id }
-                                                state.showToast("已撤销授权", "success")
+                                                navigation.showToast("已撤销授权", "success")
                                             }
                                             .onFailure {
                                                 if (it is CancellationException) throw it
-                                                state.showToast("撤销授权失败，请稍后重试", "danger")
+                                                navigation.showToast("撤销授权失败，请稍后重试", "danger")
                                             }
                                         revoking = false
                                     }
@@ -1156,11 +1164,11 @@ private fun SettingsAuthorizedAppsPage(state: AppState) {
 
 @Composable
 private fun SettingsGeneralPage(
-    state: AppState,
     glass: GlassSettings,
     onNavigate: (SettingsPage) -> Unit,
 ) {
-    val appearanceLabel = when (state.appearance) {
+    val settings = LocalSettingsStore.current
+    val appearanceLabel = when (settings.appearance) {
         "light" -> "浅色"
         "dark" -> "深色"
         else -> "自动"
@@ -1172,25 +1180,25 @@ private fun SettingsGeneralPage(
         glass.isDefaultFrost -> "已开启 · 默认"
         else -> "已开启 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)"
     }
-    val fontSizeLabel = when (state.chatFontSize) {
+    val fontSizeLabel = when (settings.chatFontSize) {
         "small" -> "偏小 · 88%"
         "large" -> "偏大 · 112%"
         "extraLarge", "xl" -> "较大 · 124%"
         "huge" -> "特大 · 138%"
         else -> "标准 · 100%"
     }
-    val placementLabel = when (state.composerPlacement) {
+    val placementLabel = when (settings.composerPlacement) {
         "center" -> "居中"
         "bottom" -> "底部"
         else -> "自动"
     }
-    val detailLabel = when (state.chatDetail) {
+    val detailLabel = when (settings.chatDetail) {
         "minimal" -> "极简"
         "compact" -> "紧凑"
         "verbose" -> "详细"
         else -> "标准"
     }
-    val subagentDetailLabel = when (state.subagentDetail) {
+    val subagentDetailLabel = when (settings.subagentDetail) {
         "minimal" -> "极简"
         "compact" -> "紧凑"
         "normal" -> "标准"
@@ -1198,7 +1206,7 @@ private fun SettingsGeneralPage(
     }
     val haptics = LocalHapticFeedback.current
     val surfaceState = LocalSurfaceState.current
-    val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
+    val sendRunningLabel = if (settings.sendWhileRunning == "steer") "插话引导" else "排队发送"
 
     // Pre-warm the Liquid Glass showcase backdrops off the UI thread once `通用` settles so the
     // first tap into `液态玻璃` enters with both bitmaps ready in RAM.
@@ -1251,13 +1259,12 @@ private fun SettingsGeneralPage(
 // ── Appearance Subpage (`AccountSettingsSheet.swift:529`) ──
 
 @Composable
-private fun SettingsAppearancePage(
-    state: AppState,
-) {
+private fun SettingsAppearancePage() {
+    val settings = LocalSettingsStore.current
     val systemDark = isSystemInDarkTheme()
     val haptics = LocalHapticFeedback.current
-    val isAutomatic = state.appearance == "system"
-    val effectiveDark = when (state.appearance) {
+    val isAutomatic = settings.appearance == "system"
+    val effectiveDark = when (settings.appearance) {
         "dark" -> true
         "light" -> false
         else -> systemDark
@@ -1284,7 +1291,7 @@ private fun SettingsAppearancePage(
                     selected = !effectiveDark,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state.updateAppearance("light")
+                        settings.updateAppearance("light")
                     },
                 )
                 AppearancePreviewTile(
@@ -1293,7 +1300,7 @@ private fun SettingsAppearancePage(
                     selected = effectiveDark,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state.updateAppearance("dark")
+                        settings.updateAppearance("dark")
                     },
                 )
             }
@@ -1305,7 +1312,7 @@ private fun SettingsAppearancePage(
                 enabled = true,
                 onCheckedChange = { auto ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    state.updateAppearance(if (auto) "system" else if (systemDark) "dark" else "light")
+                    settings.updateAppearance(if (auto) "system" else if (systemDark) "dark" else "light")
                 },
             )
         }
@@ -1522,10 +1529,11 @@ private fun AppearancePreviewTile(
 // ── Chat Font Size Subpage (`AccountSettingsSheet.swift:735`) ──
 
 @Composable
-private fun SettingsChatFontSizePage(state: AppState) {
+private fun SettingsChatFontSizePage() {
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
-    val mult = state.chatFontScaleMultiplier
+    val mult = settings.chatFontScaleMultiplier
     val bodySize = UIKitFonts.body.size * mult
     val codeSize = 14f * mult
 
@@ -1536,7 +1544,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
         Triple("extraLarge", "较大", "124%"),
         Triple("huge", "特大", "138%"),
     )
-    val normalizedSize = if (state.chatFontSize == "xl") "extraLarge" else state.chatFontSize
+    val normalizedSize = if (settings.chatFontSize == "xl") "extraLarge" else settings.chatFontSize
     val currentMeta = options.firstOrNull { it.first == normalizedSize } ?: options[1]
 
     Column(
@@ -1596,7 +1604,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
                                 .background(if (selected) c.primaryControlBackground else c.groupedFill)
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.updateChatFontSize(key)
+                                    settings.updateChatFontSize(key)
                                 }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -1610,7 +1618,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
                         }
                     }
                 }
-                if (state.chatFontSize != "standard") {
+                if (settings.chatFontSize != "standard") {
                     UIKitText(
                         "恢复标准大小（100%）",
                         font = UIKitFonts.subheadline,
@@ -1619,7 +1627,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
                         align = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pressable(Press.Dim) { state.updateChatFontSize("standard") }
+                            .pressable(Press.Dim) { settings.updateChatFontSize("standard") }
                             .padding(vertical = 4.dp),
                     )
                 }
@@ -1668,9 +1676,14 @@ private fun SettingsChoiceListPage(
 // ── Encryption & Advanced Subpage ──
 
 @Composable
-private fun SettingsEncryptionPage(state: AppState) {
+private fun SettingsEncryptionPage() {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     val c = UIKit.colors
-    val trusted = remember(state.trustStoreRevision) { state.trustStore.all() }
+    val trusted = remember(workspace.trustStoreRevision) { kernel.trustStore.all() }
 
     Column(
         Modifier
@@ -1685,9 +1698,9 @@ private fun SettingsEncryptionPage(state: AppState) {
             } else {
                 trusted.forEachIndexed { idx, rec ->
                     if (idx > 0) GroupedDivider()
-                    val displayLabel = DeviceSync.resolveTrustedDeviceLabel(rec, state.devices)
-                    val liveDevice = state.devices.firstOrNull { it.id == rec.deviceId }
-                    val isNormalDowngraded = liveDevice != null && state.isDeviceNormalDowngraded(liveDevice)
+                    val displayLabel = DeviceSync.resolveTrustedDeviceLabel(rec, workspace.devices)
+                    val liveDevice = workspace.devices.firstOrNull { it.id == rec.deviceId }
+                    val isNormalDowngraded = liveDevice != null && assembly.deviceTopology.isDeviceNormalDowngraded(liveDevice)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1725,14 +1738,14 @@ private fun SettingsEncryptionPage(state: AppState) {
                                 font = UIKitFonts.subheadline,
                                 weight = 500,
                                 color = c.orange,
-                                modifier = Modifier.pressable(Press.Dim) { state.requestNormalFallbackConfirm(rec.deviceId) },
+                                modifier = Modifier.pressable(Press.Dim) { assembly.deviceTrust.requestNormalFallbackConfirm(rec.deviceId) },
                             )
                         }
                         UIKitText(
                             "取消配对",
                             font = UIKitFonts.subheadline,
                             color = c.red,
-                            modifier = Modifier.pressable(Press.Dim) { state.requestUnpairDeviceConfirm(rec.deviceId) },
+                            modifier = Modifier.pressable(Press.Dim) { assembly.deviceTrust.requestUnpairDeviceConfirm(rec.deviceId) },
                         )
                     }
                 }
@@ -1743,7 +1756,11 @@ private fun SettingsEncryptionPage(state: AppState) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .pressable(Press.Dim) { state.clearOfflineCache() }
+                    .pressable(Press.Dim) {
+                        settings.clearOfflineCache(workspace.cache) {
+                            navigation.showToast("离线缓存已清空")
+                        }
+                    }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1762,13 +1779,14 @@ private fun SettingsEncryptionPage(state: AppState) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsAboutPage(
-    state: AppState,
     onOpenPrivacy: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
     val c = UIKit.colors
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val update = state.appUpdateState
+    val update = assembly.appUpdateCoordinator.appUpdateState
     val currentClean = update.currentVersion.trim().removePrefix("v").removePrefix("V")
     val latestClean = update.latestVersion?.trim()?.removePrefix("v")?.removePrefix("V")
 
@@ -1896,7 +1914,7 @@ private fun SettingsAboutPage(
                                 prominent = true,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.openStoreUpdatePage(context)
+                                    assembly.appUpdateCoordinator.openStoreUpdatePage(context)
                                 },
                             )
                         }
@@ -1908,7 +1926,7 @@ private fun SettingsAboutPage(
                                 prominent = true,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.installAppUpdate(context)
+                                    assembly.appUpdateCoordinator.installAppUpdate(context)
                                 },
                             )
                         }
@@ -1921,7 +1939,7 @@ private fun SettingsAboutPage(
                                 outlined = true,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.cancelAppUpdateDownload()
+                                    assembly.appUpdateCoordinator.cancelAppUpdateDownload()
                                 },
                             )
                         }
@@ -1936,8 +1954,8 @@ private fun SettingsAboutPage(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (!SystemBrowserLauncher.open(context, releaseUrl)) {
-                                        state.copyToClipboard(releaseUrl)
-                                        state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                        assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
+                                        navigation.showToast("未找到可用浏览器，已复制版本发布页链接")
                                     }
                                 },
                             )
@@ -1954,7 +1972,7 @@ private fun SettingsAboutPage(
                                 enabled = !update.isBusy,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.downloadAppUpdate()
+                                    assembly.appUpdateCoordinator.downloadAppUpdate()
                                 },
                             )
                         }
@@ -1967,7 +1985,7 @@ private fun SettingsAboutPage(
                                 enabled = !update.isBusy,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.checkForAppUpdates(manual = true)
+                                    assembly.appUpdateCoordinator.checkForAppUpdates(manual = true)
                                 },
                             )
                         }
@@ -1979,7 +1997,7 @@ private fun SettingsAboutPage(
                             prominent = false,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.updateSheetOpen = true
+                                navigation.updateSheetOpen = true
                             },
                         )
                         if (!update.isBusy) {
@@ -1989,7 +2007,7 @@ private fun SettingsAboutPage(
                                 prominent = false,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    state.checkForAppUpdates(manual = true)
+                                    assembly.appUpdateCoordinator.checkForAppUpdates(manual = true)
                                 },
                             )
                         }
@@ -2004,7 +2022,7 @@ private fun SettingsAboutPage(
                 subtitle = autoDownloadSubtitle,
                 checked = update.supportsInAppApkUpdate && update.autoDownload,
                 enabled = update.supportsInAppApkUpdate && !update.isBusy,
-                onCheckedChange = { state.updateAutoDownload(it) },
+                onCheckedChange = { assembly.appUpdateCoordinator.updateAutoDownload(it) },
             )
 
             if (!AppChannelConfig.current.isAlpha) {
@@ -2016,7 +2034,7 @@ private fun SettingsAboutPage(
                     checked = update.allowPrerelease,
                     enabled = update.status != AppUpdateStatus.VERIFYING &&
                         update.status != AppUpdateStatus.INSTALLING,
-                    onCheckedChange = { state.updateAllowPrerelease(it) },
+                    onCheckedChange = { assembly.appUpdateCoordinator.updateAllowPrerelease(it) },
                 )
             }
         }

@@ -52,7 +52,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalSettingsStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionOption
@@ -121,13 +123,15 @@ fun ModelAndThinkingSheet(
     deviceId: String?,
     agentId: String?,
     agentLabel: String,
-    state: AppState?,
     canCompact: Boolean,
     canEditSelections: Boolean = true,
     onUpdateSelection: (String, AapSelectionUpdate) -> Unit,
     onCompactContext: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val workspace = LocalWorkspaceStore.current
+    val settings = LocalSettingsStore.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -139,24 +143,24 @@ fun ModelAndThinkingSheet(
     var usageExpanded by remember(visible, deviceId, agentId) {
         mutableStateOf(
             hasUsageTarget &&
-                state?.isPickerUsageExpanded(deviceId.orEmpty(), agentId.orEmpty()) == true,
+                settings.isPickerUsageExpanded(deviceId.orEmpty(), agentId.orEmpty()),
         )
     }
 
-    val isSharedDevice = remember(state?.devices, deviceId) {
-        state != null && !deviceId.isNullOrBlank() && state.isSharedDevice(deviceId)
+    val isSharedDevice = remember(workspace.devices, deviceId) {
+        !deviceId.isNullOrBlank() && assembly.deviceTopology.isSharedDevice(deviceId)
     }
-    val deviceOnlineAndAccessible = remember(state?.devices, deviceId) {
-        val dev = state?.devices?.firstOrNull { it.id == deviceId }
-        dev != null && dev.presence == "online" && state.isDeviceAccessible(dev)
+    val deviceOnlineAndAccessible = remember(workspace.devices, deviceId) {
+        val dev = workspace.devices.firstOrNull { it.id == deviceId }
+        dev != null && dev.presence == "online" && assembly.deviceTopology.isDeviceAccessible(dev)
     }
-    val usageEntry: SubscriptionUsageEntry = if (!isSharedDevice && state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
-        state.subscriptionUsageEntry(deviceId, agentId)
+    val usageEntry: SubscriptionUsageEntry = if (!isSharedDevice && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+        workspace.subscriptionUsageEntry(deviceId, agentId)
     } else {
         SubscriptionUsageEntry()
     }
-    val knownUsageSupported = if (!isSharedDevice && state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
-        state.subscriptionUsageSupported(deviceId, agentId)
+    val knownUsageSupported = if (!isSharedDevice && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+        workspace.subscriptionUsageSupported(deviceId, agentId)
     } else {
         false
     }
@@ -171,15 +175,15 @@ fun ModelAndThinkingSheet(
     // Lazily populate `Agents/list` capability metadata once per device when unknown (zero `subscriptionUsage` RPC for unsupported/shared devices).
     LaunchedEffect(visible, deviceId, agentId, isSharedDevice, deviceOnlineAndAccessible, knownUsageSupported) {
         if (visible && !isSharedDevice && deviceOnlineAndAccessible && !deviceId.isNullOrBlank() && knownUsageSupported == null) {
-            state?.ensureAgentUsageCapabilities(deviceId)
+            workspace.ensureAgentUsageCapabilities(deviceId)
         }
     }
 
     // Detached app-level subscription usage load: closing this sheet NEVER cancels an in-flight RPC!
     LaunchedEffect(visible, deviceId, agentId, showsUsageSection, usageExpanded) {
-        if (visible && showsUsageSection && usageExpanded && state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+        if (visible && showsUsageSection && usageExpanded && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
             usageClockMs = System.currentTimeMillis()
-            state.loadSubscriptionUsage(deviceId, agentId, force = false)
+            workspace.loadSubscriptionUsage(deviceId, agentId, force = false)
         }
     }
 
@@ -355,7 +359,7 @@ fun ModelAndThinkingSheet(
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     usageExpanded = !usageExpanded
                                                     if (hasUsageTarget) {
-                                                        state?.setPickerUsageExpanded(
+                                                        settings.setPickerUsageExpanded(
                                                             deviceId.orEmpty(),
                                                             agentId.orEmpty(),
                                                             usageExpanded,
@@ -398,8 +402,8 @@ fun ModelAndThinkingSheet(
                                                     .pressable(Press.Dim, enabled = !usageEntry.loading, label = "刷新用量") {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         usageClockMs = System.currentTimeMillis()
-                                                        if (state != null && !deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
-                                                            state.loadSubscriptionUsage(deviceId, agentId, force = true)
+                                                        if (!deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
+                                                            workspace.loadSubscriptionUsage(deviceId, agentId, force = true)
                                                         }
                                                     },
                                                 contentAlignment = Alignment.Center,
@@ -1144,10 +1148,10 @@ fun DeviceFilePickerSheet(
     visible: Boolean,
     deviceId: String,
     initialPath: String,
-    state: AppState,
     onPickFile: (path: String, filename: String, sizeBytes: Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
         val c = UIKit.colors
         val dark = LocalDark.current
@@ -1171,7 +1175,7 @@ fun DeviceFilePickerSheet(
             isLoading = true
             errorMessage = null
             try {
-                val res = state.listDeviceDirectory(deviceId, currentPath)
+                val res = assembly.deviceRpcActions.listDeviceDirectory(deviceId, currentPath)
                 currentPath = res.path
                 parentPath = res.parent
                 entries = res.entries
@@ -1195,7 +1199,7 @@ fun DeviceFilePickerSheet(
             isSearching = true
             errorMessage = null
             try {
-                searchResults = state.searchDeviceFileEntries(deviceId, currentPath, q, maxResults = 50L)
+                searchResults = assembly.deviceRpcActions.searchDeviceFileEntries(deviceId, currentPath, q, maxResults = 50L)
                     .filterNot { it.isDir }
             } catch (e: CancellationException) {
                 throw e

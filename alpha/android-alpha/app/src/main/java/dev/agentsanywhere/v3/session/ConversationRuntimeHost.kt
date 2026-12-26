@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonElement
 
 /**
- * Host contract between [ConversationRuntimeController] and `AppState`.
+ * Host contract between [ConversationRuntimeController] and [dev.agentsanywhere.v3.AppShellAssembly].
  * Keeping this narrow interface decoupled from `Application` / `WebViewPool` enables
  * deterministic JVM unit tests for conversation Scope teardown and cross-session isolation.
  */

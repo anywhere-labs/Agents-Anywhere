@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
  * - Scoped JPush registration ID observation via [PushTokenWatcherHub].
  *
  * Cold-process `AAJPushMessageReceiver` & `NotificationPrefsStore` continue to share
- * [PushRuntimeBridge.dedup] without requiring `AppState` or `Scope.root`.
+ * [PushRuntimeBridge.dedup] without requiring [dev.agentsanywhere.v3.AppShellAssembly] or `Scope.root`.
  */
 class AndroidNotificationService internal constructor(
     private val context: Context?,

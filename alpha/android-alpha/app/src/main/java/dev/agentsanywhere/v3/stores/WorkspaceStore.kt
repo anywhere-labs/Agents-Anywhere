@@ -14,6 +14,7 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
+import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
@@ -28,8 +29,10 @@ import dev.agentsanywhere.v3.core.merge.SessionMergeState
 import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.merge.SidebarTree
+import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
+import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
@@ -58,11 +61,12 @@ import java.util.concurrent.ConcurrentHashMap
  * - Zero business state machines: subscribes exclusively to `AppKernel.accountLifecycle`,
  *   `AppKernel.lanTopology`, and `AppKernel.workspaceSyncEngine` on `kernel.appScope`.
  * - Every watcher automatically unregisters on `kernel.dispose()` with zero leaks.
- * - Zero `Application`/`AppState` dependency — can be mounted headlessly against a Fake `AppKernel`.
+ * - Zero `Application`/`AppShellAssembly` dependency — can be mounted headlessly against a Fake `AppKernel`.
  */
 @Stable
 class WorkspaceStore(
     val kernel: AppKernel,
+    private val onDriveProgressError: (Throwable) -> Unit = {},
 ) {
     private var attached = false
     private var subscriptionUsageObserverJob: Job? = null
@@ -99,6 +103,12 @@ class WorkspaceStore(
         }
 
     val activatedEncryptedDevices: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    @Volatile var cache: LocalCache = LocalCache(kernel.accountCacheStore(kernel.auth.accountScopeKey()))
+        internal set
+
+    @Volatile var attachmentTransfer: AttachmentTransferService = buildAttachmentTransfer(kernel.accountScope)
+        internal set
 
     // ── Account Lifecycle Projections ──
     val authResolved: Boolean get() = accountLifecycleSnapshot.hasResolvedAuth
@@ -139,6 +149,18 @@ class WorkspaceStore(
     }
     val visibleMergedSessions: List<MergedSessionSummary> by derivedStateOf {
         SidebarTree.filterVisibleSessions(mergedSessions, projectsByDevice)
+    }
+    val normalModeDowngradeDevices: List<ListDevicesResponseDeviceRecord> by derivedStateOf {
+        @Suppress("UNUSED_VARIABLE")
+        val rev = trustStoreRevision
+        devices.filter { dev ->
+            val kind = when {
+                isLanDirectDevice(dev.id) -> DeviceTrustConnectionKind.LanDirect
+                isLanRelayedDevice(dev.id) -> DeviceTrustConnectionKind.LanRelayed
+                else -> DeviceTrustConnectionKind.Cloud
+            }
+            kernel.deviceTrust.isNormalDowngraded(dev, kind)
+        }
     }
 
     /** Subscribes this store to `AppKernel`'s lifecycle, topology, and workspace sync hubs on `appScope`. */
@@ -223,6 +245,28 @@ class WorkspaceStore(
         subscriptionUsageObserverJob?.cancel()
         subscriptionUsageObserverJob = null
     }
+
+    fun rebindAccountResources(localCache: LocalCache, boundScope: Scope) {
+        cache = localCache
+        attachmentTransfer = buildAttachmentTransfer(boundScope)
+        observeSubscriptionUsageStore()
+    }
+
+    fun syncAccountProfile(force: Boolean = false) {
+        if (force) {
+            dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown(currentUserAvatarUrl)
+        }
+        kernel.accountLifecycle.syncAccountProfile(force = force)
+    }
+
+    private fun buildAttachmentTransfer(ownerScope: Scope): AttachmentTransferService = AttachmentTransferService(
+        auth = kernel.auth,
+        tunnels = kernel.tunnels,
+        httpService = kernel.peripherals.http,
+        clock = kernel.peripherals.clock,
+        ownerScope = ownerScope,
+        onProgressError = onDriveProgressError,
+    )
 
     fun observeSubscriptionUsageStore() {
         subscriptionUsageObserverJob?.cancel()

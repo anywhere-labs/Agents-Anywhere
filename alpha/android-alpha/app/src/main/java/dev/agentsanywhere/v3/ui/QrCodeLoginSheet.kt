@@ -53,11 +53,15 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppKernel
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.MobileQrParser
 import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
 import dev.agentsanywhere.v3.core.lan.LanCrypto
+import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFont
 import dev.anywherelabs.uikit.UIKitFonts
@@ -104,11 +108,14 @@ private sealed interface QrLoginStep {
  */
 @Composable
 fun QrCodeLoginSheet(
-    state: AppState,
     visible: Boolean,
     initialConfirmPayload: MobileLoginPayload? = null,
     onDismiss: () -> Unit,
 ) {
+    val assembly = LocalAppShell.current
+    val kernel = LocalAppKernel.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
         val c = UIKit.colors
         val dark = LocalDark.current
@@ -143,7 +150,7 @@ fun QrCodeLoginSheet(
             if (LanCrypto.parseLanPairingUri(raw) != null) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onDismiss()
-                state.openAddLanDeviceSheet(initialUri = raw)
+                assembly.lanUiActions.openAddLanDeviceSheet(initialUri = raw)
                 return
             }
             when (val parsed = MobileQrParser.parse(raw)) {
@@ -156,7 +163,7 @@ fun QrCodeLoginSheet(
                 }
                 is MobileQrScanOutcome.ShareInvite -> {
                     onDismiss()
-                    state.openShareInvite(parsed.token, parsed.serverOrigin)
+                    navigation.openShareInvite(parsed.token, parsed.serverOrigin, workspace.isSignedInCloud)
                 }
                 is MobileQrScanOutcome.Invalid -> {
                     parseError = parsed.message
@@ -296,7 +303,7 @@ fun QrCodeLoginSheet(
                             GroupedDivider(indent = 18.dp)
                             GroupedValueRow("服务器", payload.resolvedServerUrl, mono = true)
                             GroupedDivider(indent = 18.dp)
-                            GroupedValueRow("本机名称", state.deviceLabel)
+                            GroupedValueRow("本机名称", DeviceTopologyCoordinator.deviceLabel())
                         }
 
                         stepError?.let {
@@ -314,7 +321,7 @@ fun QrCodeLoginSheet(
                                 stepError = null
                                 scope.launch {
                                     try {
-                                        val resp = state.auth.requestMobileQrLogin(payload, state.deviceLabel)
+                                        val resp = kernel.auth.requestMobileQrLogin(payload, DeviceTopologyCoordinator.deviceLabel())
                                         step = QrLoginStep.Waiting(payload, resp.requestSecret)
                                     } catch (e: CancellationException) {
                                         throw e
@@ -346,13 +353,13 @@ fun QrCodeLoginSheet(
                         while (isActive) {
                             delay(1_500L)
                             try {
-                                val status = state.auth.pollMobileQrLoginStatus(
+                                val status = kernel.auth.pollMobileQrLoginStatus(
                                     payload = payload,
                                     requestSecret = cur.requestSecret,
                                 )
                                 when (status.status.lowercase()) {
                                     "approved" -> {
-                                        state.exchangeMobileQrLogin(
+                                        workspace.exchangeMobileQrLogin(
                                             payload = payload,
                                             requestSecret = cur.requestSecret,
                                             activateImmediately = false,
@@ -421,7 +428,7 @@ fun QrCodeLoginSheet(
                             if (busy) return@AuthResultCard
                             busy = true
                             scope.launch {
-                                state.enterSignedInWorkspace()
+                                workspace.enterSignedInWorkspace()
                                 busy = false
                                 onDismiss()
                             }

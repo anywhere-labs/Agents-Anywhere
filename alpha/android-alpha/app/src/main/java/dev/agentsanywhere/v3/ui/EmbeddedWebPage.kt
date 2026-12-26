@@ -30,7 +30,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalConversationStore
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.design.AABrandMetrics
 import dev.anywherelabs.uikit.BackdropPolicy
@@ -61,7 +62,6 @@ import kotlin.math.abs
  */
 @Composable
 fun EmbeddedWebPage(
-    state: AppState,
     ownerKey: String,
     defaultTitle: String = "",
     defaultSubtitle: String? = null,
@@ -73,16 +73,18 @@ fun EmbeddedWebPage(
     trailingToolbar: (@Composable () -> Unit)? = null,
     topBanner: (@Composable () -> Unit)? = null,
 ) {
+    val assembly = LocalAppShell.current
+    val conversation = LocalConversationStore.current
     val c = UIKit.colors
     val dark = LocalDark.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
     val density = LocalDensity.current
-    val bridge = state.webPool.main
+    val bridge = assembly.webPool.main
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val restingBottomSafe = rememberRestingBottomSafeInset()
-    val hasTerminalBar = ownerKey.startsWith("device:") && state.mainHasActiveTerminals
+    val hasTerminalBar = ownerKey.startsWith("device:") && conversation.mainHasActiveTerminals
     val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
     val headerHeight = statusTop + UIKitMetrics.toolbarHeight + 12.dp
     val hasTopBanner = topBanner != null

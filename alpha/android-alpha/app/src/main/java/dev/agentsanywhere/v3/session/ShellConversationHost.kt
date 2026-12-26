@@ -1,6 +1,6 @@
 package dev.agentsanywhere.v3.session
 
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.PendingRestoredDraft
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -20,86 +20,86 @@ import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.composer.exportSessionContext
-import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.AttachmentUploadInput
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
 import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
+import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 
-/** Production [ConversationRuntimeHost] adapter backed by [AppState]. */
-internal class AppStateConversationRuntimeHost(
-    private val state: AppState,
+/** Production [ConversationRuntimeHost] adapter backed by [AppShellAssembly]. */
+internal class ShellConversationRuntimeHost(
+    private val assembly: AppShellAssembly,
 ) : ConversationRuntimeHost {
-    override fun appScope(): Scope = state.appScope
-    override fun accountScope(): Scope = state.accountScope
+    override fun appScope(): Scope = assembly.kernel.appScope
+    override fun accountScope(): Scope = assembly.kernel.accountScope
     override val conversationSyncService: ConversationSyncDomain
-        get() = state.appScope.get(DomainKeys.conversationSync) ?: state.conversationSyncService
+        get() = assembly.kernel.appScope.get(DomainKeys.conversationSync) ?: assembly.kernel.conversationSync
     override val isDebugBuild: Boolean get() = BuildConfig.DEBUG
-    override val debugDemoActive: Boolean get() = state.debugDemoActive
-    override val destination: PrimaryDestination get() = state.destination
-    override val normalDowngradeBlockedMsg: String get() = AppState.NORMAL_DOWNGRADE_BLOCKED_MSG
+    override val debugDemoActive: Boolean get() = assembly.workspace.debugDemoActive
+    override val destination: PrimaryDestination get() = assembly.navigation.destination
+    override val normalDowngradeBlockedMsg: String get() = DeviceTopologyCoordinator.NORMAL_DOWNGRADE_BLOCKED_MSG
 
     override var activeSession: AapSession?
-        get() = state.activeSession
-        set(value) { state.activeSession = value }
+        get() = assembly.conversation.activeSession
+        set(value) { assembly.conversation.activeSession = value }
     override var activeLoadState: AapLoadState?
-        get() = state.activeLoadState
-        set(value) { state.activeLoadState = value }
+        get() = assembly.conversation.activeLoadState
+        set(value) { assembly.conversation.activeLoadState = value }
     override var activeInteractions: List<AapInteraction>
-        get() = state.activeInteractions
-        set(value) { state.activeInteractions = value }
+        get() = assembly.conversation.activeInteractions
+        set(value) { assembly.conversation.activeInteractions = value }
     override var activeQueued: List<AapQueuedMessage>
-        get() = state.activeQueued
-        set(value) { state.activeQueued = value }
+        get() = assembly.conversation.activeQueued
+        set(value) { assembly.conversation.activeQueued = value }
     override var activeSlots: List<AapSlotSummary>
-        get() = state.activeSlots
-        set(value) { state.activeSlots = value }
+        get() = assembly.conversation.activeSlots
+        set(value) { assembly.conversation.activeSlots = value }
     override var activeSnapshotRaw: JsonElement?
-        get() = state.activeSnapshotRaw
-        set(value) { state.activeSnapshotRaw = value }
+        get() = assembly.conversation.activeSnapshotRaw
+        set(value) { assembly.conversation.activeSnapshotRaw = value }
     override var activeToolItems: Map<String, JsonElement>
-        get() = state.activeToolItems
-        set(value) { state.activeToolItems = value }
+        get() = assembly.conversation.activeToolItems
+        set(value) { assembly.conversation.activeToolItems = value }
     override var activeTodoEntries: List<AapChecklistEntry>?
-        get() = state.activeTodoEntries
-        set(value) { state.activeTodoEntries = value }
+        get() = assembly.conversation.activeTodoEntries
+        set(value) { assembly.conversation.activeTodoEntries = value }
     override var activeTodoLoading: Boolean
-        get() = state.activeTodoLoading
-        set(value) { state.activeTodoLoading = value }
+        get() = assembly.conversation.activeTodoLoading
+        set(value) { assembly.conversation.activeTodoLoading = value }
     override var activeTodoError: String?
-        get() = state.activeTodoError
-        set(value) { state.activeTodoError = value }
+        get() = assembly.conversation.activeTodoError
+        set(value) { assembly.conversation.activeTodoError = value }
     override var activeConversationStale: Boolean
-        get() = state.activeConversationStale
-        set(value) { state.activeConversationStale = value }
+        get() = assembly.conversation.activeConversationStale
+        set(value) { assembly.conversation.activeConversationStale = value }
     override var activeConversationSyncPhase: ConversationSyncPhase
-        get() = state.activeConversationSyncPhase
-        set(value) { state.activeConversationSyncPhase = value }
+        get() = assembly.conversation.activeConversationSyncPhase
+        set(value) { assembly.conversation.activeConversationSyncPhase = value }
     override var debugSyncPhaseOverride: ConversationSyncPhase?
-        get() = state.debugSyncPhaseOverride
-        set(value) { state.debugSyncPhaseOverride = value }
+        get() = assembly.conversation.debugSyncPhaseOverride
+        set(value) { assembly.conversation.debugSyncPhaseOverride = value }
     override var activeConversationErrorBanner: String?
-        get() = state.activeConversationErrorBanner
-        set(value) { state.activeConversationErrorBanner = value }
+        get() = assembly.conversation.activeConversationErrorBanner
+        set(value) { assembly.conversation.activeConversationErrorBanner = value }
     override var activeHasMore: Boolean
-        get() = state.activeHasMore
-        set(value) { state.activeHasMore = value }
+        get() = assembly.conversation.activeHasMore
+        set(value) { assembly.conversation.activeHasMore = value }
     override var sasPairingSheet: SasPairingUiState?
-        get() = state.sasPairingSheet
-        set(value) { state.sasPairingSheet = value }
+        get() = assembly.navigation.sasPairingSheet
+        set(value) { assembly.navigation.sasPairingSheet = value }
 
     override fun isDeviceKnownOffline(deviceId: String): Boolean =
-        state.devices.firstOrNull { it.id == deviceId }?.let { it.presence != "online" } ?: false
+        assembly.workspace.devices.firstOrNull { it.id == deviceId }?.let { it.presence != "online" } ?: false
 
     override fun isDeviceOnlineOrUnknown(deviceId: String): Boolean =
-        state.devices.firstOrNull { it.id == deviceId }?.let { it.presence == "online" } ?: true
+        assembly.workspace.devices.firstOrNull { it.id == deviceId }?.let { it.presence == "online" } ?: true
 
-    override fun resolveDeviceName(deviceId: String): String = state.resolveDeviceName(deviceId)
+    override fun resolveDeviceName(deviceId: String): String = assembly.deviceTopology.resolveDeviceName(deviceId)
 
     override fun recordActiveSessionWatchUpdate(
         deviceId: String,
@@ -107,7 +107,7 @@ internal class AppStateConversationRuntimeHost(
         next: AapSession,
         isSnapshot: Boolean,
     ) {
-        state.kernel.workspaceSyncEngine.recordActiveSessionWatchUpdate(
+        assembly.kernel.workspaceSyncEngine.recordActiveSessionWatchUpdate(
             deviceId = deviceId,
             previous = previous,
             next = next,
@@ -120,97 +120,101 @@ internal class AppStateConversationRuntimeHost(
         sessionId: String,
         interactionIds: List<String>,
     ) {
-        state.watchNotificationTracker.seedFromHistoryReplay(deviceId, sessionId, interactionIds)
+        assembly.kernel.notificationEngine.watchNotificationTracker.seedFromHistoryReplay(
+            deviceId,
+            sessionId,
+            interactionIds,
+        )
     }
 
     override fun sendToMainWeb(message: NativeToWebMessage) {
-        state.webPool.main.send(message)
+        assembly.webPool.main.send(message)
     }
 
     override fun syncLiveUpdateFromActive(deviceId: String, sessionId: String) {
-        state.syncLiveUpdateFromActive(deviceId, sessionId)
+        assembly.conversation.syncLiveUpdateFromActive(deviceId, sessionId)
     }
 
     override suspend fun openSessionWatchStream(deviceId: String, sessionId: String) =
-        state.tunnelPool.openAapSessionWatchStream(deviceId, sessionId)
+        assembly.kernel.tunnels.openAapSessionWatchStream(deviceId, sessionId)
 
     override suspend fun openSlotWatchStream(deviceId: String, sessionId: String, slotId: String) =
-        state.tunnelPool.withAapSessions(deviceId) { it.watchSlotRaw(sessionId, slotId) }
+        assembly.kernel.tunnels.withAapSessions(deviceId) { it.watchSlotRaw(sessionId, slotId) }
 
     override suspend fun invalidateTunnel(deviceId: String, ifMatching: String?) {
-        state.tunnelPool.invalidate(deviceId, ifMatching = ifMatching)
+        assembly.kernel.tunnels.invalidate(deviceId, ifMatching = ifMatching)
     }
 }
 
-/** Production [ConversationActionHost] adapter backed by [AppState]. */
-internal class AppStateConversationActionHost(
-    private val state: AppState,
+/** Production [ConversationActionHost] adapter backed by [AppShellAssembly]. */
+internal class ShellConversationActionHost(
+    private val assembly: AppShellAssembly,
     private val ioDispatcher: CoroutineDispatcher,
 ) : ConversationActionHost {
-    override fun appScope(): Scope = state.appScope
-    override fun accountScope(): Scope = state.accountScope
-    override val debugDemoActive: Boolean get() = state.debugDemoActive
-    override val destination: PrimaryDestination get() = state.destination
+    override fun appScope(): Scope = assembly.kernel.appScope
+    override fun accountScope(): Scope = assembly.kernel.accountScope
+    override val debugDemoActive: Boolean get() = assembly.workspace.debugDemoActive
+    override val destination: PrimaryDestination get() = assembly.navigation.destination
 
     override var activeSession: AapSession?
-        get() = state.activeSession
-        set(value) { state.activeSession = value }
+        get() = assembly.conversation.activeSession
+        set(value) { assembly.conversation.activeSession = value }
     override var activeSnapshotRaw: JsonElement?
-        get() = state.activeSnapshotRaw
-        set(value) { state.activeSnapshotRaw = value }
+        get() = assembly.conversation.activeSnapshotRaw
+        set(value) { assembly.conversation.activeSnapshotRaw = value }
     override var activeInteractions: List<AapInteraction>
-        get() = state.activeInteractions
-        set(value) { state.activeInteractions = value }
+        get() = assembly.conversation.activeInteractions
+        set(value) { assembly.conversation.activeInteractions = value }
     override var activeQueued: List<AapQueuedMessage>
-        get() = state.activeQueued
-        set(value) { state.activeQueued = value }
+        get() = assembly.conversation.activeQueued
+        set(value) { assembly.conversation.activeQueued = value }
     override var isSendingMessage: Boolean
-        get() = state.isSendingMessage
-        set(value) { state.isSendingMessage = value }
+        get() = assembly.conversation.isSendingMessage
+        set(value) { assembly.conversation.isSendingMessage = value }
     override var isUploadingAttachment: Boolean
-        get() = state.isUploadingAttachment
-        set(value) { state.isUploadingAttachment = value }
+        get() = assembly.conversation.isUploadingAttachment
+        set(value) { assembly.conversation.isUploadingAttachment = value }
     override var isContinuingWithProvider: Boolean
-        get() = state.isContinuingWithProvider
-        set(value) { state.isContinuingWithProvider = value }
+        get() = assembly.conversation.isContinuingWithProvider
+        set(value) { assembly.conversation.isContinuingWithProvider = value }
     override var pendingRecalledDraft: RecalledQueuedDraft?
-        get() = state.pendingRecalledDraft
-        set(value) { state.pendingRecalledDraft = value }
+        get() = assembly.conversation.pendingRecalledDraft
+        set(value) { assembly.conversation.pendingRecalledDraft = value }
     override var pendingRestoredDraft: PendingRestoredDraft?
-        get() = state.pendingRestoredDraft
-        set(value) { state.pendingRestoredDraft = value }
+        get() = assembly.conversation.pendingRestoredDraft
+        set(value) { assembly.conversation.pendingRestoredDraft = value }
     override var newConversationOpen: Boolean
-        get() = state.newConversationOpen
-        set(value) { state.newConversationOpen = value }
+        get() = assembly.navigation.newConversationOpen
+        set(value) { assembly.navigation.newConversationOpen = value }
 
-    override fun isLanDevice(deviceId: String): Boolean = state.isLanDevice(deviceId)
-    override fun resolveDeviceName(deviceId: String): String = state.resolveDeviceName(deviceId)
+    override fun isLanDevice(deviceId: String): Boolean = assembly.workspace.isLanDevice(deviceId)
+    override fun resolveDeviceName(deviceId: String): String = assembly.deviceTopology.resolveDeviceName(deviceId)
     override fun clearManualInterrupt(deviceId: String, sessionId: String) {
-        state.manualInterrupts.clear(deviceId, sessionId)
+        assembly.kernel.notificationEngine.manualInterrupts.clear(deviceId, sessionId)
     }
     override fun markManualInterrupted(deviceId: String, sessionId: String) {
-        state.manualInterrupts.markInterrupted(deviceId, sessionId)
+        assembly.kernel.notificationEngine.manualInterrupts.markInterrupted(deviceId, sessionId)
     }
     override fun extendSendFollowToBottomIfActive() {
-        state.webPool.main.extendSendFollowToBottomIfActive()
+        assembly.webPool.main.extendSendFollowToBottomIfActive()
     }
     override fun cancelSendFollowToBottom() {
-        state.webPool.main.cancelSendFollowToBottom()
+        assembly.webPool.main.cancelSendFollowToBottom()
     }
     override fun showToast(message: String, tone: String) {
-        state.showToast(message, tone)
+        assembly.navigation.showToast(message, tone)
     }
     override fun recordFeatureUsed(feature: String) {
-        if (!state.debugDemoActive) state.telemetry.recordFeatureUsed(feature)
+        if (!assembly.workspace.debugDemoActive) assembly.telemetry.recordFeatureUsed(feature)
     }
     override fun prependSessionAndPersist(deviceId: String, session: AapSession, previewTitle: String?) {
-        state.kernel.workspaceSyncEngine.prependSession(deviceId, session, previewTitle = previewTitle)
+        assembly.kernel.workspaceSyncEngine.prependSession(deviceId, session, previewTitle = previewTitle)
     }
     override fun openConversation(deviceId: String, sessionId: String) {
-        state.openConversation(deviceId, sessionId)
+        assembly.navigation.openConversation(deviceId, sessionId)
     }
     override fun openNewConversation(deviceId: String?, agentId: String?, cwd: String?) {
-        state.openNewConversation(deviceId = deviceId, agentId = agentId, cwd = cwd)
+        assembly.navigation.openNewConversation(deviceId = deviceId, agentId = agentId, cwd = cwd)
     }
 
     override suspend fun uploadAttachment(
@@ -219,7 +223,7 @@ internal class AppStateConversationActionHost(
         sessionId: String?,
         cwd: String?,
         sourceDeviceName: String,
-    ): AapContentPart = state.attachmentTransfer.upload(
+    ): AapContentPart = assembly.workspace.attachmentTransfer.upload(
         input = input,
         deviceId = deviceId,
         sessionId = sessionId,
@@ -233,7 +237,7 @@ internal class AppStateConversationActionHost(
         cwd: String?,
         selections: Map<String, AapSelectionUpdate>?,
         initialParts: List<AapContentPart>?,
-    ): AapSession = state.tunnelPool.createAapSession(
+    ): AapSession = assembly.kernel.tunnels.createAapSession(
         deviceId = deviceId,
         agent = agent,
         cwd = cwd,
@@ -247,7 +251,7 @@ internal class AppStateConversationActionHost(
         parts: List<AapContentPart>,
         delivery: String,
     ) {
-        state.tunnelPool.sendAapMessage(deviceId = deviceId, sessionId = sessionId, parts = parts, delivery = delivery)
+        assembly.kernel.tunnels.sendAapMessage(deviceId = deviceId, sessionId = sessionId, parts = parts, delivery = delivery)
     }
 
     override suspend fun runAapSessionCommand(
@@ -256,7 +260,7 @@ internal class AppStateConversationActionHost(
         commandId: String,
         args: String?,
     ) {
-        state.tunnelPool.runAapSessionCommand(
+        assembly.kernel.tunnels.runAapSessionCommand(
             deviceId = deviceId,
             sessionId = sessionId,
             commandId = commandId,
@@ -269,7 +273,7 @@ internal class AppStateConversationActionHost(
         sessionId: String,
         actionId: String,
         input: String?,
-    ): JsonElement = state.tunnelPool.runAapSessionAction(
+    ): JsonElement = assembly.kernel.tunnels.runAapSessionAction(
         deviceId = deviceId,
         sessionId = sessionId,
         actionId = actionId,
@@ -277,10 +281,10 @@ internal class AppStateConversationActionHost(
     )
 
     override suspend fun forkAapSession(deviceId: String, sessionId: String): AapSession =
-        state.tunnelPool.forkAapSession(deviceId = deviceId, sessionId = sessionId)
+        assembly.kernel.tunnels.forkAapSession(deviceId = deviceId, sessionId = sessionId)
 
     override suspend fun interruptAapSession(deviceId: String, sessionId: String) {
-        state.tunnelPool.interruptAapSession(deviceId, sessionId)
+        assembly.kernel.tunnels.interruptAapSession(deviceId, sessionId)
     }
 
     override suspend fun interactAapSession(
@@ -290,7 +294,7 @@ internal class AppStateConversationActionHost(
         actionId: String,
         input: JsonElement?,
     ) {
-        state.tunnelPool.interactAapSession(
+        assembly.kernel.tunnels.interactAapSession(
             deviceId = deviceId,
             sessionId = sessionId,
             interactionId = interactionId,
@@ -303,16 +307,16 @@ internal class AppStateConversationActionHost(
         deviceId: String,
         sessionId: String,
         updates: Map<String, AapSelectionUpdate>,
-    ): List<AapSelection> = state.tunnelPool.withAapSessions(deviceId) {
+    ): List<AapSelection> = assembly.kernel.tunnels.withAapSessions(deviceId) {
         it.setSelections(sessionId, updates)
     }
 
     override suspend fun cancelQueued(deviceId: String, sessionId: String, queueId: String) {
-        state.tunnelPool.withAapSessions(deviceId) { it.cancelQueued(sessionId, queueId) }
+        assembly.kernel.tunnels.withAapSessions(deviceId) { it.cancelQueued(sessionId, queueId) }
     }
 
     override suspend fun promoteQueued(deviceId: String, sessionId: String, queueId: String, mode: String) {
-        state.tunnelPool.promoteQueuedAapMessage(deviceId, sessionId, queueId, mode)
+        assembly.kernel.tunnels.promoteQueuedAapMessage(deviceId, sessionId, queueId, mode)
     }
 
     override suspend fun exportSessionContext(
@@ -320,7 +324,7 @@ internal class AppStateConversationActionHost(
         sessionId: String,
         maxTurns: Int?,
         filters: ExportContextFilters,
-    ): ExportSessionContextCallResult = state.tunnelPool.exportSessionContext(
+    ): ExportSessionContextCallResult = assembly.kernel.tunnels.exportSessionContext(
         deviceId = deviceId,
         sessionId = sessionId,
         maxTurns = maxTurns,
@@ -330,11 +334,11 @@ internal class AppStateConversationActionHost(
     override suspend fun shareExportArtifact(artifact: SessionExportArtifact, mimeType: String): Boolean {
         val file = withContext(ioDispatcher) {
             FileIntentLauncher.writePreviewFile(
-                state.app,
+                assembly.app,
                 artifact.fileName,
                 artifact.content.toByteArray(Charsets.UTF_8),
             )
         }
-        return FileIntentLauncher.shareFile(state.app, file, mimeType)
+        return FileIntentLauncher.shareFile(assembly.app, file, mimeType)
     }
 }

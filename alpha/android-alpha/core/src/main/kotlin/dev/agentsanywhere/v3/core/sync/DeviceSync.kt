@@ -1,6 +1,6 @@
 /*
  * Pure device-list reconciliation, name/color preference sync, and share/agent metadata mappers
- * shared between `AppState` and `:core` unit tests (`android-v3` counterpart of `web-v3` `device-sync.ts`).
+ * shared between Android UI shell modules and `:core` unit tests (`android-v3` counterpart of `web-v3` `device-sync.ts`).
  *
  * Invariants:
  * - Keeps structural/visual equality checks stable across periodic device presence heartbeats so

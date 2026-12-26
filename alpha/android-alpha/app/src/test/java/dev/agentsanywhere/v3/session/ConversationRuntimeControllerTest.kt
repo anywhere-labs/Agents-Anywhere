@@ -622,7 +622,7 @@ class ConversationRuntimeControllerTest {
         assertTrue(host.isUploadingAttachment)
         assertTrue(host.isContinuingWithProvider)
 
-        // Switch Account A -> Account B (mirrors AppState -> AccountSessionService.rotateAccountScope).
+        // Switch Account A -> Account B (mirrors AccountLifecycleEngine -> AccountSessionService.rotateAccountScope).
         val accountAScope = host.currentAccountScope
         host.isSendingMessage = false
         host.isUploadingAttachment = false

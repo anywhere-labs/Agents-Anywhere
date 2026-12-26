@@ -25,7 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFont
@@ -48,8 +49,10 @@ import dev.anywherelabs.uikit.pressable
  * and `Paired` completion state with direct `进入设备` CTA.
  */
 @Composable
-fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
-    ModalSheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = true) {
+fun SasPairingSheet(pairing: SasPairingUiState?) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    ModalSheet(visible = pairing != null, onDismiss = { assembly.deviceTrust.dismissSasPairing() }, allowsLarge = true) {
         val current = pairing ?: return@ModalSheet
         val c = UIKit.colors
 
@@ -61,7 +64,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
             is SasPairingUiState.Failed -> current.deviceName
         }
 
-        SheetHeader(title = "端到端加密配对") { state.dismissSasPairing() }
+        SheetHeader(title = "端到端加密配对") { assembly.deviceTrust.dismissSasPairing() }
 
         Column(
             Modifier
@@ -119,7 +122,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         symbol = "KeyRound",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
+                        onClick = { assembly.deviceTrust.startSasPairing(current.deviceId, current.deviceName) },
                     )
                 }
 
@@ -240,15 +243,15 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                     symbol = "ShieldCheck",
                                     prominent = true,
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { state.confirmSasCodeMatch() },
+                                    onClick = { assembly.deviceTrust.confirmSasCodeMatch() },
                                 )
                                 GlassButton(
                                     title = "不一致，拒绝",
                                     destructive = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
-                                        state.dismissSasPairing()
-                                        state.showToast("已拒绝此次配对连接", "info")
+                                        assembly.deviceTrust.dismissSasPairing()
+                                        navigation.showToast("已拒绝此次配对连接", "info")
                                     },
                                 )
                             }
@@ -276,8 +279,8 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 val devId = current.deviceId
-                                state.dismissSasPairing()
-                                state.openDevice(devId)
+                                assembly.deviceTrust.dismissSasPairing()
+                                navigation.openDevice(devId)
                             },
                         )
                     }
@@ -300,7 +303,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             symbol = "RefreshCw",
                             prominent = true,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.startSasPairing(current.deviceId, current.deviceName) },
+                            onClick = { assembly.deviceTrust.startSasPairing(current.deviceId, current.deviceName) },
                         )
                     }
                 }

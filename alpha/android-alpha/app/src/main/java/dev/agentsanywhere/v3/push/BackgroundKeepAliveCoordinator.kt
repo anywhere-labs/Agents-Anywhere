@@ -1,6 +1,6 @@
 package dev.agentsanywhere.v3.push
 
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
  * idle grace-window teardown, and background socket closure on `ioDispatcher`.
  */
 internal class BackgroundKeepAliveCoordinator(
-    private val state: AppState,
+    private val assembly: AppShellAssembly,
     private val ioDispatcher: CoroutineDispatcher,
     private val onStopAllWatchersAndStreams: () -> Unit,
 ) {
@@ -34,7 +34,7 @@ internal class BackgroundKeepAliveCoordinator(
     }
 
     fun onForegroundReset() {
-        state.keepAliveTimedOut = false
+        assembly.settings.keepAliveTimedOut = false
         cancelBackgroundIdleClose()
     }
 
@@ -48,47 +48,50 @@ internal class BackgroundKeepAliveCoordinator(
 
     fun wireKeepAliveServiceCallbacks() {
         LiveKeepAliveService.notificationProvider = {
-            state.liveUpdates.currentForegroundNotification(
-                hasActiveTerminal = state.mainHasActiveTerminals || state.sheetHasActiveTerminals,
+            assembly.liveUpdates.currentForegroundNotification(
+                hasActiveTerminal = assembly.conversation.mainHasActiveTerminals || assembly.conversation.sheetHasActiveTerminals,
             )
         }
         LiveKeepAliveService.onRunningChanged = { running ->
-            state.scope.launch { state.keepAliveServiceActive = running }
+            assembly.kernel.appScope.coroutineScope.launch { assembly.settings.keepAliveServiceActive = running }
         }
         LiveKeepAliveService.onSystemTimeout = {
-            state.scope.launch { handleKeepAliveSystemTimeout() }
+            assembly.kernel.appScope.coroutineScope.launch { handleKeepAliveSystemTimeout() }
         }
     }
 
     fun currentKeepAliveSnapshot(): KeepAliveSnapshot {
-        val activeRunning = state.activeSession?.status == "running"
-        val activeWaiting = state.activeInteractions.any { it.blocking || it.role.equals("question", ignoreCase = true) } ||
-            state.activeSession?.status == "waiting_interaction"
-        val mergedRunning = state.visibleMergedSessions.any {
-            it.state == "running" && !state.isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
+        val conv = assembly.conversation
+        val ws = assembly.workspace
+        val st = assembly.settings
+        val activeRunning = conv.activeSession?.status == "running"
+        val activeWaiting = conv.activeInteractions.any { it.blocking || it.role.equals("question", ignoreCase = true) } ||
+            conv.activeSession?.status == "waiting_interaction"
+        val mergedRunning = ws.visibleMergedSessions.any {
+            it.state == "running" && !st.isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
         }
-        val mergedWaiting = state.visibleMergedSessions.any {
+        val mergedWaiting = ws.visibleMergedSessions.any {
             (it.state == "waiting" || it.state == "waiting_interaction" ||
                 it.pendingInteractions.any { p -> p.blocking || p.role.equals("question", ignoreCase = true) }) &&
-                !state.isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
+                !st.isSessionSilencedBySharedPref(it.deviceId, it.lastActorRole, it.lastActorUserId)
         }
         return KeepAliveSnapshot(
-            userEnabled = state.backgroundKeepAliveEnabled,
-            signedIn = !state.debugDemoActive && state.canEnterWorkspace,
+            userEnabled = st.backgroundKeepAliveEnabled,
+            signedIn = !ws.debugDemoActive && ws.canEnterWorkspace,
             hasRunningSession = activeRunning || mergedRunning,
             hasWaitingInteraction = activeWaiting || mergedWaiting,
-            hasActiveTerminal = state.mainHasActiveTerminals || state.sheetHasActiveTerminals,
-            isForegrounded = state.isAppForegrounded,
+            hasActiveTerminal = conv.mainHasActiveTerminals || conv.sheetHasActiveTerminals,
+            isForegrounded = conv.isAppForegrounded,
             serviceCurrentlyRunning = LiveKeepAliveService.isActive,
-            timedOutBySystem = state.keepAliveTimedOut,
+            timedOutBySystem = st.keepAliveTimedOut,
         )
     }
 
     fun updateBackgroundKeepAliveEnabled(enabled: Boolean) {
-        state.backgroundKeepAliveEnabled = enabled
-        state.localConfigService.set(AndroidConfigKeys.backgroundKeepAliveEnabled, enabled)
-        if (enabled && state.isAppForegrounded) {
-            state.keepAliveTimedOut = false
+        assembly.settings.backgroundKeepAliveEnabled = enabled
+        assembly.kernel.localConfig.set(AndroidConfigKeys.backgroundKeepAliveEnabled, enabled)
+        if (enabled && assembly.conversation.isAppForegrounded) {
+            assembly.settings.keepAliveTimedOut = false
         }
         evaluateBackgroundKeepAlive()
     }
@@ -101,24 +104,24 @@ internal class BackgroundKeepAliveCoordinator(
                 keepAliveGraceStopJob = null
                 cancelBackgroundIdleClose()
                 if (!LiveKeepAliveService.isActive) {
-                    LiveKeepAliveService.start(state.app)
+                    LiveKeepAliveService.start(assembly.app)
                 }
             }
             KeepAliveDecision.HOLD_GRACE_THEN_STOP -> {
                 if (keepAliveGraceStopJob?.isActive != true) {
-                    val boundAccount = state.accountScope
+                    val boundAccount = assembly.kernel.accountScope
                     keepAliveGraceStopJob = launchOn(boundAccount) {
                         delay(BackgroundKeepAlivePolicy.IDLE_STOP_GRACE_MS)
                         if (boundAccount.isDisposed) return@launchOn
                         val recheck = currentKeepAliveSnapshot()
                         if (BackgroundKeepAlivePolicy.evaluate(recheck) != KeepAliveDecision.START_OR_KEEP_FOREGROUND) {
-                            LiveKeepAliveService.stop(state.app)
-                            if (state.liveUpdatesEnabled) {
-                                state.syncLiveUpdateFromMerged()
+                            LiveKeepAliveService.stop(assembly.app)
+                            if (assembly.settings.liveUpdatesEnabled) {
+                                assembly.conversation.syncLiveUpdateFromMerged()
                             } else {
-                                state.notificationService.dismissLiveActivity()
+                                assembly.kernel.peripherals.notification.dismissLiveActivity()
                             }
-                            if (!state.isAppForegrounded && !state.debugDemoActive) {
+                            if (!assembly.conversation.isAppForegrounded && !assembly.workspace.debugDemoActive) {
                                 closeBackgroundSocketsNow()
                             }
                         }
@@ -129,14 +132,16 @@ internal class BackgroundKeepAliveCoordinator(
                 keepAliveGraceStopJob?.cancel()
                 keepAliveGraceStopJob = null
                 if (LiveKeepAliveService.isActive) {
-                    LiveKeepAliveService.stop(state.app)
-                    if (state.liveUpdatesEnabled && state.isAppForegrounded) {
-                        state.syncLiveUpdateFromMerged()
+                    LiveKeepAliveService.stop(assembly.app)
+                    if (assembly.settings.liveUpdatesEnabled && assembly.conversation.isAppForegrounded) {
+                        assembly.conversation.syncLiveUpdateFromMerged()
                     } else {
-                        state.scope.launch { state.notificationService.dismissLiveActivity() }
+                        assembly.kernel.appScope.coroutineScope.launch {
+                            assembly.kernel.peripherals.notification.dismissLiveActivity()
+                        }
                     }
                 }
-                if (!state.isAppForegrounded && !state.debugDemoActive && backgroundIdleCloseJob?.isActive != true) {
+                if (!assembly.conversation.isAppForegrounded && !assembly.workspace.debugDemoActive && backgroundIdleCloseJob?.isActive != true) {
                     scheduleBackgroundIdleClose()
                 }
             }
@@ -145,31 +150,33 @@ internal class BackgroundKeepAliveCoordinator(
 
     fun scheduleBackgroundIdleClose() {
         backgroundIdleCloseJob?.cancel()
-        val boundAccount = state.accountScope
+        val boundAccount = assembly.kernel.accountScope
         backgroundIdleCloseJob = launchOn(boundAccount) {
             delay(BACKGROUND_IDLE_CLOSE_DELAY_MS)
-            if (boundAccount.isDisposed || state.isAppForegrounded || state.debugDemoActive) return@launchOn
+            if (boundAccount.isDisposed || assembly.conversation.isAppForegrounded || assembly.workspace.debugDemoActive) return@launchOn
             if (shouldKeepSocketsAliveInBackground()) return@launchOn
             closeBackgroundSocketsNow()
         }
     }
 
     private fun handleKeepAliveSystemTimeout() {
-        state.keepAliveTimedOut = true
+        assembly.settings.keepAliveTimedOut = true
         keepAliveGraceStopJob?.cancel()
         keepAliveGraceStopJob = null
-        state.keepAliveServiceActive = false
-        state.scope.launch { state.notificationService.dismissLiveActivity() }
-        if (!state.isAppForegrounded && !state.debugDemoActive) {
-            state.scope.launch { closeBackgroundSocketsNow() }
+        assembly.settings.keepAliveServiceActive = false
+        assembly.kernel.appScope.coroutineScope.launch {
+            assembly.kernel.peripherals.notification.dismissLiveActivity()
+        }
+        if (!assembly.conversation.isAppForegrounded && !assembly.workspace.debugDemoActive) {
+            assembly.kernel.appScope.coroutineScope.launch { closeBackgroundSocketsNow() }
         }
     }
 
     private suspend fun closeBackgroundSocketsNow() {
         onStopAllWatchersAndStreams()
-        val targetPool = state.tunnelPool
+        val targetPool = assembly.kernel.tunnels
         withContext(ioDispatcher) {
-            state.control.close()
+            assembly.kernel.control.close()
             targetPool.closeAll()
         }
     }

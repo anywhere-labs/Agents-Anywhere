@@ -26,7 +26,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.LocalAppShell
+import dev.agentsanywhere.v3.LocalNavigationStore
+import dev.agentsanywhere.v3.LocalWorkspaceStore
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
@@ -68,19 +70,21 @@ private sealed interface ShareAcceptUiState {
  */
 @Composable
 fun ShareAcceptSheet(
-    state: AppState,
     token: String?,
 ) {
+    val assembly = LocalAppShell.current
+    val navigation = LocalNavigationStore.current
+    val workspace = LocalWorkspaceStore.current
     ModalSheet(
         visible = token != null,
-        onDismiss = { state.dismissShareAcceptSheet() },
+        onDismiss = { navigation.dismissShareAcceptSheet() },
         allowsLarge = true,
         initialLarge = true,
     ) {
         val currentToken = token ?: return@ModalSheet
         val c = UIKit.colors
         val scope = rememberCoroutineScope()
-        val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+        val signedInUser = (workspace.authState as? AuthState.SignedIn)?.user
 
         var uiState by remember(currentToken) { mutableStateOf<ShareAcceptUiState>(ShareAcceptUiState.Checking) }
         var accepting by remember(currentToken) { mutableStateOf(false) }
@@ -93,7 +97,7 @@ fun ShareAcceptSheet(
             }
             uiState = ShareAcceptUiState.Checking
             try {
-                val preview = state.previewShareInvite(currentToken)
+                val preview = assembly.deviceTrust.previewShareInvite(currentToken)
                 uiState = ShareAcceptUiState.Confirm(currentToken, preview)
             } catch (err: Throwable) {
                 val (msg, allowSwitch) = mapShareInviteError(err)
@@ -101,7 +105,7 @@ fun ShareAcceptSheet(
             }
         }
 
-        SheetHeader(title = "接受设备共享") { state.dismissShareAcceptSheet() }
+        SheetHeader(title = "接受设备共享") { navigation.dismissShareAcceptSheet() }
 
         Column(
             Modifier
@@ -249,14 +253,14 @@ fun ShareAcceptSheet(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 if (p.alreadyAccepted) {
-                                    state.dismissShareAcceptSheet()
-                                    state.openDevice(p.deviceId)
+                                    navigation.dismissShareAcceptSheet()
+                                    navigation.openDevice(p.deviceId)
                                     return@GlassButton
                                 }
                                 accepting = true
                                 scope.launch {
                                     try {
-                                        val resp = state.acceptShareInvite(cur.token)
+                                        val resp = assembly.deviceTrust.acceptShareInvite(cur.token)
                                         uiState = ShareAcceptUiState.Accepted(
                                             deviceId = resp.device.id,
                                             deviceName = resp.device.name.ifBlank { p.deviceName },
@@ -277,7 +281,7 @@ fun ShareAcceptSheet(
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.dismissShareAcceptSheet() },
+                            onClick = { navigation.dismissShareAcceptSheet() },
                         )
                     }
                 }
@@ -312,17 +316,17 @@ fun ShareAcceptSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
-                            title = if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
+                            title = if (cur.requiresHostPairing && !assembly.deviceTopology.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
                             prominent = true,
                             height = 48.dp,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
-                                state.dismissShareAcceptSheet()
-                                if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) {
-                                    state.openDevice(cur.deviceId)
-                                    state.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
+                                navigation.dismissShareAcceptSheet()
+                                if (cur.requiresHostPairing && !assembly.deviceTopology.isDevicePaired(cur.deviceId)) {
+                                    navigation.openDevice(cur.deviceId)
+                                    navigation.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
                                 } else {
-                                    state.openDevice(cur.deviceId)
+                                    navigation.openDevice(cur.deviceId)
                                 }
                             },
                         )
@@ -331,7 +335,7 @@ fun ShareAcceptSheet(
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.dismissShareAcceptSheet() },
+                            onClick = { navigation.dismissShareAcceptSheet() },
                         )
                     }
                 }
@@ -370,7 +374,7 @@ fun ShareAcceptSheet(
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.dismissShareAcceptSheet() },
+                            onClick = { navigation.dismissShareAcceptSheet() },
                         )
                     }
                 }
@@ -387,7 +391,7 @@ fun ShareAcceptSheet(
                 onDismiss = { confirmAccountSwitchToken = null },
                 onConfirm = {
                     confirmAccountSwitchToken = null
-                    state.switchAccountForShareInvite(switchToken)
+                    navigation.switchAccountForShareInvite(switchToken) { workspace.signOut() }
                 },
             )
         }

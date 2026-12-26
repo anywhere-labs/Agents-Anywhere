@@ -1,100 +1,104 @@
 package dev.agentsanywhere.v3.topology
 
-import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
 import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.topology.LanDirectConnectEvent
 import dev.agentsanywhere.v3.core.topology.LanTopologySnapshot
+import kotlinx.coroutines.CoroutineScope
 
 /**
- * Pure UI-only LAN sheet, navigation, and toast actions for Android `AppState`.
+ * Pure UI-only LAN sheet, navigation, and toast actions for Android [AppShellAssembly].
  * All topology state, per-peer `Scope`s, probing, 1-hop relay discovery, and route tables
  * live strictly in pure Core `AppKernel.lanTopology` (`LanTopologyEngine`).
  */
 internal class LanUiActions(
-    private val state: AppState,
+    private val assembly: AppShellAssembly,
 ) {
     fun attach(appScope: Scope) {
-        state.kernel.lanTopology.setDisplayNameResolver { id -> state.resolveDeviceName(id) }
-        state.kernel.lanTopology.setSuspendedProvider { state.debugDemoActive }
-        state.kernel.lanTopology.watchDirectEvents(appScope) { event ->
+        assembly.kernel.lanTopology.setDisplayNameResolver { id -> assembly.deviceTopology.resolveDeviceName(id) }
+        assembly.kernel.lanTopology.setSuspendedProvider { assembly.workspace.debugDemoActive }
+        assembly.kernel.lanTopology.watchDirectEvents(appScope) { event ->
             handleDirectLanEvent(event)
         }
     }
 
     fun applySnapshot(next: LanTopologySnapshot) {
-        state.workspace.applyLanSnapshot(next)
+        assembly.workspace.applyLanSnapshot(next)
     }
 
     fun recomputeUnifiedDevices(notifyWebViews: Boolean) {
-        val prev = state.devices
-        val next = state.kernel.lanTopology.recomputeUnifiedDevices()
+        val prev = assembly.workspace.devices
+        val next = assembly.kernel.lanTopology.recomputeUnifiedDevices()
         applySnapshot(next)
-        if (state.lanOnlyMode && !state.isSignedInCloud) state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
+        if (assembly.workspace.lanOnlyMode && !assembly.workspace.isSignedInCloud) {
+            assembly.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
+        }
         val changed = next.unifiedDevices != prev
         if (notifyWebViews && changed) {
-            state.bridgeCoordinator.pushDevicesToActiveWebViews()
-            state.settings.publishPushRuntimeSnapshot()
-            state.settings.refreshLiveUpdatesForDeviceChange()
+            assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
+            assembly.settings.publishPushRuntimeSnapshot()
+            assembly.settings.refreshLiveUpdatesForDeviceChange()
         } else if (changed) {
-            state.settings.publishPushRuntimeSnapshot()
+            assembly.settings.publishPushRuntimeSnapshot()
         }
     }
 
     suspend fun refreshLanJumpPeers(hostDeviceId: String) {
-        val result = state.kernel.lanTopology.refreshLanJumpPeers(hostDeviceId)
-        for (removedId in result.removedDeviceIds) state.deviceTopology.cleanupRemovedDevice(removedId)
+        val result = assembly.kernel.lanTopology.refreshLanJumpPeers(hostDeviceId)
+        for (removedId in result.removedDeviceIds) assembly.deviceTopology.cleanupRemovedDevice(removedId)
         if (result.devicesChanged) {
-            state.bridgeCoordinator.pushDevicesToActiveWebViews()
-            state.settings.refreshLiveUpdatesForDeviceChange()
+            assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
+            assembly.settings.refreshLiveUpdatesForDeviceChange()
         }
-        state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
-        val bound = state.accountScope
+        assembly.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
+        val bound = assembly.kernel.accountScope
         for (peerId in result.newlyOnlineRelayedIds) {
-            state.launchInAccountScope(bound) { state.refreshDeviceProjects(peerId) }
+            launchOn(bound) { assembly.workspace.refreshDeviceProjects(peerId) }
         }
     }
 
     suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) {
-        val result = state.kernel.lanTopology.refreshCloudRelayedPeers(hostDeviceId)
-        for (removedId in result.removedDeviceIds) state.deviceTopology.cleanupRemovedDevice(removedId)
+        val result = assembly.kernel.lanTopology.refreshCloudRelayedPeers(hostDeviceId)
+        for (removedId in result.removedDeviceIds) assembly.deviceTopology.cleanupRemovedDevice(removedId)
         if (result.devicesChanged) {
-            state.bridgeCoordinator.pushDevicesToActiveWebViews()
-            state.settings.refreshLiveUpdatesForDeviceChange()
+            assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
+            assembly.settings.refreshLiveUpdatesForDeviceChange()
         }
         if (result.devicesChanged || result.newlyOnlineRelayedIds.isNotEmpty()) {
-            state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
+            assembly.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
         }
-        val bound = state.accountScope
+        val bound = assembly.kernel.accountScope
         for (peerId in result.newlyOnlineRelayedIds) {
-            state.launchInAccountScope(bound) { state.refreshDeviceProjects(peerId) }
+            launchOn(bound) { assembly.workspace.refreshDeviceProjects(peerId) }
         }
     }
 
     fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) {
-        if (state.isSignedInCloud) return
-        state.activeMenu = null
-        state.drawerOpen = false
-        state.pendingLanPairingUri = initialUri?.trim()?.takeIf { it.isNotEmpty() }
-        state.addLanFromSignIn = fromSignIn
-        state.addLanDeviceSheetOpen = true
+        if (assembly.workspace.isSignedInCloud) return
+        assembly.navigation.activeMenu = null
+        assembly.navigation.drawerOpen = false
+        assembly.navigation.pendingLanPairingUri = initialUri?.trim()?.takeIf { it.isNotEmpty() }
+        assembly.navigation.addLanFromSignIn = fromSignIn
+        assembly.navigation.addLanDeviceSheetOpen = true
     }
 
     fun closeAddLanDeviceSheet() {
-        state.addLanDeviceSheetOpen = false
-        state.addLanFromSignIn = false
-        state.pendingLanPairingUri = null
-        state.debugLanConnectInitialMode = null
+        assembly.navigation.addLanDeviceSheetOpen = false
+        assembly.navigation.addLanFromSignIn = false
+        assembly.navigation.pendingLanPairingUri = null
+        assembly.navigation.debugLanConnectInitialMode = null
     }
 
     fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) {
-        if (state.isSignedInCloud) return
-        val alreadyEmpty = state.lanPeerStore.all().isEmpty()
-        if (!state.lanOnlyMode) {
-            state.kernel.accountLifecycle.enterLanMode()
+        if (assembly.workspace.isSignedInCloud) return
+        val alreadyEmpty = assembly.kernel.lanStore.all().isEmpty()
+        if (!assembly.workspace.lanOnlyMode) {
+            assembly.kernel.accountLifecycle.enterLanMode()
         }
         if (openAddIfEmpty && alreadyEmpty) {
             openAddLanDeviceSheet(fromSignIn = true)
@@ -102,21 +106,21 @@ internal class LanUiActions(
     }
 
     fun disconnectLanAndReturnToSignIn() {
-        if (state.isSignedInCloud) return
-        state.completeOnboarding()
-        state.settingsOpen = false
-        state.deviceSettingsRequest = null
-        state.panelSheet = null
-        state.complexWebSheet = null
-        state.drawerOpen = false
+        if (assembly.workspace.isSignedInCloud) return
+        assembly.settings.completeOnboarding()
+        assembly.navigation.settingsOpen = false
+        assembly.navigation.deviceSettingsRequest = null
+        assembly.navigation.panelSheet = null
+        assembly.navigation.complexWebSheet = null
+        assembly.navigation.drawerOpen = false
         closeAddLanDeviceSheet()
-        val cleared = state.kernel.lanTopology.clearAllDirectPeers()
-        state.kernel.accountLifecycle.exitLanMode()
+        val cleared = assembly.kernel.lanTopology.clearAllDirectPeers()
+        assembly.kernel.accountLifecycle.exitLanMode()
         for (id in cleared.removedDeviceIds) {
-            state.deviceTopology.cleanupRemovedDevice(id)
+            assembly.deviceTopology.cleanupRemovedDevice(id)
         }
-        state.kernel.workspaceSyncEngine.clearMergeState()
-        state.destination = PrimaryDestination.NewSession()
+        assembly.kernel.workspaceSyncEngine.clearMergeState()
+        assembly.navigation.destination = PrimaryDestination.NewSession()
     }
 
     suspend fun completeLanPeerPaired(
@@ -125,86 +129,95 @@ internal class LanUiActions(
         hello: LanHelloPayload,
         activateImmediately: Boolean = false,
     ): String? {
-        if (state.isSignedInCloud) return "当前已登录云端账号"
-        val existingOtherHosts = state.lanPeerStore.all().any { it.peerDeviceId != record.peerDeviceId }
+        if (assembly.workspace.isSignedInCloud) return "当前已登录云端账号"
+        val existingOtherHosts = assembly.kernel.lanStore.all().any { it.peerDeviceId != record.peerDeviceId }
         if (existingOtherHosts) {
-            state.kernel.workspaceSyncEngine.cancelAllDeviceWatchers()
-            state.conversationRuntime.stopWatch(clearState = true)
+            assembly.kernel.workspaceSyncEngine.cancelAllDeviceWatchers()
+            assembly.conversationRuntime.stopWatch(clearState = true)
         }
-        val result = state.kernel.lanTopology.upsertPairedPeer(
+        val result = assembly.kernel.lanTopology.upsertPairedPeer(
             record = record,
             endpoint = endpoint,
             hello = hello,
             verifyTunnel = !activateImmediately,
         )
         for (removedId in result.removedDeviceIds) {
-            state.deviceTopology.cleanupRemovedDevice(removedId)
+            assembly.deviceTopology.cleanupRemovedDevice(removedId)
         }
         if (activateImmediately) {
-            if (!state.lanOnlyMode) {
-                state.kernel.accountLifecycle.enterLanMode()
+            if (!assembly.workspace.lanOnlyMode) {
+                assembly.kernel.accountLifecycle.enterLanMode()
             }
             closeAddLanDeviceSheet()
-            state.showToast("已连接「${record.name}」", "success")
-            state.kernel.lanTopology.connectDirectPeer(record.peerDeviceId, forceRefresh = true)
-            state.openDevice(record.peerDeviceId)
+            assembly.navigation.showToast("已连接「${record.name}」", "success")
+            assembly.kernel.lanTopology.connectDirectPeer(record.peerDeviceId, forceRefresh = true)
+            assembly.navigation.openDevice(record.peerDeviceId)
             return null
         }
         return result.errorMessage
     }
 
     fun enterPairedLanWorkspace(deviceId: String? = null) {
-        if (state.isSignedInCloud) return
-        val targetId = deviceId ?: state.primaryLanHost?.peerDeviceId
-        val alreadyLanOnly = state.lanOnlyMode
+        if (assembly.workspace.isSignedInCloud) return
+        val targetId = deviceId ?: assembly.workspace.primaryLanHost?.peerDeviceId
+        val alreadyLanOnly = assembly.workspace.lanOnlyMode
         closeAddLanDeviceSheet()
         if (!alreadyLanOnly) {
-            state.kernel.accountLifecycle.enterLanMode()
+            assembly.kernel.accountLifecycle.enterLanMode()
         } else {
             recomputeUnifiedDevices(notifyWebViews = true)
             if (targetId != null) {
-                state.kernel.lanTopology.connectDirectPeer(targetId, forceRefresh = false)
+                assembly.kernel.lanTopology.connectDirectPeer(targetId, forceRefresh = false)
             }
         }
-        state.destination = PrimaryDestination.NewSession(targetId)
+        assembly.navigation.destination = PrimaryDestination.NewSession(targetId)
     }
 
     fun removeLanPeer(deviceId: String) {
-        val removed = state.lanPeerStore.get(deviceId) ?: return
-        if (!state.isSignedInCloud && state.lanOnlyMode) {
+        val removed = assembly.kernel.lanStore.get(deviceId) ?: return
+        if (!assembly.workspace.isSignedInCloud && assembly.workspace.lanOnlyMode) {
             disconnectLanAndReturnToSignIn()
-            state.showToast("已断开「${removed.name}」的连接")
+            assembly.navigation.showToast("已断开「${removed.name}」的连接")
             return
         }
-        val res = state.kernel.lanTopology.removeDirectPeer(deviceId)
+        val res = assembly.kernel.lanTopology.removeDirectPeer(deviceId)
         for (id in res.removedDeviceIds) {
-            state.deviceTopology.cleanupRemovedDevice(id)
+            assembly.deviceTopology.cleanupRemovedDevice(id)
         }
-        state.bridgeCoordinator.pushDevicesToActiveWebViews()
-        state.showToast("已移除内网设备「${removed.name}」")
+        assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
+        assembly.navigation.showToast("已移除内网设备「${removed.name}」")
     }
 
     fun handleDirectLanEvent(event: LanDirectConnectEvent) {
         when (event) {
             is LanDirectConnectEvent.Connected -> {
                 val peerId = event.peerDeviceId
-                state.kernel.workspaceSyncEngine.setEncryptedConnectionError(peerId, null)
-                state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
-                val targetScope = state.accountScope
-                state.launchInAccountScope(targetScope) { state.refreshDeviceProjects(peerId) }
-                state.launchInAccountScope(targetScope) { state.refreshLanJumpPeers(peerId) }
-                val conv = state.destination as? PrimaryDestination.Conversation
+                assembly.kernel.workspaceSyncEngine.setEncryptedConnectionError(peerId, null)
+                assembly.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
+                val targetScope = assembly.kernel.accountScope
+                launchOn(targetScope) { assembly.workspace.refreshDeviceProjects(peerId) }
+                launchOn(targetScope) { refreshLanJumpPeers(peerId) }
+                val conv = assembly.navigation.destination as? PrimaryDestination.Conversation
                 if (conv?.deviceId == peerId) {
-                    state.reconnectActiveConversation(force = false)
+                    assembly.conversationRuntime.reconnectActiveConversation(force = false)
                 }
             }
             is LanDirectConnectEvent.Failed -> {
-                state.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
+                assembly.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
                 if (event.revoked) {
-                    val name = state.resolveDeviceName(event.peerDeviceId)
-                    state.showToast("「$name」已移除本机内网配对权限，请重新配对。", "warning")
+                    val name = assembly.deviceTopology.resolveDeviceName(event.peerDeviceId)
+                    assembly.navigation.showToast("「$name」已移除本机内网配对权限，请重新配对。", "warning")
                 }
             }
+        }
+    }
+
+    private fun launchOn(scope: Scope, block: suspend CoroutineScope.() -> Unit) {
+        if (scope.isDisposed) return
+        try {
+            scope.launch(block)
+        } catch (_: ScopeDisposedException) {
+            // Scope disposed concurrently; ignore safely.
         }
     }
 }
