@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "base_commit": "fa5bf2b3a10cf7328e9abd2517843dbc112c3dd9",
-  "updated_at": "2026-12-26T18:26:32.075Z",
+  "base_commit": "ccdf0b7e6cb8295ede7c16f15e3f37ca12564261",
+  "updated_at": "2026-12-26T18:51:54.017Z",
   "modules": {
     "connector": {
       "stable": "connector-v3",
@@ -64,8 +64,8 @@
           "base_git_blob": "6c3041137173b27a6f6b304475e81a3595bcdb9e"
         },
         "package.json": {
-          "sha256": "30f70f8cecea02f9258ed0b94f01b5e1ab3a85c2f2e60e7819d0ec6749224fbf",
-          "base_git_blob": "841067bb2c51a7d589e269edf017bfd6eab1a718"
+          "sha256": "5d81246eefacce7565509c40d6803137552f3152809c9cf9423b8070f7a6b5e6",
+          "base_git_blob": "fd53687900cc95b874da2bb9fded60c9600b9f9d"
         },
         "scripts/ai-failure-reporter.mjs": {
           "sha256": "4c02f1ff1b2c435eaec7cee850ee6238321be5d36b690bc5cada10207506d925",
@@ -180,8 +180,8 @@
           "base_git_blob": "ea59662fe6256a6523670c97b5b3f132b6d602f6"
         },
         "src/common/version.ts": {
-          "sha256": "e72cb3f94e204bf1a8b75d3acb80cf6faeb314b7538f1a71b69be429196062f9",
-          "base_git_blob": "4d2917eef87e1505727e867c09d8f80a76af5c7a"
+          "sha256": "28895b96815602c0bbbd9cec37be18f19450e0d3c0c457771343f71e9781b200",
+          "base_git_blob": "b7cd4229068f9c82bb382f956c423bbe8e841511"
         },
         "src/common/warnings.ts": {
           "sha256": "60588b45d468cb9a2fb60a8296b85d6cd243b64e04e7116218090b59579689c9",
@@ -1330,8 +1330,8 @@
           "base_git_blob": "ccc13cd24f018374a550e981c191d9cda26b6eba"
         },
         "pyproject.toml": {
-          "sha256": "6dd9a00bd8a017afa936bd1ad5b6b57a2870764904401aca3847ba998a7845f3",
-          "base_git_blob": "85f404e1a17e3d03360f1b92de760708be10276f"
+          "sha256": "102b8f8390b528db730ff7c927c1d8c88f5de7b7878a2b89ffd0b239d8a0f1e2",
+          "base_git_blob": "8508d75ecd4074c1a3892558eae9a71da74398d4"
         },
         "scripts/export_contracts.py": {
           "sha256": "01ddace3be1ca29a14dc52249ca36576219d1e800c4f56b7ff7a1aeb346af1cf",
@@ -3100,8 +3100,8 @@
           "base_git_blob": "b1ef3d406ab2aee8bb3a59fa5b01696cf2923e6d"
         },
         "lib/generated/changelog.ts": {
-          "sha256": "01b43dab0a0e91083821c6ef39621e2b096ec646f2301ae534bc18948049ef2a",
-          "base_git_blob": "8bd74e913ac43ceaccf8209ac3649bf493be1be8"
+          "sha256": "d2ca2f94d77adf4ae926bb0e89006468833c96b9424f59ef1a472b0737ee8898",
+          "base_git_blob": "0b82e742ef2183b92f717e684d5f8153e101f3ec"
         },
         "lib/generated/clients-index.ts": {
           "sha256": "c6b529d62a753d4bd5f90c09f320d4f1b0d14a36d6dc486f561d80fe05f9b273",
@@ -3836,8 +3836,8 @@
           "base_git_blob": "cf70fa3834db2fbb2d36b934a4fd80e6e1c0344c"
         },
         "package.json": {
-          "sha256": "268567fced0da10964a59d0bf074b530b278bfc14c441114bc16e5469f33df56",
-          "base_git_blob": "e8a80f0659be0a0610abad7f8a1c3c3217b721d8"
+          "sha256": "086c8d08d70233ac659445d82457480721c1b15bbbaf387cefef7c32eb112026",
+          "base_git_blob": "6fc4977770ca5396a26f00f013a6cc67f2f6454e"
         },
         "postcss.config.mjs": {
           "sha256": "7c013693fe1a211c61c8825d2f24a55435a81f48f03dd5affdbdad5679fd17cd",
@@ -4766,8 +4766,8 @@
           "base_git_blob": "2117193bcb7cf918d98a4f0ff0c685bde1e8cb57"
         },
         "src/main/connector-supervisor.ts": {
-          "sha256": "5622e305205fe48599592174dcd64a6399b6fcbd6ea8cff9fe07dde52e443ed3",
-          "base_git_blob": "d63387a249a2e50f29851d4424ce77aa7eb2328a"
+          "sha256": "3cc42f0570cb28217d05536112516c393637c139b3b3efe0d4d9c593f58119ea",
+          "base_git_blob": "b4fc41ef092f8d24de86fe8e6423fb2c4e17750a"
         },
         "src/main/context-menu-utils.ts": {
           "sha256": "c997a69424661722a70759558c91cb2c649a9a928f11c2bcc61b3fd09abe1f35",
@@ -5100,8 +5100,8 @@
           "base_git_blob": "29326e3df4863734d28a0934cabfc10891697fcf"
         },
         "AgentsAnywhere.xcodeproj/project.pbxproj": {
-          "sha256": "662efe5c746e811865d637529d70375bc12aa3b8e6f30efe1f3ed78860aca345",
-          "base_git_blob": "30fe88f2aba4474300673c7830e7466cfbe2ab1f"
+          "sha256": "371219a7a8c6688ee0e52efcecd9992b15e83c32d8213f5579e03ed421e9ec06",
+          "base_git_blob": "eb9e54a9a9fb6ecd95f62fbdd1c5d3df1849508b"
         },
         "AgentsAnywhere.xcodeproj/xcshareddata/xcschemes/AgentsAnywhere.xcscheme": {
           "sha256": "2e1cf756cf6c3302c182868acde30072853399184a063d820e3a279fba96b61e",
@@ -6792,8 +6792,8 @@
           "base_git_blob": "d1813d5017ef1497c504acfd6dd52d90ada5c9ae"
         },
         "Info.plist": {
-          "sha256": "982f72c571f122184c3f322ab16778860fc8fa381964aea247ed50dde6e592f3",
-          "base_git_blob": "920e037a95b5eef55cc6d2a5d8537758651b5ccc"
+          "sha256": "2983f8885c70e17e8d0db4536c9bed6a2c0aa37a33b88a46c5277d1d883a27a7",
+          "base_git_blob": "cc4aa4c341ea9632b8d8aca5fc30c688f246b369"
         },
         "LiveActivityExtension/AgentsAnywhereLiveActivity.entitlements": {
           "sha256": "97704a8960b4facceef54397a08fb5d0a456247c3627359215aa2a27df22656c",
@@ -7530,8 +7530,8 @@
           "base_git_blob": "9b997f4a37597a0e4557d8d25dffb13cef62dacf"
         },
         "app/build.gradle.kts": {
-          "sha256": "a80a049682136a94052bd23a258a8686371b22cc0c0f43b64bdadfe104c21614",
-          "base_git_blob": "8bc5540bbfb6293282c11a8bf6721d9851eebd3d"
+          "sha256": "33d9a2ebcab87aa16ddd2c2435e5cee33eca57009ec1222415f1b0564fde9d5b",
+          "base_git_blob": "fac023c8b2553b20d2718362032c6c4825e2632d"
         },
         "app/src/debug/java/dev/agentsanywhere/v3/debug/GlassLabScreen.kt": {
           "sha256": "8b87bf3c1a973b579baec0f789176e7b48e56be029c1c6fcb32891cac5fe0bb2",
@@ -9056,8 +9056,8 @@
           "base_git_blob": "863b5d8bc12e603a967fdc78534e7af536a8e61f"
         },
         "internal/version/version.go": {
-          "sha256": "ef58e74b537d9890f26c03026956b62c48b917ed351234e598beb7fef1fb53dc",
-          "base_git_blob": "c15cc1ee6b0cb685fce5a78fa9970077b177c793"
+          "sha256": "a5c3b1dba30cef86f1796ea15b75c27bc501923db6f4597f5a7686ccb14ea6f6",
+          "base_git_blob": "e9eadb815c881a72ef685071a5d71b0abca5109c"
         }
       }
     },
