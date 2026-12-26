@@ -2,7 +2,7 @@ import { DevicePalette, DeviceSwatch, ListDevicesResponseDeviceRecord, PinnedDev
 import { AppSymbol } from "../components/AppSymbol";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
-import { AppearanceMode, AppStore, HELP_CENTER_URL } from "../state/AppStore";
+import { AppearanceMode, AppStore, HELP_CENTER_URL, MainDestination } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassButton } from "../uikit/GlassButtons";
 import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
@@ -29,15 +29,20 @@ export struct AccountSettingsSheet {
   @StorageLink("aa_system_dark") systemDark: boolean = false;
   @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
   onDismiss: () => void = () => {};
+  onNavigate: (dest: MainDestination) => void = () => {};
 
   private readonly navStack: NavPathStack = new NavPathStack();
   @State private signingOut: boolean = false;
-  @State private notificationsEnabled: boolean = true;
+  @State private notificationsEnabled: boolean = false;
   @State private hapticsEnabled: boolean = true;
   @State private sendOnEnter: boolean = true;
   @State private defaultEffortIndex: number = 2;
 
   private readonly effortLabels: Array<string> = ["低", "中", "高", "极高"];
+
+  aboutToAppear(): void {
+    this.notificationsEnabled = AppStore.getInstance().notificationsEnabled;
+  }
 
   private isDark(): boolean {
     const _r: number = this.storeRev;
@@ -146,36 +151,28 @@ export struct AccountSettingsSheet {
               title: "模型网关",
               symbol: "layers",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("请在已连接工作区后使用网页内嵌模型网关设置");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("providers")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "云端服务",
               symbol: "cloud",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("云盘存储配额将在连接控制面后显示");
-              },
+              onPress: () => this.onNavigate(MainDestination.drive("/")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "授权应用",
               symbol: "key",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("已授权应用列表将在连接控制面后加载");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("providers")),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
               title: "同步加密（PIN）",
               symbol: "lock",
               isDark: this.isDark(),
-              onPress: () => {
-                AppStore.getInstance().showToast("可在 Web / 桌面端配置云端同步口令");
-              },
+              onPress: () => this.onNavigate(MainDestination.providers("syncPin")),
             })
           }
 
@@ -799,20 +796,23 @@ export struct AccountSettingsSheet {
 
         Scroll() {
           Column({ space: 14 }) {
-            GroupedSection({
-              footer: "当对话执行完毕、出错或需要你批准操作时，通过 HarmonyOS Push Kit 推送提醒。",
-              isDark: this.isDark(),
-            }) {
-              GroupedToggleRow({
-                title: "启用通知",
-                symbol: "bell",
-                checked: this.notificationsEnabled,
+              GroupedSection({
+                footer: "当对话执行完毕、出错或需要你批准操作时，在应用退到后台后发送系统提醒；端到端加密设备只提示有新动态。",
                 isDark: this.isDark(),
-                onToggle: (v: boolean) => {
-                  this.notificationsEnabled = v;
-                },
-              })
-            }
+              }) {
+                GroupedToggleRow({
+                  title: "启用通知",
+                  symbol: "bell",
+                  checked: this.notificationsEnabled,
+                  isDark: this.isDark(),
+                  onToggle: (v: boolean) => {
+                    this.notificationsEnabled = v;
+                    AppStore.getInstance().setNotificationsEnabled(v).then(() => {
+                      this.notificationsEnabled = AppStore.getInstance().notificationsEnabled;
+                    });
+                  },
+                })
+              }
           }
           .width("100%")
           .padding({ left: 16, right: 16, top: 8, bottom: 32 })
@@ -889,7 +889,7 @@ export struct DeviceSettingsSheet {
 
   aboutToAppear(): void {
     if (this.device !== null) {
-      this.nameInput = this.device.name;
+      this.nameInput = AppStore.getInstance().deviceDisplayName(this.device);
       this.selectedColor = this.device.color ?? "";
     }
   }
@@ -957,7 +957,7 @@ export struct DeviceSettingsSheet {
         Column({ space: 14 }) {
           // Exact 1:1 `DeviceSettingsSheet.swift` root: no redundant summary card on top —
           // directly opens to the `.insetGrouped` section headed by `device.name`.
-          GroupedSection({ header: this.device !== null ? this.device.name : "设备配置", isDark: this.isDark }) {
+          GroupedSection({ header: this.device !== null ? AppStore.getInstance().deviceDisplayName(this.device) : "设备配置", isDark: this.isDark }) {
             GroupedNavigationRow({
               title: "通用",
               symbol: "sliders.horizontal",

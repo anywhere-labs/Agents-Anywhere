@@ -1,96 +1,117 @@
 import { AppSymbol } from "./AppSymbol";
 import { SheetHeader } from "./SheetHeader";
-import { AppStore } from "../state/AppStore";
-import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import {
+  AppStore,
+  ChatSelectionChoice,
+  ChatSelectionGroup,
+} from "../state/AppStore";
+import { AppTheme } from "../theme/AppTheme";
 import { GroupedDivider, GroupedNavigationRow, GroupedSection } from "../uikit/InsetGroupedList";
 import { PillStopSlider } from "../uikit/PillStopSlider";
 
-export class ModelOptionItem {
-  public readonly id: string;
-  public readonly label: string;
-  public readonly shortLabel: string;
-  public readonly subtitle: string;
+class ChoiceSection {
+  public readonly name: string;
+  public readonly items: Array<ChatSelectionChoice>;
 
-  public constructor(id: string, label: string, shortLabel: string, subtitle: string) {
-    this.id = id;
-    this.label = label;
-    this.shortLabel = shortLabel;
-    this.subtitle = subtitle;
+  public constructor(name: string, items: Array<ChatSelectionChoice>) {
+    this.name = name;
+    this.items = items;
   }
 }
 
-export class PermissionOptionItem {
-  public readonly id: string;
-  public readonly label: string;
-  public readonly subtitle: string;
-  public readonly symbol: string;
-  public readonly warning: boolean;
-
-  public constructor(id: string, label: string, subtitle: string, symbol: string, warning: boolean) {
-    this.id = id;
-    this.label = label;
-    this.subtitle = subtitle;
-    this.symbol = symbol;
-    this.warning = warning;
+/** Groups consecutive choices that share a provider `group`, matching web `config-pickers`. */
+function groupChoices(choices: Array<ChatSelectionChoice>): Array<ChoiceSection> {
+  const groups: Array<ChoiceSection> = [];
+  for (let i = 0; i < choices.length; i++) {
+    const c: ChatSelectionChoice = choices[i];
+    const last: ChoiceSection | null = groups.length > 0 ? groups[groups.length - 1] : null;
+    if (last !== null && last.name === c.group) {
+      last.items.push(c);
+    } else {
+      groups.push(new ChoiceSection(c.group, [c]));
+    }
   }
+  return groups;
 }
 
-export const DEFAULT_MODEL_OPTIONS: Array<ModelOptionItem> = [
-  new ModelOptionItem("claude-opus-4-6", "Claude Opus 4.6", "Opus 4.6", "最强深度推理与复杂工程任务"),
-  new ModelOptionItem("claude-sonnet-4-6", "Claude Sonnet 4.6", "Sonnet 4.6", "均衡速度与代码质量"),
-  new ModelOptionItem("gpt-5.4", "GPT-5.4", "GPT-5.4", "通用全栈编码与工具编排"),
-  new ModelOptionItem("gemini-3.1-pro", "Gemini 3.1 Pro", "Gemini 3.1", "超长上下文与多模态分析"),
+/**
+ * Static fallback options, used only where no live AAP selection exists yet
+ * (new-session composer / local preview mode). Live conversations render exactly what the
+ * running agent reports through `session.selections`.
+ */
+export const DEFAULT_MODEL_OPTIONS: Array<ChatSelectionChoice> = [
+  new ChatSelectionChoice("claude-opus-4-6", "Claude Opus 4.6", "Opus 4.6", "最强深度推理与复杂工程任务", false),
+  new ChatSelectionChoice("claude-sonnet-4-6", "Claude Sonnet 4.6", "Sonnet 4.6", "均衡速度与代码质量", false),
+  new ChatSelectionChoice("gpt-5.4", "GPT-5.4", "GPT-5.4", "通用全栈编码与工具编排", false),
+  new ChatSelectionChoice("gemini-3.1-pro", "Gemini 3.1 Pro", "Gemini 3.1", "超长上下文与多模态分析", false),
 ];
 
 export const DEFAULT_EFFORT_LABELS: Array<string> = ["低", "中", "高", "极高"];
 
-export const DEFAULT_PERMISSION_OPTIONS: Array<PermissionOptionItem> = [
-  new PermissionOptionItem(
+export const DEFAULT_PERMISSION_OPTIONS: Array<ChatSelectionChoice> = [
+  new ChatSelectionChoice(
     "default",
     "每次询问",
+    "每次询问",
     "修改文件或运行终端命令前，都会先请你确认。",
-    "checkmark.shield",
     false,
   ),
-  new PermissionOptionItem(
+  new ChatSelectionChoice(
     "acceptEdits",
     "自动编辑文件",
+    "自动编辑文件",
     "允许直接写入工作区文件；运行命令仍需确认。",
-    "shield",
     false,
   ),
-  new PermissionOptionItem(
+  new ChatSelectionChoice(
     "plan",
     "仅规划（只读）",
+    "仅规划",
     "只阅读分析与起草方案，不改动任何文件或执行命令。",
-    "doc.text",
     false,
   ),
-  new PermissionOptionItem(
+  new ChatSelectionChoice(
     "bypassPermissions",
     "完全自主执行",
+    "完全自主",
     "跳过所有权限确认直接读写和执行命令，请仅在可信环境开启。",
-    "exclamationmark.shield",
     true,
   ),
 ];
 
-export function resolveModelOption(id: string): ModelOptionItem {
-  for (let i = 0; i < DEFAULT_MODEL_OPTIONS.length; i++) {
-    if (DEFAULT_MODEL_OPTIONS[i].id === id) {
-      return DEFAULT_MODEL_OPTIONS[i];
-    }
+/** Builds the fallback groups (only for new-session / preview where the agent has not reported yet). */
+export function buildDefaultSelectionGroups(
+  modelId: string = "claude-opus-4-6",
+  effortIndex: number = 2,
+  permissionId: string = "default",
+): Array<ChatSelectionGroup> {
+  const effortChoices: Array<ChatSelectionChoice> = [];
+  for (let i = 0; i < DEFAULT_EFFORT_LABELS.length; i++) {
+    const label: string = DEFAULT_EFFORT_LABELS[i];
+    effortChoices.push(new ChatSelectionChoice(i.toString(), label, label, "", false));
   }
-  return DEFAULT_MODEL_OPTIONS[0];
-}
-
-export function resolvePermissionOption(id: string): PermissionOptionItem {
-  for (let i = 0; i < DEFAULT_PERMISSION_OPTIONS.length; i++) {
-    if (DEFAULT_PERMISSION_OPTIONS[i].id === id) {
-      return DEFAULT_PERMISSION_OPTIONS[i];
-    }
-  }
-  return DEFAULT_PERMISSION_OPTIONS[0];
+  const safeEffort: number = effortIndex >= 0 && effortIndex < effortChoices.length ? effortIndex : 0;
+  return [
+    new ChatSelectionGroup("model", "模型", "model", "select", modelId, DEFAULT_MODEL_OPTIONS, false),
+    new ChatSelectionGroup(
+      "effort",
+      "思考深度",
+      "effort",
+      "select",
+      safeEffort.toString(),
+      effortChoices,
+      false,
+    ),
+    new ChatSelectionGroup(
+      "permission",
+      "权限",
+      "permission",
+      "mode",
+      permissionId,
+      DEFAULT_PERMISSION_OPTIONS,
+      false,
+    ),
+  ];
 }
 
 /**
@@ -100,6 +121,9 @@ export function resolvePermissionOption(id: string): PermissionOptionItem {
  * - Concentric `PillStopSlider` Thinking Effort selector
  * - Permission Mode selector (pushable subpage)
  * - Context window usage & compact trigger
+ *
+ * Options come from the live AAP `session.selections`, so a DeepSeek conversation lists DeepSeek
+ * models instead of a hard-coded Claude/GPT set.
  */
 @Component
 export struct ModelAndThinkingSheet {
@@ -108,27 +132,143 @@ export struct ModelAndThinkingSheet {
   @Prop contextLimitK: number = 200;
   @Prop canCompact: boolean = true;
   @Prop isDark: boolean = false;
-  @StorageLink("aa_store_rev") storeRev: number = 0;
+  @Prop selections: Array<ChatSelectionGroup> = [];
+  @Prop allowDefaultFallback: boolean = false;
 
+  onSelectOption: (groupId: string, value: string) => void = () => {};
   onCompactContext: () => void = () => {};
   onDismiss: () => void = () => {};
 
+  // `bindSheet` content is not re-rendered when the parent's `selections` prop
+  // changes, so keep a local mirror and mutate it optimistically. Without this
+  // the slider thumb / permission label would snap back to the stale value
+  // every time the user drags or picks an option.
+  @State private localSelections: Array<ChatSelectionGroup> = [];
+  @State private localReady: boolean = false;
+
   private readonly navStack: NavPathStack = new NavPathStack();
 
-  private currentModel(): ModelOptionItem {
-    const _r: number = this.storeRev;
-    return resolveModelOption(AppStore.getInstance().selectedModelId);
+  aboutToAppear(): void {
+    this.localSelections = this.selections;
+    this.localReady = true;
   }
 
-  private currentEffortIdx(): number {
-    const _r: number = this.storeRev;
-    const idx: number = AppStore.getInstance().selectedEffortIndex;
-    return Math.max(0, Math.min(DEFAULT_EFFORT_LABELS.length - 1, idx));
+  private effectiveGroups(): Array<ChatSelectionGroup> {
+    if (this.localReady) {
+      if (this.localSelections.length > 0) {
+        return this.localSelections;
+      }
+      if (!this.allowDefaultFallback) {
+        return new Array<ChatSelectionGroup>();
+      }
+      return buildDefaultSelectionGroups();
+    }
+    if (this.selections.length > 0) {
+      return this.selections;
+    }
+    if (!this.allowDefaultFallback) {
+      return new Array<ChatSelectionGroup>();
+    }
+    return buildDefaultSelectionGroups();
   }
 
-  private currentPermission(): PermissionOptionItem {
-    const _r: number = this.storeRev;
-    return resolvePermissionOption(AppStore.getInstance().selectedPermissionMode);
+  private applySelection(groupId: string, value: string): void {
+    this.localSelections = AppStore.withSelectionValue(this.localSelections, groupId, value);
+    this.onSelectOption(groupId, value);
+  }
+
+  private findGroup(roles: Array<string>, ids: Array<string>): ChatSelectionGroup | null {
+    const groups: Array<ChatSelectionGroup> = this.effectiveGroups();
+    for (let r = 0; r < roles.length; r++) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].role === roles[r]) {
+          return groups[i];
+        }
+      }
+    }
+    for (let d = 0; d < ids.length; d++) {
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].id === ids[d]) {
+          return groups[i];
+        }
+      }
+    }
+    return null;
+  }
+
+  private modelGroup(): ChatSelectionGroup | null {
+    return this.findGroup(["model"], ["model"]);
+  }
+
+  private thoughtGroup(): ChatSelectionGroup | null {
+    return this.findGroup(
+      ["thought_level", "effort", "reasoning"],
+      ["effort", "reasoning_effort", "thought_level", "thinking"],
+    );
+  }
+
+  private modeGroup(): ChatSelectionGroup | null {
+    return this.findGroup(["permission", "mode"], ["permission", "mode"]);
+  }
+
+  private thoughtChoices(): Array<ChatSelectionChoice> {
+    const group: ChatSelectionGroup | null = this.thoughtGroup();
+    return group === null ? new Array<ChatSelectionChoice>() : group.choices;
+  }
+
+  private applyThoughtIndex(idx: number): void {
+    const group: ChatSelectionGroup | null = this.thoughtGroup();
+    if (group === null || idx < 0 || idx >= group.choices.length) {
+      return;
+    }
+    this.applySelection(group.id, group.choices[idx].value);
+  }
+
+  private groupLabel(group: ChatSelectionGroup | null, fallback: string): string {
+    if (group === null || group.label.length === 0) {
+      return fallback;
+    }
+    return group.label;
+  }
+
+  private currentShort(group: ChatSelectionGroup | null): string {
+    if (group === null) {
+      return "";
+    }
+    const cur: ChatSelectionChoice | null = group.currentChoice();
+    return cur === null ? "" : cur.shortLabel;
+  }
+
+  private currentIndex(group: ChatSelectionGroup | null): number {
+    if (group === null) {
+      return 0;
+    }
+    return group.currentIndex();
+  }
+
+  private modeWarning(group: ChatSelectionGroup | null): boolean {
+    if (group === null) {
+      return false;
+    }
+    const cur: ChatSelectionChoice | null = group.currentChoice();
+    return cur !== null && cur.warning;
+  }
+
+  private modeSymbol(group: ChatSelectionGroup | null): string {
+    if (group === null) {
+      return "checkmark.shield";
+    }
+    const value: string = group.current;
+    if (value.indexOf("bypass") >= 0 || value.indexOf("full") >= 0 || value.indexOf("yolo") >= 0) {
+      return "exclamationmark.shield";
+    }
+    if (value.indexOf("plan") >= 0 || value.indexOf("read") >= 0) {
+      return "doc.text";
+    }
+    if (value.indexOf("accept") >= 0 || value.indexOf("auto") >= 0 || value.indexOf("edit") >= 0) {
+      return "shield";
+    }
+    return "checkmark.shield";
   }
 
   private contextPercent(): number {
@@ -136,6 +276,114 @@ export struct ModelAndThinkingSheet {
       return 0;
     }
     return Math.max(0, Math.min(100, Math.round((this.contextUsedK / this.contextLimitK) * 100)));
+  }
+
+  private hasAnySelector(): boolean {
+    return this.modelGroup() !== null || this.thoughtGroup() !== null || this.modeGroup() !== null;
+  }
+
+  // NOTE: `@Builder` methods must not take the group by value — ArkUI freezes a
+  // by-value builder's UI after the first render, so the thumb/label never
+  // reflected a new selection. These builders read `this` state instead.
+  @Builder
+  private buildThinkingSlider() {
+    if (this.thoughtGroup() !== null) {
+      Column({ space: 12 }) {
+        Row() {
+          Row({ space: 12 }) {
+            Column() {
+              AppSymbol({
+                name: "bolt",
+                iconSize: 18,
+                iconColor: AppTheme.mutedForeground(this.isDark),
+              })
+            }
+            .width(22)
+            .alignItems(HorizontalAlign.Center)
+
+            Text(this.groupLabel(this.thoughtGroup(), "思考深度"))
+              .fontSize(16)
+              .fontColor(AppTheme.primaryText(this.isDark))
+          }
+          .alignItems(VerticalAlign.Center)
+
+          Blank()
+
+          Text(this.currentShort(this.thoughtGroup()))
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(AppTheme.secondaryText(this.isDark))
+        }
+        .width("100%")
+
+        if (this.thoughtChoices().length >= 2) {
+          PillStopSlider({
+            stopCount: this.thoughtChoices().length,
+            selectedIndex: this.currentIndex(this.thoughtGroup()),
+            leadingLabel: this.thoughtChoices()[0].shortLabel,
+            trailingLabel: this.thoughtChoices()[this.thoughtChoices().length - 1].shortLabel,
+            isDark: this.isDark,
+            onScrubIndex: (idx: number) => {
+              this.applyThoughtIndex(idx);
+            },
+            onCommitIndex: (idx: number) => {
+              this.applyThoughtIndex(idx);
+            },
+          })
+        }
+      }
+      .width("100%")
+      .padding({ left: 16, right: 16, top: 14, bottom: 16 })
+    }
+  }
+
+  @Builder
+  private buildModeRow() {
+    if (this.modeGroup() !== null) {
+      Row({ space: 12 }) {
+        Column() {
+          AppSymbol({
+            name: this.modeSymbol(this.modeGroup()),
+            iconSize: 18,
+            iconColor: this.modeWarning(this.modeGroup())
+              ? AppTheme.STATUS_WARNING
+              : AppTheme.mutedForeground(this.isDark),
+          })
+        }
+        .width(22)
+        .alignItems(HorizontalAlign.Center)
+
+        Text(this.groupLabel(this.modeGroup(), "权限"))
+          .fontSize(16)
+          .fontColor(AppTheme.primaryText(this.isDark))
+          .flexShrink(0)
+
+        Text(this.currentShort(this.modeGroup()))
+          .fontSize(15)
+          .fontColor(
+            this.modeWarning(this.modeGroup())
+              ? AppTheme.STATUS_WARNING
+              : AppTheme.secondaryText(this.isDark),
+          )
+          .textAlign(TextAlign.End)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        AppSymbol({
+          name: "chevron.right",
+          iconSize: 15,
+          iconColor: AppTheme.tertiaryText(this.isDark),
+        })
+      }
+      .width("100%")
+      .height(50)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.navStack.pushPath({ name: "mode" });
+      })
+    }
   }
 
   @Builder
@@ -150,110 +398,41 @@ export struct ModelAndThinkingSheet {
       Scroll() {
         Column({ space: 14 }) {
           GroupedSection({ header: this.agentLabel, isDark: this.isDark }) {
-            GroupedNavigationRow({
-              title: "模型",
-              symbol: "sparkles",
-              value: this.currentModel().shortLabel,
-              isDark: this.isDark,
-              onPress: () => {
-                this.navStack.pushPath({ name: "model" });
-              },
-            })
+            if (this.modelGroup() !== null) {
+              GroupedNavigationRow({
+                title: this.groupLabel(this.modelGroup(), "模型"),
+                symbol: "sparkles",
+                value: this.currentShort(this.modelGroup()),
+                isDark: this.isDark,
+                onPress: () => {
+                  this.navStack.pushPath({ name: "model" });
+                },
+              })
+            }
 
-            GroupedDivider({ isDark: this.isDark })
+            if (this.thoughtGroup() !== null) {
+              if (this.modelGroup() !== null) {
+                GroupedDivider({ isDark: this.isDark })
+              }
+              this.buildThinkingSlider()
+            }
 
-            Column({ space: 12 }) {
+            if (this.modeGroup() !== null) {
+              if (this.modelGroup() !== null || this.thoughtGroup() !== null) {
+                GroupedDivider({ isDark: this.isDark })
+              }
+              this.buildModeRow()
+            }
+
+            if (!this.hasAnySelector()) {
               Row() {
-                Row({ space: 12 }) {
-                  Column() {
-                    AppSymbol({
-                      name: "bolt",
-                      iconSize: 18,
-                      iconColor: AppTheme.mutedForeground(this.isDark),
-                    })
-                  }
-                  .width(22)
-                  .alignItems(HorizontalAlign.Center)
-
-                  Text("思考深度")
-                    .fontSize(16)
-                    .fontColor(AppTheme.primaryText(this.isDark))
-                }
-                .alignItems(VerticalAlign.Center)
-
-                Blank()
-
-                Text(DEFAULT_EFFORT_LABELS[this.currentEffortIdx()])
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
+                Text("这个 Agent 没有可调整的对话选项")
+                  .fontSize(14)
                   .fontColor(AppTheme.secondaryText(this.isDark))
               }
               .width("100%")
-
-              PillStopSlider({
-                stopCount: DEFAULT_EFFORT_LABELS.length,
-                selectedIndex: this.currentEffortIdx(),
-                leadingLabel: "快速",
-                trailingLabel: "深度",
-                isDark: this.isDark,
-                onScrubIndex: (idx: number) => {
-                  AppStore.getInstance().selectedEffortIndex = idx;
-                  AppStore.getInstance().bump();
-                },
-                onCommitIndex: (idx: number) => {
-                  AppStore.getInstance().selectedEffortIndex = idx;
-                  AppStore.getInstance().bump();
-                },
-              })
+              .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             }
-            .width("100%")
-            .padding({ left: 16, right: 16, top: 14, bottom: 16 })
-
-            GroupedDivider({ isDark: this.isDark })
-
-            Row({ space: 12 }) {
-              Column() {
-                AppSymbol({
-                  name: this.currentPermission().symbol,
-                  iconSize: 18,
-                  iconColor: this.currentPermission().warning
-                    ? AppTheme.STATUS_WARNING
-                    : AppTheme.mutedForeground(this.isDark),
-                })
-              }
-              .width(22)
-              .alignItems(HorizontalAlign.Center)
-
-              Text("权限")
-                .fontSize(16)
-                .fontColor(AppTheme.primaryText(this.isDark))
-                .flexShrink(0)
-
-              Text(this.currentPermission().label)
-                .fontSize(15)
-                .fontColor(
-                  this.currentPermission().warning
-                    ? AppTheme.STATUS_WARNING
-                    : AppTheme.secondaryText(this.isDark),
-                )
-                .textAlign(TextAlign.End)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-
-              AppSymbol({
-                name: "chevron.right",
-                iconSize: 15,
-                iconColor: AppTheme.tertiaryText(this.isDark),
-              })
-            }
-            .width("100%")
-            .height(50)
-            .padding({ left: 16, right: 16 })
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              this.navStack.pushPath({ name: "permission" });
-            })
           }
 
           if (this.contextLimitK > 0) {
@@ -316,178 +495,110 @@ export struct ModelAndThinkingSheet {
   }
 
   @Builder
-  private buildModelListDest() {
-    NavDestination() {
-      Column() {
-        SheetHeader({
-          title: "模型",
-          showBack: true,
-          isDark: this.isDark,
-          onBack: () => {
-            this.navStack.pop();
-          },
-          onClose: () => this.onDismiss(),
-        })
-
-        Scroll() {
-          Column() {
-            GroupedSection({ isDark: this.isDark }) {
-              ForEach(
-                DEFAULT_MODEL_OPTIONS,
-                (opt: ModelOptionItem, idx: number) => {
-                  Column() {
-                    if (idx > 0) {
-                      GroupedDivider({ indentVp: 16, isDark: this.isDark })
-                    }
-                    Row({ space: 12 }) {
-                      Column({ space: 2 }) {
-                        Text(opt.label)
-                          .fontSize(16)
-                          .fontWeight(
-                            this.currentModel().id === opt.id ? FontWeight.Medium : FontWeight.Regular,
-                          )
-                          .fontColor(AppTheme.primaryText(this.isDark))
-                        Text(opt.subtitle)
-                          .fontSize(12)
-                          .fontColor(AppTheme.secondaryText(this.isDark))
-                      }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
-
-                      if (this.currentModel().id === opt.id) {
-                        AppSymbol({
-                          name: "checkmark",
-                          iconSize: 17,
-                          iconColor: AppTheme.primaryText(this.isDark),
-                        })
-                      }
-                    }
-                    .width("100%")
-                    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                    .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      AppStore.getInstance().selectedModelId = opt.id;
-                      AppStore.getInstance().bump();
-                      this.navStack.pop();
-                    })
-                  }
-                },
-                (opt: ModelOptionItem) => opt.id,
-              )
-            }
+  private buildChoiceRow(group: ChatSelectionGroup, choice: ChatSelectionChoice, showDivider: boolean) {
+    Column() {
+      if (showDivider) {
+        GroupedDivider({ indentVp: 16, isDark: this.isDark })
+      }
+      Row({ space: 12 }) {
+        Column({ space: 2 }) {
+          Text(choice.label)
+            .fontSize(16)
+            .fontWeight(group.current === choice.value ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(choice.warning ? AppTheme.STATUS_WARNING : AppTheme.primaryText(this.isDark))
+          if (choice.description.length > 0) {
+            Text(choice.description)
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(AppTheme.secondaryText(this.isDark))
           }
-          .width("100%")
-          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
         }
-        .align(Alignment.TopStart)
         .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
+        .alignItems(HorizontalAlign.Start)
+
+        if (group.current === choice.value) {
+          AppSymbol({
+            name: "checkmark",
+            iconSize: 17,
+            iconColor: AppTheme.primaryText(this.isDark),
+          })
+        }
       }
       .width("100%")
-      .height("100%")
-      .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.applySelection(group.id, choice.value);
+        this.navStack.pop();
+      })
     }
-    .hideTitleBar(true)
-    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
   }
 
   @Builder
-  private buildPermissionListDest() {
-    NavDestination() {
-      Column() {
-        SheetHeader({
-          title: this.agentLabel + " 可以做什么",
-          showBack: true,
-          isDark: this.isDark,
-          onBack: () => {
-            this.navStack.pop();
-          },
-          onClose: () => this.onDismiss(),
-        })
+  private buildChoiceListDest(title: string, group: ChatSelectionGroup | null) {
+    if (group !== null) {
+      NavDestination() {
+        Column() {
+          SheetHeader({
+            title: title,
+            showBack: true,
+            isDark: this.isDark,
+            onBack: () => {
+              this.navStack.pop();
+            },
+            onClose: () => this.onDismiss(),
+          })
 
-        Scroll() {
-          Column() {
-            GroupedSection({ isDark: this.isDark }) {
-              ForEach(
-                DEFAULT_PERMISSION_OPTIONS,
-                (opt: PermissionOptionItem, idx: number) => {
-                  Column() {
-                    if (idx > 0) {
-                      GroupedDivider({ indentVp: 50, isDark: this.isDark })
-                    }
-                    Row({ space: 12 }) {
-                      Column() {
-                        AppSymbol({
-                          name: opt.symbol,
-                          iconSize: 18,
-                          iconColor: opt.warning
-                            ? AppTheme.STATUS_WARNING
-                            : AppTheme.mutedForeground(this.isDark),
-                        })
-                      }
-                      .width(22)
-                      .alignItems(HorizontalAlign.Center)
-
-                      Column({ space: 2 }) {
-                        Text(opt.label)
-                          .fontSize(16)
-                          .fontWeight(
-                            this.currentPermission().id === opt.id ? FontWeight.Medium : FontWeight.Regular,
-                          )
-                          .fontColor(opt.warning ? AppTheme.STATUS_WARNING : AppTheme.primaryText(this.isDark))
-                        Text(opt.subtitle)
+          Scroll() {
+            Column() {
+              GroupedSection({ isDark: this.isDark }) {
+                ForEach(
+                  groupChoices(group.choices),
+                  (section: ChoiceSection, sIdx: number) => {
+                    Column() {
+                      if (section.name.length > 0 && groupChoices(group.choices).length > 1) {
+                        Text(section.name)
                           .fontSize(12)
-                          .lineHeight(17)
                           .fontColor(AppTheme.secondaryText(this.isDark))
+                          .width("100%")
+                          .padding({ left: 16, right: 16, top: sIdx > 0 ? 10 : 2, bottom: 4 })
                       }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
-
-                      if (this.currentPermission().id === opt.id) {
-                        AppSymbol({
-                          name: "checkmark",
-                          iconSize: 17,
-                          iconColor: AppTheme.primaryText(this.isDark),
-                        })
-                      }
+                      ForEach(
+                        section.items,
+                        (choice: ChatSelectionChoice, idx: number) => {
+                          this.buildChoiceRow(group, choice, idx > 0)
+                        },
+                        (choice: ChatSelectionChoice) => choice.value,
+                      )
                     }
-                    .width("100%")
-                    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                    .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      AppStore.getInstance().selectedPermissionMode = opt.id;
-                      AppStore.getInstance().bump();
-                      this.navStack.pop();
-                    })
-                  }
-                },
-                (opt: PermissionOptionItem) => opt.id,
-              )
+                  },
+                  (section: ChoiceSection, idx: number) => section.name + "-" + idx.toString(),
+                )
+              }
             }
+            .width("100%")
+            .padding({ left: 16, right: 16, top: 8, bottom: 32 })
           }
-          .width("100%")
-          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+          .align(Alignment.TopStart)
+          .layoutWeight(1)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
         }
-        .align(Alignment.TopStart)
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
+        .width("100%")
+        .height("100%")
+        .backgroundColor(AppTheme.groupedCanvas(this.isDark))
       }
-      .width("100%")
-      .height("100%")
+      .hideTitleBar(true)
       .backgroundColor(AppTheme.groupedCanvas(this.isDark))
     }
-    .hideTitleBar(true)
-    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
   }
 
   @Builder
   private buildDest(name: string) {
     if (name === "model") {
-      this.buildModelListDest()
+      this.buildChoiceListDest(this.groupLabel(this.modelGroup(), "模型"), this.modelGroup())
     } else {
-      this.buildPermissionListDest()
+      this.buildChoiceListDest(this.agentLabel + " 可以做什么", this.modeGroup())
     }
   }
 

@@ -7,10 +7,15 @@ import {
   ListDevicesResponseDeviceRecord,
   NativeBarAction,
 } from "@aa/core";
-import { CallOptions, JsonValue } from "meshcall";
+import { CallOptions, JsonObject, JsonValue } from "meshcall";
 import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
-import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
+import {
+  AppStore,
+  ChatSelectionGroup,
+  MainDestination,
+  MergedSessionItem,
+} from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
@@ -62,6 +67,7 @@ export struct MainShellPage {
   @StorageLink("aa_screen_corner_bl") screenCornerBL: number = 44;
   @StorageLink("aa_system_dark") @Watch("onThemeOrStoreChanged") systemDark: boolean = false;
   @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onCustomGlassChanged") customLiquidGlass: boolean = true;
+  @StorageLink("aa_pending_chat") @Watch("onPendingChatChanged") pendingChat: string = "";
 
   private readonly webBridge: EmbeddedWebController = new EmbeddedWebController();
 
@@ -76,6 +82,7 @@ export struct MainShellPage {
   @State private webSubtitle: string = "";
   @State private webActions: Array<NativeBarAction> = [];
   @State private atBottom: boolean = true;
+  @State private chromeModalOpen: boolean = false;
 
   @State private chatDraft: string = "";
   @State private chatSending: boolean = false;
@@ -128,7 +135,29 @@ export struct MainShellPage {
     }
   }
 
+  private onPendingChatChanged(): void {
+    this.consumePendingChat();
+  }
+
+  private consumePendingChat(): void {
+    const raw: string = this.pendingChat;
+    if (raw.length === 0 || !AppStore.getInstance().isSignedIn) {
+      return;
+    }
+    const parts: Array<string> = raw.split("|");
+    const deviceId: string = parts.length > 0 ? parts[0] : "";
+    const sessionId: string = parts.length > 1 ? parts[1] : "";
+    if (deviceId.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string>("aa_pending_chat", "");
+    this.navigateTo(sessionId.length > 0
+      ? MainDestination.chat(deviceId, sessionId)
+      : MainDestination.device(deviceId));
+  }
+
   aboutToAppear(): void {
+    AppStore.getInstance().backHandler = (): boolean => this.handleBackPress();
     this.webBridge.onChromeTitle = (title: string, subtitle: string) => {
       this.webTitle = title;
       this.webSubtitle = subtitle;
@@ -139,12 +168,15 @@ export struct MainShellPage {
     this.webBridge.onScrollAtBottom = (bottom: boolean) => {
       this.atBottom = bottom;
     };
+    this.webBridge.onChromeModal = (open: boolean) => {
+      this.chromeModalOpen = open;
+    };
     this.webBridge.onWebReady = () => {
       const store: AppStore = AppStore.getInstance();
       this.webBridge.sendTheme(
         store.isDarkEffective(),
         store.locale,
-        new BridgeInsets(this.topInsetVp + 56, this.bottomInsetVp + 82, 0, 0),
+        new BridgeInsets(this.topInsetVp + 56, this.bottomInsetVp + 60, 0, 0),
       );
       this.webBridge.sendRoute(store.destination);
       LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
@@ -187,9 +219,13 @@ export struct MainShellPage {
     if (this.customLiquidGlass) {
       LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
     }
+    this.consumePendingChat();
   }
 
   aboutToDisappear(): void {
+    if (AppStore.getInstance().backHandler !== null) {
+      AppStore.getInstance().backHandler = null;
+    }
     if (this.drawerCloseTimer >= 0) {
       clearTimeout(this.drawerCloseTimer);
       this.drawerCloseTimer = -1;
@@ -238,6 +274,11 @@ export struct MainShellPage {
     }
     this.isDraggingDrawer = false;
     const wasVisible: boolean = this.drawerProgress > 0.001 || this.drawerOpen;
+    // Pull fresh devices + sessions on open so conversations/projects created on another
+    // client show up without needing an app restart.
+    if (open && !this.drawerOpen) {
+      void AppStore.getInstance().refreshDevicesAndSessions();
+    }
     this.drawerOpen = open;
     this.drawerProgress = open ? 1.0 : 0.0;
     if (!open && wasVisible) {
@@ -270,6 +311,15 @@ export struct MainShellPage {
     return AppStore.getInstance().sessionByKey(dest.deviceId, dest.sessionId);
   }
 
+  private activeChatSelections(): Array<ChatSelectionGroup> {
+    const _r: number = this.storeRev;
+    const dest: MainDestination = this.currentDestination();
+    if (dest.kind !== "chat") {
+      return new Array<ChatSelectionGroup>();
+    }
+    return AppStore.getInstance().chatSelectionsFor(dest.deviceId, dest.sessionId);
+  }
+
   private resolvedHeaderTitle(): string {
     const dest: MainDestination = this.currentDestination();
     // 1:1 iOS `EmbeddedWebPageViewController.swift:1196-1215` & Android `Root.kt:442,475`:
@@ -299,8 +349,11 @@ export struct MainShellPage {
       if (sess !== null && sess.agent.length > 0) {
         parts.push(agentDisplayName(sess.agent));
       }
-      if (dev !== null && dev.name.length > 0) {
-        parts.push(dev.name);
+      if (dev !== null) {
+        const devName: string = AppStore.getInstance().deviceDisplayName(dev);
+        if (devName.length > 0) {
+          parts.push(devName);
+        }
       }
       return parts.join(" · ");
     }
@@ -360,6 +413,26 @@ export struct MainShellPage {
     };
   }
 
+  private handleBackPress(): boolean {
+    if (this.drawerOpen) {
+      this.setDrawerOpen(false);
+      return true;
+    }
+    const dest: MainDestination = this.currentDestination();
+    if (dest.kind === "chat") {
+      const backDest: MainDestination = dest.deviceId.length > 0
+        ? MainDestination.device(dest.deviceId)
+        : MainDestination.newSession();
+      this.navigateTo(backDest);
+      return true;
+    }
+    if (dest.kind === "device" || dest.kind === "drive" || dest.kind === "providers") {
+      this.navigateTo(MainDestination.newSession());
+      return true;
+    }
+    return false;
+  }
+
   private navigateTo(dest: MainDestination): void {
     AppStore.getInstance().selectDestination(dest);
     this.setDrawerOpen(false);
@@ -413,10 +486,37 @@ export struct MainShellPage {
       this.chatDraft = "";
       this.pendingSendKey = "";
       this.pendingSendClientMsgId = "";
+      this.webBridge.refreshAapWatch(dest.deviceId, dest.sessionId);
+      this.webBridge.scrollToBottom();
     } catch (err) {
       store.showToast("发送失败：" + (err instanceof Error ? err.message : String(err)));
     } finally {
       this.chatSending = false;
+    }
+  }
+
+  /** Persists a composer selection (model / effort / permission) onto the live AAP session. */
+  private async applyChatSelection(groupId: string, value: string): Promise<void> {
+    const dest: MainDestination = this.currentDestination();
+    const store: AppStore = AppStore.getInstance();
+    if (dest.kind !== "chat" || store.tunnels === null || groupId.length === 0) {
+      return;
+    }
+    const values: JsonObject = new Map<string, JsonValue>();
+    values.set(groupId, JsonValue.fromString(value));
+    const req: JsonObject = new Map<string, JsonValue>();
+    req.set("session_id", JsonValue.fromString(dest.sessionId));
+    req.set("values", JsonValue.fromObject(values));
+    try {
+      await store.tunnels.rawUnary(
+        dest.deviceId,
+        AAP_SESSIONS_SERVICE,
+        "set_selections",
+        JsonValue.fromObject(req),
+        CallOptions.DEFAULT.withIdempotent(true),
+      );
+    } catch (err) {
+      store.showToast("切换失败：" + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -427,6 +527,10 @@ export struct MainShellPage {
         onDismiss: () => {
           this.sheetOpen = false;
           this.webBridge.sendTheme(AppStore.getInstance().isDarkEffective(), AppStore.getInstance().locale);
+        },
+        onNavigate: (dest: MainDestination) => {
+          this.sheetOpen = false;
+          this.navigateTo(dest);
         },
       })
     } else if (this.activeSheet === "addDevice") {
@@ -472,7 +576,7 @@ export struct MainShellPage {
           bridge: this.webBridge,
           isDark: this.isDark(),
           topInsetVp: this.topInsetVp + 56,
-          bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 82 : this.bottomInsetVp + 16,
+          bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 60 : this.bottomInsetVp + 16,
           destinationKey: this.currentDestination().key(),
         })
           .visibility(this.currentDestination().kind === "newSession" ? Visibility.Hidden : Visibility.Visible)
@@ -505,7 +609,8 @@ export struct MainShellPage {
         })
       }
 
-      FloatingTopBar({
+      if (!this.chromeModalOpen) {
+        FloatingTopBar({
         title: this.resolvedHeaderTitle(),
         subtitle: this.resolvedHeaderSubtitle(),
         showTitle: this.currentDestination().kind === "chat",
@@ -557,8 +662,9 @@ export struct MainShellPage {
           }
         },
       })
+      }
 
-      if (this.currentDestination().kind === "chat") {
+      if (this.currentDestination().kind === "chat" && !this.chromeModalOpen) {
         Column() {
           Blank()
           ChatComposer({
@@ -576,6 +682,10 @@ export struct MainShellPage {
             isDark: this.isDark(),
             backdropSlot: "detail",
             surfaceLayerId: "detail_unified",
+            selectionGroups: this.activeChatSelections(),
+            onSelectOption: (groupId: string, value: string) => {
+              this.applyChatSelection(groupId, value);
+            },
             onSend: () => {
               this.sendChatMessage();
             },
@@ -661,7 +771,9 @@ export struct MainShellPage {
         // Underlying Sidebar: hidden when closed so hit-test / accessibility tree never leaks underneath.
         // Scales `0.94 -> 1.0` from leading edge with fading background veil (`SidebarDrawer.swift:825`, `AdaptiveSplitShell.kt:631`).
         Stack() {
-          this.buildSidebar(false)
+          if (this.drawerProgress > 0.001) {
+            this.buildSidebar(false)
+          }
 
           // Always mounted so opening/closing animates veil opacity smoothly in lockstep with drawerProgress!
           Column()
