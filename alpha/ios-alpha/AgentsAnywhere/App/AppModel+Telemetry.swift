@@ -81,17 +81,7 @@ extension AppModel {
 
     /// Updates a Connector host device's Product Improvement Program preference via `aa.v3.Device/update_settings`.
     func setDeviceTelemetryEnabled(deviceID: String, enabled: Bool) async throws -> DeviceSettings {
-        let updated = try await tunnels.withDeviceClient(for: deviceID) { client in
-            try await client.updateSettings(telemetryEnabled: enabled)
-        }
-        if var info = deviceInfos[deviceID] {
-            info.settings.telemetryEnabled = updated.telemetryEnabled ?? enabled
-            if let envDisabled = updated.telemetryEnvDisabled {
-                info.settings.telemetryEnvDisabled = envDisabled
-            }
-            deviceInfos[deviceID] = info
-        }
-        return updated
+        try await kernel.workspaceSyncEngine.updateDeviceTelemetry(deviceID: deviceID, enabled: enabled)
     }
 
     func recordTelemetryFeature(_ feature: TelemetryFeature) {

@@ -132,15 +132,11 @@ extension AppModel {
         for id in directIDs { try? trust.remove(deviceID: id) }
         _ = await kernel.lanTopology.clearAllDirectPeers()
 
-        merger = SessionMerger()
-        mergedSessions = []
-        projectsStore.resetAll()
-        deviceProjects = [:]
+        kernel.workspaceSyncEngine.resetForAccountScopeRotation()
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         sessionNotificationTracker.removeAll()
         notificationDedup.removeAll()
         interruptTracker.removeAll()
-        devicesLoaded = false
-        devicesError = nil
         showingSettings = false
         deviceSettingsTarget = nil
         showingLanConnectSheet = false
@@ -163,16 +159,12 @@ extension AppModel {
         let localCache = resources.cache
         self.cache = localCache
         self.subscriptionUsageStore.attachPersistence(resources.subscriptionUsagePersistence)
-        let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
+        await kernel.workspaceSyncEngine.hydrateOfflineCache(
+            includeCloudDevices: false,
+            boundAccount: activeAccount
+        )
         guard !activeAccount.isDisposed else { return }
-        self.projectsStore.resetAll()
-        self.deviceProjects = [:]
-        self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
-        let hydrated = merger.mergedSessions(sortMode: sortMode)
-        self.seedObservedSessionStates(hydrated)
-        self.mergedSessions = hydrated
-        self.devicesLoaded = true
-        self.devicesError = nil
+        applyWorkspaceSyncSnapshot(kernel.workspaceSyncEngine.snapshot)
         if pushEnabledByUser {
             onEnsureLocalNotificationPermission?()
         }

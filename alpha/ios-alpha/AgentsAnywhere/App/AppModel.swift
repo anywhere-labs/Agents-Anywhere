@@ -230,6 +230,7 @@ final class AppModel {
     var lanTopologyEngine: LanTopologyEngine { kernel.lanTopology }
     var deviceTrustService: any DeviceTrustDomain { kernel.deviceTrust }
     var workspaceSyncService: any WorkspaceSyncDomain { kernel.workspaceSync }
+    var workspaceSyncEngine: WorkspaceSyncEngine { kernel.workspaceSyncEngine }
     var conversationSyncService: any ConversationSyncDomain { kernel.conversationSync }
     var accountScope: Scope { kernel.accountScope }
     var currentAccountConfig: any LocalConfigDomain { kernel.currentAccountConfig }
@@ -242,8 +243,6 @@ final class AppModel {
     var clockService: any ClockService { kernel.peripherals.clock }
 
     var cache: LocalCache?
-    var merger = SessionMerger()
-    var projectsStore = DeviceProjectsStore()
     @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
     @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
@@ -252,7 +251,6 @@ final class AppModel {
     private var hasStartedUpdateChecks = false
     var isAppInForeground = true
     var backgroundedAt: Date?
-    private var lastSidebarProjectsRefreshAt: Date = .distantPast
     @ObservationIgnored var interruptTracker: SessionInterruptTracker
     @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
     @ObservationIgnored var lastPublishedBadgeCount: Int?
@@ -347,9 +345,11 @@ final class AppModel {
     }
     var sortMode: SessionSortMode = .recent {
         didSet {
-            mergedSessions = merger.mergedSessions(sortMode: sortMode)
+            kernel.workspaceSyncEngine.setGlobalSortMode(sortMode)
         }
     }
+
+    @ObservationIgnored var workspaceSyncRevision: UInt64 = 0
 
     @ObservationIgnored private(set) var devicesRevision: UInt64 = 0
     @ObservationIgnored private(set) var sessionsRevision: UInt64 = 0
@@ -722,6 +722,7 @@ final class AppModel {
         self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
         installLanTopologyObserver()
+        installWorkspaceSyncObserver()
         let weakBox = WeakAppModelBox(self)
         let activeNotificationService = kernel.peripherals.notification
         let rootScope = kernel.appScope
@@ -993,11 +994,8 @@ final class AppModel {
         dismissedNormalFallbackDeviceIDs = []
         revokedRepairPrompt = nil
         notifyTrustStateChanged()
-        mergedSessions = merger.mergedSessions(sortMode: sortMode)
         syncDeviceSessionWatchers()
     }
-
-    private static let isoFormatter = ISO8601DateFormatter()
 
     func prependSession(
         _ session: AAPSession,
@@ -1005,26 +1003,13 @@ final class AppModel {
         previewTitle: String? = nil,
         forkedFromSessionID: String? = nil
     ) {
-        let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+        let item = kernel.workspaceSyncEngine.prependSession(session, deviceID: deviceID, previewTitle: previewTitle)
         seedForkedOrCreatedSession(item, inheritedFrom: forkedFromSessionID)
-        merger.prependSession(item, previewTitle: previewTitle)
-        let nextMerged = merger.mergedSessions(sortMode: sortMode)
-        if mergedSessions != nextMerged {
-            mergedSessions = nextMerged
-            syncLiveActivity()
-        }
-        scheduleSessionSliceCacheSave(deviceID: deviceID)
-        refreshDeviceProjectsIfUnknownCwd(deviceID: deviceID, cwd: item.cwd, agent: item.agent)
     }
 
     func bumpSessionToFrontOnSend(deviceID: String, sessionID: String) {
         guard autoReorderSessionOnSend else { return }
-        let nowISO = Self.isoFormatter.string(from: Date())
-        merger.touchSession(deviceID: deviceID, sessionID: sessionID, updatedAt: nowISO)
-        let nextMerged = merger.mergedSessions(sortMode: sortMode)
-        if mergedSessions != nextMerged {
-            mergedSessions = nextMerged
-        }
+        kernel.workspaceSyncEngine.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
     }
 
     // Sign-out lives in `AppModel+AccountLifecycle.swift`; foreground/background & connectivity live in `AppModel+Runtime.swift`.
@@ -1037,12 +1022,7 @@ final class AppModel {
     }
 
     func refreshAllAccessibleDeviceProjects(force: Bool) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastSidebarProjectsRefreshAt) >= 15 else { return }
-        lastSidebarProjectsRefreshAt = now
-        for device in devices where isDeviceAccessible(device) {
-            Task { await self.refreshDeviceProjects(deviceID: device.id) }
-        }
+        kernel.workspaceSyncEngine.refreshAllDeviceProjects(force: force)
     }
 
     func handlePushDestination(_ dest: PushNotificationDestination) {
@@ -1149,7 +1129,7 @@ final class AppModel {
     }
 
     func notifyTrustStateChanged() {
-        merger.localE2EEDevices = trust.pinnedDeviceIDs()
+        kernel.workspaceSyncEngine.syncPinnedE2EEDevices(trust.pinnedDeviceIDs())
         trustRevision &+= 1
         syncDeviceTopologyDomain()
     }
@@ -1260,42 +1240,15 @@ final class AppModel {
     }
 
     func updateAgentUsageCapabilities(deviceID: String, agents: [AgentsListResponseAgentInfo]) {
-        if deviceAgents[deviceID] != agents {
-            deviceAgents[deviceID] = agents
-        }
-        let supported = Set(agents.filter(\.usageSupported).map(\.agentID))
-        if deviceUsageSupportedAgents[deviceID] != supported {
-            deviceUsageSupportedAgents[deviceID] = supported
-        }
-        deviceAgentMetadataLoaded.insert(deviceID)
+        kernel.workspaceSyncEngine.updateAgentUsageCapabilities(deviceID: deviceID, agents: agents)
     }
 
     func recordAgentUsageSupport(deviceID: String, agentID: String, supported: Bool) {
-        var set = deviceUsageSupportedAgents[deviceID] ?? []
-        if supported {
-            set.insert(agentID)
-        } else {
-            set.remove(agentID)
-        }
-        if deviceUsageSupportedAgents[deviceID] != set {
-            deviceUsageSupportedAgents[deviceID] = set
-        }
-        deviceAgentMetadataLoaded.insert(deviceID)
+        kernel.workspaceSyncEngine.recordAgentUsageSupport(deviceID: deviceID, agentID: agentID, supported: supported)
     }
 
     func ensureAgentUsageCapabilities(deviceID: String) async {
-        guard !deviceAgentMetadataLoaded.contains(deviceID),
-              let dev = devices.first(where: { $0.id == deviceID }),
-              isDeviceAccessible(dev)
-        else { return }
-        do {
-            let resp = try await tunnels.withAgentsClient(for: deviceID) { client in
-                try await client.list()
-            }
-            updateAgentUsageCapabilities(deviceID: deviceID, agents: resp.agents)
-        } catch {
-            // Leave unknown on transient errors; sheet stays clean without spurious usage section.
-        }
+        await kernel.workspaceSyncEngine.ensureAgentUsageCapabilities(deviceID: deviceID)
     }
 
     /// Unified teardown for unpairing, remote revocation, and confirmed standard-mode fallback.
@@ -1488,89 +1441,15 @@ final class AppModel {
     }
 
     func refreshDeviceSessionsDirect(deviceID: String) async {
-        do {
-            let (sessions, _) = try await tunnels.withAAPSessions(for: deviceID) { sessionsClient in
-                try await sessionsClient.getSessions(summaryOnly: true)
-            }
-            let items = sessions.map { MergedSessionItem(aapSession: $0, deviceID: deviceID) }
-            let projects = Array(Set(items.map(\.cwd).filter { !$0.isEmpty })).sorted()
-            let slice = DeviceSessionSlice(projects: projects, sessions: items)
-            merger.apply(SessionMergeEvent(source: .clientTunnel, deviceID: deviceID, status: "ok", value: slice))
-            seedObservedSessionStates(items)
-            await cache?.saveSessionSlice(slice, deviceID: deviceID)
-            publishMergedSessionsFromMerger(syncLiveActivity: true)
-        } catch {
-            refreshSessionLists()
-        }
+        await kernel.workspaceSyncEngine.refreshDeviceSessionsDirect(deviceID: deviceID)
     }
 
     func renameDevice(deviceID: String, name: String) async throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if var info = deviceInfos[deviceID] {
-            info.deviceName = trimmed
-            info.settings.deviceName = trimmed
-            deviceInfos[deviceID] = info
-        }
-        if isLanDirectDevice(deviceID) {
-            _ = await kernel.lanTopology.updateDirectPeerAppearance(deviceID: deviceID, name: trimmed)
-        } else if isLanRelayedDevice(deviceID) {
-            _ = kernel.lanTopology.patchRelayedPeerAppearance(peerDeviceID: deviceID, name: trimmed)
-        } else {
-            _ = kernel.lanTopology.patchCloudDeviceAppearance(deviceID: deviceID, name: trimmed)
-        }
-        trust.updateDeviceNameHint(deviceID: deviceID, name: trimmed)
-        syncLiveActivity()
-        if !isLanDevice(deviceID) && isSignedIn {
-            _ = try await control.renameDevice(deviceID: deviceID, name: trimmed)
-        }
-        if let dev = devices.first(where: { $0.id == deviceID }), isDeviceAccessible(dev) {
-            if let client = try? await tunnels.deviceClient(for: deviceID) {
-                _ = try? await client.updateSettings(deviceName: trimmed)
-            }
-        }
-        await cache?.saveDevices(devices)
+        try await kernel.workspaceSyncEngine.updateDeviceAppearance(deviceID: deviceID, name: name)
     }
 
     func setDeviceColor(deviceID: String, color: String?) async throws {
-        if var info = deviceInfos[deviceID] {
-            info.deviceColor = color
-            info.settings.deviceColor = color
-            deviceInfos[deviceID] = info
-        }
-        if isLanDirectDevice(deviceID) {
-            _ = await kernel.lanTopology.updateDirectPeerAppearance(
-                deviceID: deviceID,
-                color: color,
-                updateColor: true
-            )
-        } else if isLanRelayedDevice(deviceID) {
-            _ = kernel.lanTopology.patchRelayedPeerAppearance(
-                peerDeviceID: deviceID,
-                updateColor: true,
-                color: color
-            )
-        } else {
-            _ = kernel.lanTopology.patchCloudDeviceAppearance(
-                deviceID: deviceID,
-                updateColor: true,
-                color: color
-            )
-        }
-        syncLiveActivity()
-        if !isLanDevice(deviceID) && isSignedIn {
-            _ = try await control.setDeviceColor(deviceID: deviceID, color: color)
-        }
-        if let dev = devices.first(where: { $0.id == deviceID }), isDeviceAccessible(dev) {
-            // Send explicit `"device_color": null` when clearing color (generated Encodable omits nil).
-            _ = try? await tunnels.invokeWhitelistedUnary(
-                deviceID: deviceID,
-                service: "aa.v3.Device",
-                method: "update_settings",
-                payload: .object(["device_color": color.map(JSONValue.string) ?? .null])
-            )
-        }
-        await cache?.saveDevices(devices)
+        try await kernel.workspaceSyncEngine.updateDeviceAppearance(deviceID: deviceID, updateColor: true, color: color)
     }
 
     func deleteDevice(deviceID: String) async throws {
@@ -1599,161 +1478,19 @@ final class AppModel {
     }
 
     func clearCachedDeviceState(deviceID: String) {
-        projectsStore.clearDevice(deviceID)
-        deviceProjects.removeValue(forKey: deviceID)
-        deviceSortModes.removeValue(forKey: deviceID)
-        deviceScratchRoots.removeValue(forKey: deviceID)
-        deviceInfos.removeValue(forKey: deviceID)
-        devicePairedClientsRevision.removeValue(forKey: deviceID)
-        deviceUsageSupportedAgents.removeValue(forKey: deviceID)
-        deviceAgents.removeValue(forKey: deviceID)
-        deviceAgentMetadataLoaded.remove(deviceID)
         subscriptionUsageStore.invalidateDevice(deviceID)
         sessionNotificationTracker.removeDevice(deviceID)
-        merger.removeDevice(deviceID)
-        publishMergedSessionsFromMerger()
+        kernel.workspaceSyncEngine.clearDeviceState(deviceID: deviceID)
     }
 
     func refreshDeviceMetadata(deviceID: String) async {
-        let boundAccount = accountScope
-        let refreshToken = projectsStore.beginRefresh(deviceID: deviceID)
-        do {
-            let (info, projResp, agentsResp) = try await tunnels.withTunnel(for: deviceID) { pooled in
-                let deviceClient = DeviceClient(pooled.rpc, instance: deviceID)
-                let agentsClient = AgentsClient(pooled.rpc, instance: deviceID)
-                async let infoTask = deviceClient.info()
-                async let projectsTask = deviceClient.listProjects(includeArchived: true)
-                async let agentsTask = agentsClient.list()
-                return (try? await infoTask, try await projectsTask, try? await agentsTask)
-            }
-            guard !boundAccount.isDisposed, projectsStore.isCurrentDeviceLifecycle(refreshToken) else { return }
-            if let info {
-                let watchInfo = DeviceWatchEventDeviceInfo(
-                    deviceID: info.deviceID,
-                    deviceName: info.deviceName,
-                    deviceColor: info.deviceColor,
-                    platform: info.platform,
-                    arch: info.arch,
-                    hostname: info.hostname,
-                    osRelease: info.osRelease,
-                    nodeVersion: info.nodeVersion,
-                    uptimeSeconds: info.uptimeSeconds,
-                    maxRpcFileBytes: info.maxRpcFileBytes,
-                    connectorVersion: info.connectorVersion,
-                    mode: info.mode,
-                    allowMcp: info.allowMcp,
-                    allowLocalMcp: info.allowLocalMcp,
-                    allowCloudMcp: info.allowCloudMcp,
-                    scratchRoot: info.scratchRoot,
-                    settings: info.settings,
-                    lanEndpoints: info.lanEndpoints,
-                    lanRelayEnabled: info.lanRelayEnabled
-                )
-                applyDeviceInfoUpdate(deviceID: deviceID, info: watchInfo, propagateAppearanceToDeviceList: true)
-                if deviceSortModes[deviceID] == .manual {
-                    Task { await self.refreshDeviceSessionsDirect(deviceID: deviceID) }
-                }
-            }
-            if projectsStore.applyRefreshSnapshot(refreshToken, projects: projResp.projects) {
-                syncDeviceProjectsFromStore(deviceID: deviceID)
-            }
-            if let agentsResp {
-                updateAgentUsageCapabilities(deviceID: deviceID, agents: agentsResp.agents)
-            }
-        } catch {
-            // Keep existing metadata on transient offline state.
-        }
-    }
-
-    func applyDeviceInfoUpdate(
-        deviceID: String,
-        info: DeviceWatchEventDeviceInfo,
-        propagateAppearanceToDeviceList: Bool,
-        fromSettingsUpdated: Bool = false
-    ) {
-        let prevRelayEnabled = deviceInfos[deviceID]?.lanRelayEnabled
-        if deviceInfos[deviceID] != info {
-            deviceInfos[deviceID] = info
-        }
-        if deviceScratchRoots[deviceID] != info.scratchRoot {
-            deviceScratchRoots[deviceID] = info.scratchRoot
-        }
-        let parsedMode: SessionSortMode = (info.settings.sortMode == "manual") ? .manual : .recent
-        if deviceSortModes[deviceID] != parsedMode {
-            deviceSortModes[deviceID] = parsedMode
-        }
-        if isLanDirectDevice(deviceID) {
-            let namePatch = info.settings.deviceName ?? info.deviceName
-            let colorPatch = info.deviceColor ?? info.settings.deviceColor
-            let endpointsPatch = info.lanEndpoints
-            Task {
-                _ = await self.kernel.lanTopology.updateDirectPeerAppearance(
-                    deviceID: deviceID,
-                    name: namePatch,
-                    color: colorPatch,
-                    updateColor: true,
-                    endpoints: endpointsPatch
-                )
-            }
-            if fromSettingsUpdated || prevRelayEnabled != info.lanRelayEnabled {
-                Task { await self.refreshLanJumpPeers(hostDeviceID: deviceID) }
-            }
-        } else if isSignedIn,
-                  fromSettingsUpdated,
-                  !isLanDevice(deviceID),
-                  let host = cloudDevices.first(where: { $0.id == deviceID }),
-                  !host.isShared {
-            Task { await self.refreshCloudRelayedPeers(hostDeviceID: deviceID) }
-        }
-        guard propagateAppearanceToDeviceList else { return }
-        if let existing = devices.first(where: { $0.id == deviceID }) {
-            let explicitName = info.settings.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedName = (explicitName?.isEmpty == false ? explicitName : nil)
-                ?? (!info.deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? info.deviceName : nil)
-            let remoteColor = info.deviceColor ?? info.settings.deviceColor
-            let effectiveColor: String?
-            if existing.isShared {
-                remoteSharedDeviceColors[deviceID] = remoteColor
-                effectiveColor = localSharedDeviceColors[deviceID] ?? remoteColor
-            } else {
-                effectiveColor = remoteColor
-            }
-            if existing.name != (resolvedName ?? existing.name) || existing.color != effectiveColor {
-                if isLanRelayedDevice(deviceID) {
-                    _ = kernel.lanTopology.patchRelayedPeerAppearance(
-                        peerDeviceID: deviceID,
-                        name: resolvedName,
-                        updateColor: true,
-                        color: effectiveColor
-                    )
-                } else if !isLanDirectDevice(deviceID) {
-                    let snap = kernel.lanTopology.patchCloudDeviceAppearance(
-                        deviceID: deviceID,
-                        name: resolvedName,
-                        updateColor: true,
-                        color: effectiveColor
-                    )
-                    if isSignedIn {
-                        Task { await self.cache?.saveDevices(snap.cloudDevices) }
-                    }
-                }
-                trust.updateDeviceNameHint(deviceID: deviceID, name: resolvedName ?? existing.name)
-                syncLiveActivity()
-            }
-        }
+        await kernel.workspaceSyncEngine.refreshDeviceMetadata(deviceID: deviceID)
     }
 
     func refreshDevicesOnce() async {
-        devicesError = nil
-        if isSignedIn {
-            startWatchingDevices()
-            refreshSessionLists()
-            Task { await self.refreshCloudRelayedPeers() }
-        }
+        await kernel.workspaceSyncEngine.refreshNow()
         if isLanOnlyMode && !lanDirectDevices.isEmpty {
             await probeAndRefreshAllLanDirectDevices()
         }
-        syncDeviceSessionWatchers(forceRestart: true)
-        refreshAllAccessibleDeviceProjects(force: true)
     }
 }

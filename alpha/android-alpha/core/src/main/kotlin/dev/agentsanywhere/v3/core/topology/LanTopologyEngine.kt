@@ -25,6 +25,7 @@ import dev.agentsanywhere.v3.core.scope.Disposable
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.scope.ScopedKeyedRegistry
+import dev.agentsanywhere.v3.core.scope.ScopedSnapshotHub
 import dev.agentsanywhere.v3.core.security.DeviceTrustConnectionKind
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
@@ -52,11 +53,11 @@ public class LanTopologyEngine(
     private val onDebugLog: ((String) -> Unit)? = null,
 ) {
     private val lock = Any()
-    private val snapshotHub = ScopedTopologyWatcherHub<LanTopologySnapshot>(
+    private val snapshotHub = ScopedSnapshotHub<LanTopologySnapshot>(
         onError = onError,
         revisionOf = { it.revision },
     )
-    private val directEventHub = ScopedTopologyWatcherHub<LanDirectConnectEvent>(onError = onError)
+    private val directEventHub = ScopedSnapshotHub<LanDirectConnectEvent>(onError = onError)
     private val peerScopes = ScopedKeyedRegistry<String>()
     private val cloudLanListUnsupported = LinkedHashSet<String>()
 

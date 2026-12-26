@@ -19,7 +19,7 @@ class ArchitectureRatchetTest {
         private const val NEW_FILE_MAX_LINES = 1000
 
         private val LEGACY_CEILINGS: Map<String, Int> = mapOf(
-            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1775,
+            "app/src/main/java/dev/agentsanywhere/v3/AppState.kt" to 1740,
             "app/src/main/java/dev/agentsanywhere/v3/ui/DeviceSettingsSheet.kt" to 2320,
             "app/src/main/java/dev/agentsanywhere/v3/ui/Sidebar.kt" to 2280,
             "app/src/main/java/dev/agentsanywhere/v3/ui/SettingsSheet.kt" to 2120,
@@ -808,25 +808,34 @@ class ArchitectureRatchetTest {
     fun appKernelAssemblyBoundaryHolds() {
         val androidRoot = resolveAndroidRoot()
         val kernelRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/kernel/AppKernel.kt"
+        val snapshotHubRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/scope/ScopedSnapshotHub.kt"
         val lanEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/topology/LanTopologyEngine.kt"
+        val workspaceEngineRel = "core/src/main/kotlin/dev/agentsanywhere/v3/core/sync/WorkspaceSyncEngine.kt"
         val appStateRel = "app/src/main/java/dev/agentsanywhere/v3/AppState.kt"
         val kernelFile = File(androidRoot, kernelRel)
+        val snapshotHubFile = File(androidRoot, snapshotHubRel)
         val lanEngineFile = File(androidRoot, lanEngineRel)
+        val workspaceEngineFile = File(androidRoot, workspaceEngineRel)
         val appStateFile = File(androidRoot, appStateRel)
         assertTrue(kernelFile.isFile, "Gate 5 requires pure Core AppKernel at $kernelRel")
+        assertTrue(snapshotHubFile.isFile, "Gate 5 (Wave C-3a) requires shared Layer 1 ScopedSnapshotHub at $snapshotHubRel")
         assertTrue(lanEngineFile.isFile, "Gate 5 (Wave C-2) requires pure Core LanTopologyEngine at $lanEngineRel")
+        assertTrue(workspaceEngineFile.isFile, "Gate 5 (Wave C-3a) requires pure Core WorkspaceSyncEngine at $workspaceEngineRel")
         assertTrue(appStateFile.isFile, "Expected AppState.kt at $appStateRel")
 
-        val retiredLegacyLanFiles = listOf(
+        val retiredLegacyShellFiles = listOf(
             "app/src/main/java/dev/agentsanywhere/v3/topology/LanTopologyHost.kt",
             "app/src/main/java/dev/agentsanywhere/v3/topology/AppStateLanTopologyHost.kt",
             "app/src/main/java/dev/agentsanywhere/v3/topology/LanTopologyController.kt",
             "app/src/main/java/dev/agentsanywhere/v3/topology/ScopedLanDeviceRouteResolver.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/sync/WorkspaceSyncHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/sync/AppStateWorkspaceSyncHost.kt",
+            "app/src/main/java/dev/agentsanywhere/v3/sync/WorkspaceSyncController.kt",
         )
-        for (retired in retiredLegacyLanFiles) {
+        for (retired in retiredLegacyShellFiles) {
             assertTrue(
                 !File(androidRoot, retired).exists(),
-                "Gate 5 (Wave C-2): retired shell LAN file must not reappear: $retired",
+                "Gate 5 (Wave C-2/C-3a): retired shell file must not reappear: $retired",
             )
         }
 
@@ -843,19 +852,23 @@ class ArchitectureRatchetTest {
         val mountCallRegex = Regex("""\b(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
         val mountDeclRegex = Regex("""\bfun\s+(?:mountPeripheralServices|mountCoreDomainServices)\s*\(""")
         val forbiddenShellDomainInstantiationRegex = Regex(
-            """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncService|ConversationSyncService)\s*\(""",
+            """\b(?:mountPeripheralServices|mountCoreDomainServices|AccountSessionService|DeviceTopologyService|LanTopologyEngine|WorkspaceSyncEngine|WorkspaceSyncService|ConversationSyncService|DeviceProjectsStore|DeviceProjectMutationCoordinator|SessionMetaMutationCoordinator)\s*\(""",
         )
-        val forbiddenRetiredShellLanDeclRegex = Regex(
-            """\b(?:class|interface)\s+(?:LanTopologyController|LanTopologyHost|AppStateLanTopologyHost)\b""",
+        val forbiddenRetiredShellDeclRegex = Regex(
+            """\b(?:class|interface)\s+(?:LanTopologyController|LanTopologyHost|AppStateLanTopologyHost|WorkspaceSyncController|WorkspaceSyncHost|AppStateWorkspaceSyncHost|ScopedTopologyWatcherHub)\b""",
         )
 
         val violations = mutableListOf<String>()
         var observedKernelPeripheralsMount = false
         var observedKernelDomainsMount = false
         var observedKernelLanTopologyMount = false
+        var observedKernelWorkspaceSyncEngineMount = false
+        var observedLanUsesSnapshotHub = false
+        var observedWorkspaceUsesSnapshotHub = false
         var observedAppStateKernelConstruction = false
         var observedHostBindAccountResources = false
         var observedLanTopologyWatch = false
+        var observedWorkspaceSyncWatch = false
 
         for (file in allProdFiles) {
             val rel = file.relativeTo(androidRoot).invariantSeparatorsPath
@@ -866,7 +879,16 @@ class ArchitectureRatchetTest {
                 if (stripped.contains("val lanTopology: LanTopologyEngine") && stripped.contains("LanTopologyEngine(")) {
                     observedKernelLanTopologyMount = true
                 }
+                if (stripped.contains("val workspaceSyncEngine: WorkspaceSyncEngine") && stripped.contains("WorkspaceSyncEngine(")) {
+                    observedKernelWorkspaceSyncEngineMount = true
+                }
                 continue
+            }
+            if (rel == lanEngineRel && stripped.contains("ScopedSnapshotHub<")) {
+                observedLanUsesSnapshotHub = true
+            }
+            if (rel == workspaceEngineRel && stripped.contains("ScopedSnapshotHub<")) {
+                observedWorkspaceUsesSnapshotHub = true
             }
             if (rel == appStateRel && stripped.contains("AppKernel(")) {
                 observedAppStateKernelConstruction = true
@@ -879,26 +901,29 @@ class ArchitectureRatchetTest {
             if (rel.startsWith("app/src/main/") && stripped.contains("kernel.lanTopology.watch(")) {
                 observedLanTopologyWatch = true
             }
+            if (rel.startsWith("app/src/main/") && stripped.contains("kernel.workspaceSyncEngine.watch(")) {
+                observedWorkspaceSyncWatch = true
+            }
 
             // Remove function declarations so helper files defining `fun mountPeripheralServices(` don't false-positive.
             val withoutMountDecls = stripped.replace(mountDeclRegex, "")
             if (mountCallRegex.containsMatchIn(withoutMountDecls)) {
                 violations += "$rel: forbidden direct mountPeripheralServices/mountCoreDomainServices call — AppKernel.kt is the sole production assembly root"
             }
+            if (forbiddenRetiredShellDeclRegex.containsMatchIn(stripped)) {
+                violations += "$rel: forbidden reintroduction of retired shell controller/host or duplicate watcher hub — use AppKernel / ScopedSnapshotHub"
+            }
             if (rel.startsWith("app/src/main/")) {
                 if (forbiddenShellDomainInstantiationRegex.containsMatchIn(stripped)) {
-                    violations += "$rel: forbidden direct Core domain/service assembly inside :app shell — delegate to AppKernel"
-                }
-                if (forbiddenRetiredShellLanDeclRegex.containsMatchIn(stripped)) {
-                    violations += "$rel: forbidden reintroduction of retired shell LAN controller/host — use AppKernel.lanTopology"
+                    violations += "$rel: forbidden direct Core domain/engine/store assembly inside :app shell — delegate to AppKernel"
                 }
             }
         }
 
         val appStateCeiling = LEGACY_CEILINGS.getValue(appStateRel)
         assertTrue(
-            appStateCeiling <= 1775,
-            "Gate 5 (Wave C-2) requires AppState.kt ceiling ($appStateCeiling) <= 1775 (down from 1798 -> 1790)",
+            appStateCeiling <= 1740,
+            "Gate 5 (Wave C-3a) requires AppState.kt ceiling ($appStateCeiling) <= 1740 (down from 1798 -> 1790 -> 1775)",
         )
         val appStateLines = appStateFile.useLines { it.count() }
         if (appStateLines > appStateCeiling) {
@@ -906,8 +931,15 @@ class ArchitectureRatchetTest {
         }
 
         assertTrue(
-            observedKernelPeripheralsMount && observedKernelDomainsMount && observedKernelLanTopologyMount,
-            "Gate 5 must observe AppKernel.kt mounting peripherals, core domains, and lanTopology: LanTopologyEngine (non-vacuous check)",
+            observedKernelPeripheralsMount &&
+                observedKernelDomainsMount &&
+                observedKernelLanTopologyMount &&
+                observedKernelWorkspaceSyncEngineMount,
+            "Gate 5 must observe AppKernel.kt mounting peripherals, core domains, lanTopology, and workspaceSyncEngine (non-vacuous check)",
+        )
+        assertTrue(
+            observedLanUsesSnapshotHub && observedWorkspaceUsesSnapshotHub,
+            "Gate 5 (Wave C-3a) must observe both LanTopologyEngine and WorkspaceSyncEngine using shared ScopedSnapshotHub<...> (non-vacuous check)",
         )
         assertTrue(
             observedAppStateKernelConstruction,
@@ -920,6 +952,10 @@ class ArchitectureRatchetTest {
         assertTrue(
             observedLanTopologyWatch,
             "Gate 5 (Wave C-2) must observe Android shell subscribing to kernel.lanTopology.watch(...) (non-vacuous check)",
+        )
+        assertTrue(
+            observedWorkspaceSyncWatch,
+            "Gate 5 (Wave C-3a) must observe Android shell subscribing to kernel.workspaceSyncEngine.watch(...) (non-vacuous check)",
         )
         assertTrue(
             violations.isEmpty(),

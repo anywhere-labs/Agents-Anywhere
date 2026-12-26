@@ -9,7 +9,6 @@ import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.config.ClientConfigKeys
-import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
@@ -69,17 +68,8 @@ internal class AppStateAccountLifecycleHost(
         LiveKeepAliveService.stop(state.app)
         state.bridgeCoordinator.cancelAllActiveStreams()
         state.kernel.lanTopology.hydratePersistedPeers(takeSinglePrimary = false)
-        state.devicesLoaded = false
-        state.devicesError = null
-        state.deviceInfoById = emptyMap()
-        state.deviceUsageSupportedAgents = emptyMap()
-        state.deviceAgentMetadataLoaded = emptySet()
+        state.kernel.workspaceSyncEngine.resetForAccountScopeRotation(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
         state.sharedDeviceColors = emptyMap()
-        state.projectsStore.switchAccount(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.resetAll()
-        state.sortModeByDevice = emptyMap()
-        state.encryptedConnectionErrorByDevice = emptyMap()
         state.dismissedNormalFallbackIds = emptySet()
         state.manualNormalFallbackDeviceId = null
         state.unpairConfirmDeviceId = null
@@ -89,7 +79,6 @@ internal class AppStateAccountLifecycleHost(
         state.notifySharedActivity = false
         state.kernel.lanTopology.clearCloudLanListUnsupported()
         state.trustStoreRevision += 1
-        state.mergeState = SessionMerge.createState()
         state.destination = PrimaryDestination.NewSession()
         state.appScope.launch { state.notificationService.dismissLiveActivity() }
         state.publishPushRuntimeSnapshot()
@@ -104,8 +93,7 @@ internal class AppStateAccountLifecycleHost(
     override fun onEnterCloudPendingWorkspace(accountScope: Scope) {
         state.kernel.unbindAccountConfig()
         state.bridgeCoordinator.cancelAllActiveStreams()
-        state.devicesLoaded = false
-        state.devicesError = null
+        state.kernel.workspaceSyncEngine.setDevicesLoaded(false, null)
         state.recomputeUnifiedDevices(notifyWebViews = false)
         state.publishPushRuntimeSnapshot()
     }
@@ -129,15 +117,7 @@ internal class AppStateAccountLifecycleHost(
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
         state.observeSubscriptionUsageStore()
-        state.deviceInfoById = emptyMap()
-        state.deviceUsageSupportedAgents = emptyMap()
-        state.deviceAgentMetadataLoaded = emptySet()
         state.sharedDeviceColors = state.loadSharedDeviceColors()
-        state.projectsStore.switchAccount(accountKey)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.resetAll()
-        state.sortModeByDevice = emptyMap()
-        state.encryptedConnectionErrorByDevice = emptyMap()
         state.dismissedNormalFallbackIds = emptySet()
         state.manualNormalFallbackDeviceId = null
         state.unpairConfirmDeviceId = null
@@ -171,7 +151,7 @@ internal class AppStateAccountLifecycleHost(
             state.trustStoreRevision += 1
             if (cachedDevices.isNotEmpty() && !state.devicesLoaded && state.cloudDevices.isEmpty()) {
                 state.kernel.lanTopology.setCloudDevices(cachedDevices)
-                state.mergeState = SessionMerge.createState(slices)
+                state.kernel.workspaceSyncEngine.hydrateCachedSessions(slices)
             }
         }
 
@@ -188,9 +168,6 @@ internal class AppStateAccountLifecycleHost(
     }
 
     override fun onEnterLanWorkspace(accountScope: Scope) {
-        state.projectsStore.switchAccount(AppState.LAN_ONLY_CACHE_SCOPE)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.resetAll()
         val resources = state.kernel.bindAccountResources(
             accountId = null,
             accountScopeKey = AppState.LAN_ONLY_CACHE_SCOPE,
@@ -211,11 +188,10 @@ internal class AppStateAccountLifecycleHost(
         state.wireMainBridge()
 
         state.kernel.lanTopology.hydratePersistedPeers(takeSinglePrimary = true)
-        state.devicesLoaded = true
-        state.devicesError = null
+        state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
         if (state.devices.isNotEmpty()) {
             val slices = state.cache.allSessionSlices(state.devices.map { it.id })
-            state.mergeState = SessionMerge.createState(slices)
+            state.kernel.workspaceSyncEngine.hydrateCachedSessions(slices)
         }
         state.connectAllLanDirectPeers(forceRefresh = false)
         state.publishPushRuntimeSnapshot()

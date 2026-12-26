@@ -6,7 +6,6 @@ import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
-import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.topology.LanDirectConnectEvent
 import dev.agentsanywhere.v3.core.topology.LanTopologySnapshot
@@ -35,7 +34,7 @@ internal class LanUiActions(
             if (state.lanTopologySnapshot.revision <= next.revision) {
                 val prevDevices = state.lanTopologySnapshot.unifiedDevices
                 state.lanTopologySnapshot = next
-                if (state.lanOnlyMode && !state.isSignedInCloud) state.devicesLoaded = true
+                if (state.lanOnlyMode && !state.isSignedInCloud) state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
                 if (next.unifiedDevices != prevDevices) {
                     state.publishPushRuntimeSnapshot()
                 }
@@ -49,7 +48,7 @@ internal class LanUiActions(
         val prev = state.devices
         val next = state.kernel.lanTopology.recomputeUnifiedDevices()
         applySnapshot(next)
-        if (state.lanOnlyMode && !state.isSignedInCloud) state.devicesLoaded = true
+        if (state.lanOnlyMode && !state.isSignedInCloud) state.kernel.workspaceSyncEngine.setDevicesLoaded(true, null)
         val changed = next.unifiedDevices != prev
         if (notifyWebViews && changed) {
             state.pushDevicesToActiveWebViews()
@@ -131,7 +130,7 @@ internal class LanUiActions(
         for (id in cleared.removedDeviceIds) {
             state.cleanupRemovedDevice(id)
         }
-        state.mergeState = SessionMerge.createState()
+        state.kernel.workspaceSyncEngine.clearMergeState()
         state.destination = PrimaryDestination.NewSession()
     }
 
@@ -204,7 +203,7 @@ internal class LanUiActions(
         when (event) {
             is LanDirectConnectEvent.Connected -> {
                 val peerId = event.peerDeviceId
-                state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - peerId
+                state.kernel.workspaceSyncEngine.setEncryptedConnectionError(peerId, null)
                 state.syncDeviceWatchers(forceRebuild = false)
                 val targetScope = state.accountScope
                 state.launchInAccountScope(targetScope) { state.refreshDeviceProjects(peerId) }

@@ -8,7 +8,6 @@ import dev.agentsanywhere.v3.core.generated.DeviceClient
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
-import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.mesh.ScopedMeshCallRpc
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
@@ -198,20 +197,14 @@ internal class DeviceTopologyCoordinator(
         }
         val retainedIds = state.devices.map { it.id }.toSet()
         // Record blocked downgrade state on cold snapshot so inline error banners stay aligned with modal dialog.
-        var nextErrMap = state.encryptedConnectionErrorByDevice.filterKeys { it in retainedIds }
-        for (dev in nextList) {
-            if (isDeviceNormalDowngraded(dev)) {
-                nextErrMap = nextErrMap + (dev.id to AppState.NORMAL_DOWNGRADE_BLOCKED_MSG)
+        val downgradedErrors = buildMap<String, String> {
+            for (dev in nextList) {
+                if (isDeviceNormalDowngraded(dev)) {
+                    put(dev.id, AppState.NORMAL_DOWNGRADE_BLOCKED_MSG)
+                }
             }
         }
-
-        state.mergeState = SessionMerge.retainDevices(state.mergeState, retainedIds)
-        state.projectsStore.retainDevices(state.currentProjectAccountScope(), retainedIds)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.retainDevices(retainedIds)
-        state.deviceInfoById = state.deviceInfoById.filterKeys { it in retainedIds }
-        state.sortModeByDevice = state.sortModeByDevice.filterKeys { it in retainedIds }
-        state.encryptedConnectionErrorByDevice = nextErrMap
+        state.kernel.workspaceSyncEngine.retainDevices(retainedIds, downgradedErrors)
 
         state.syncDeviceWatchers(forceRebuild = false)
         state.refreshAllDeviceProjects()
@@ -278,18 +271,9 @@ internal class DeviceTopologyCoordinator(
             state.currentAccountConfig.set(ClientConfigKeys.workspaceSharedDeviceColors, nextColors)
         }
         state.localConfigService.scoped("${dev.agentsanywhere.v3.settings.AndroidConfigKeys.SCOPED_PICKER_USAGE_PREFIX}$deviceId", state.appScope).clearScoped()
-        state.deviceInfoById = state.deviceInfoById - deviceId
-        state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents - deviceId
-        state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded - deviceId
-        state.projectsStore.removeDevice(state.currentProjectAccountScope(), deviceId)
-        state.projectsByDevice = state.projectsStore.snapshotMap()
-        state.sessionMetaMutations.onDeviceRemoved(deviceId)
-        state.sortModeByDevice = state.sortModeByDevice - deviceId
-        state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - deviceId
         state.activatedEncryptedDevices.remove(deviceId)
         state.subscriptionUsageStore.invalidateDevice(deviceId)
-        state.mergeState = SessionMerge.removeDevice(state.mergeState, deviceId)
-        state.removeSessionSliceAsync(deviceId)
+        state.kernel.workspaceSyncEngine.clearDeviceState(deviceId)
         if (state.deviceSettingsRequest?.deviceId == deviceId) {
             state.closeDeviceSettingsSheet()
         }
@@ -305,24 +289,10 @@ internal class DeviceTopologyCoordinator(
     }
 
     private fun syncTrustHintsAndAppearance(list: List<ListDevicesResponseDeviceRecord>) {
-        var nextInfoMap = state.deviceInfoById
         for (dev in list) {
             state.updateTrustNameHintAsync(dev.id, dev.name)
-            val currentInfo = nextInfoMap[dev.id]
-            if (currentInfo != null) {
-                val patched = currentInfo.patchAppearance(
-                    name = dev.name,
-                    hasColorPatch = true,
-                    color = dev.color,
-                )
-                if (patched !== currentInfo) {
-                    nextInfoMap = nextInfoMap + (dev.id to patched)
-                }
-            }
         }
-        if (nextInfoMap !== state.deviceInfoById) {
-            state.deviceInfoById = nextInfoMap
-        }
+        state.kernel.workspaceSyncEngine.syncDeviceInfoAppearance(list)
     }
 
     private fun applyDeviceTransition(
@@ -343,13 +313,8 @@ internal class DeviceTopologyCoordinator(
         if (transition.wentOffline) {
             state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
-            state.sessionMetaMutations.onDeviceDisconnected(id)
-            state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
-            state.deviceInfoById[id]?.let { existing ->
-                state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())
-            }
             // Preserve cached sessions read-only while marking slice offline & stale.
-            state.mergeState = SessionMerge.markDeviceOffline(state.mergeState, id)
+            state.kernel.workspaceSyncEngine.markDeviceOffline(id)
             state.notifyConversationDeviceWentOffline(id)
         }
 
@@ -357,16 +322,7 @@ internal class DeviceTopologyCoordinator(
             // E2EE zero-plaintext-residue redline: close tunnel and purge all cached plaintext data.
             state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
-            state.deviceInfoById = state.deviceInfoById - id
-            state.deviceUsageSupportedAgents = state.deviceUsageSupportedAgents - id
-            state.deviceAgentMetadataLoaded = state.deviceAgentMetadataLoaded - id
-            state.projectsStore.removeDevice(state.currentProjectAccountScope(), id)
-            state.projectsByDevice = state.projectsStore.snapshotMap()
-            state.sessionMetaMutations.onDeviceRemoved(id)
-            state.sortModeByDevice = state.sortModeByDevice - id
-            state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
-            state.mergeState = SessionMerge.removeDevice(state.mergeState, id)
-            state.removeSessionSliceAsync(id)
+            state.kernel.workspaceSyncEngine.clearDeviceState(id)
             val conv = state.destination as? PrimaryDestination.Conversation
             if (conv?.deviceId == id) {
                 state.stopConversationWatch(clearState = true)
@@ -381,19 +337,17 @@ internal class DeviceTopologyCoordinator(
         if (transition.switchedToNormal) {
             state.disposeDeviceScope(id)
             invalidateTunnelOnIo(state.tunnelPool, id)
-            state.sessionMetaMutations.onDeviceDisconnected(id)
+            state.kernel.workspaceSyncEngine.onDeviceDisconnected(id)
             if (hasTrust) {
                 // Anti-downgrade invariant: NEVER silently downgrade a pinned E2EE device to plaintext!
                 state.dismissedNormalFallbackIds = state.dismissedNormalFallbackIds - id
-                state.encryptedConnectionErrorByDevice =
-                    state.encryptedConnectionErrorByDevice + (id to AppState.NORMAL_DOWNGRADE_BLOCKED_MSG)
-                val existingInfo = state.deviceInfoById[id] ?: CachedDeviceInfoState()
-                state.deviceInfoById = state.deviceInfoById + (
-                    id to existingInfo.withError(
+                state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, AppState.NORMAL_DOWNGRADE_BLOCKED_MSG)
+                state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing ->
+                    (existing ?: CachedDeviceInfoState()).withError(
                         PairingErrorCode.E2E_REQUIRED_LOCALLY.wire,
                         AppState.NORMAL_DOWNGRADE_BLOCKED_MSG,
                     )
-                )
+                }
                 val conv = state.destination as? PrimaryDestination.Conversation
                 if (conv?.deviceId == id) {
                     state.stopConversationWatch(clearState = false)
@@ -404,19 +358,15 @@ internal class DeviceTopologyCoordinator(
                     state.replayCurrentRouteToMain()
                 }
             } else {
-                state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
-                state.deviceInfoById[id]?.let { existing ->
-                    state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())
-                }
+                state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
+                state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing -> existing?.clearError() }
             }
         }
 
         if (transition.shouldAutoReconnectEncrypted) {
             state.clearDeviceWatchUnsupported(id)
-            state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
-            state.deviceInfoById[id]?.let { existing ->
-                state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())
-            }
+            state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
+            state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing -> existing?.clearError() }
             val accountScope = state.accountScope
             launchOn(accountScope) {
                 val ok = try {
@@ -426,13 +376,12 @@ internal class DeviceTopologyCoordinator(
                     throw e
                 } catch (err: PairingException) {
                     if (!accountScope.isDisposed && err.code != PairingErrorCode.TUNNEL_REVOKED) {
-                        state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice + (id to err.message)
+                        state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, err.message)
                     }
                     false
                 } catch (err: Throwable) {
                     if (!accountScope.isDisposed) {
-                        state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice +
-                            (id to (err.message ?: "重连加密设备失败"))
+                        state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, err.message ?: "重连加密设备失败")
                     }
                     false
                 }
@@ -449,10 +398,8 @@ internal class DeviceTopologyCoordinator(
 
         if (transition.shouldRefreshNormalOnline && !skipNormalRefresh) {
             state.clearDeviceWatchUnsupported(id)
-            state.encryptedConnectionErrorByDevice = state.encryptedConnectionErrorByDevice - id
-            state.deviceInfoById[id]?.let { existing ->
-                state.deviceInfoById = state.deviceInfoById + (id to existing.clearError())
-            }
+            state.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, null)
+            state.kernel.workspaceSyncEngine.patchDeviceInfo(id) { existing -> existing?.clearError() }
             val accountScope = state.accountScope
             launchOn(accountScope) {
                 state.refreshDeviceProjects(id)

@@ -107,7 +107,7 @@ internal class AppStateConversationRuntimeHost(
         next: AapSession,
         isSnapshot: Boolean,
     ) {
-        state.sessionMetaMutations.recordActiveSessionWatchUpdate(
+        state.kernel.workspaceSyncEngine.recordActiveSessionWatchUpdate(
             deviceId = deviceId,
             previous = previous,
             next = next,
@@ -204,9 +204,7 @@ internal class AppStateConversationActionHost(
         if (!state.debugDemoActive) state.telemetry.recordFeatureUsed(feature)
     }
     override fun prependSessionAndPersist(deviceId: String, session: AapSession, previewTitle: String?) {
-        val summary = SessionMerge.fromAapSession(deviceId, session)
-        state.mergeState = SessionMerge.prependSession(state.mergeState, summary, previewTitle = previewTitle)
-        state.scheduleSlicePersist(deviceId)
+        state.kernel.workspaceSyncEngine.prependSession(deviceId, session, previewTitle = previewTitle)
     }
     override fun openConversation(deviceId: String, sessionId: String) {
         state.openConversation(deviceId, sessionId)
