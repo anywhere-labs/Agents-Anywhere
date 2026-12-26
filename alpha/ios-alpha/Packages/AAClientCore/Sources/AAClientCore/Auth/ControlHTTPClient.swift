@@ -339,12 +339,13 @@ public struct ControlHTTPClient: Sendable {
         )
     }
 
-    public func refresh(refreshToken: String) async throws -> AuthTokenResponse {
+    public func refresh(refreshToken: String, scope: Scope? = nil) async throws -> AuthTokenResponse {
         struct Body: Encodable { let refresh_token: String }
         return try await requestJSON(
             method: "POST",
             path: "/auth/refresh",
             body: Body(refresh_token: refreshToken),
+            scope: scope,
             as: AuthTokenResponse.self
         )
     }

@@ -251,6 +251,7 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     private let totalBytes: Int
     private let intervalMs: Int64
     private let nowMs: Clock
+    private let ownerScope: Scope
     private let send: SendHandler
     private let startedAtMs: Int64
 
@@ -262,14 +263,17 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     private var inFlight: Bool = false
     private var stopped: Bool = false
     private var activeTask: Task<Void, Never>?
+    private var detachAbort: Disposable?
 
     public convenience init(
+        ownerScope: Scope,
         totalBytes: Int,
         clock: any ClockService,
         intervalMs: Int64 = 1000,
         send: @escaping SendHandler
     ) {
         self.init(
+            ownerScope: ownerScope,
             totalBytes: totalBytes,
             intervalMs: intervalMs,
             nowMs: { clock.monotonicMs() },
@@ -278,18 +282,27 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
     }
 
     public init(
+        ownerScope: Scope,
         totalBytes: Int,
         intervalMs: Int64 = 1000,
         nowMs: @escaping Clock,
         send: @escaping SendHandler
     ) {
         self.totalBytes = max(0, totalBytes)
+        self.ownerScope = ownerScope
         self.intervalMs = max(50, intervalMs)
         self.nowMs = nowMs
         self.send = send
         let start = nowMs()
         self.startedAtMs = start
         self.lastEmitAtMs = start
+        self.detachAbort = ownerScope.onAbort { [weak self] in
+            self?.stop()
+        }
+    }
+
+    deinit {
+        detachAbort?()
     }
 
     @discardableResult
@@ -323,7 +336,10 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
         stopped = true
         let task = activeTask
         activeTask = nil
+        let detach = detachAbort
+        detachAbort = nil
         lock.unlock()
+        detach?()
         task?.cancel()
     }
 
@@ -369,13 +385,17 @@ public final class ThrottledDriveUploadProgressReporter: @unchecked Sendable {
         inFlight = true
         let send = self.send
 
-        let task = Task { [weak self] in
+        guard let task = try? ownerScope.launch({ [weak self] in
             defer { self?.finishSend() }
             do {
                 try await send(payload)
             } catch {
                 // Progress reporting errors are silently ignored and never break the upload.
             }
+        }) else {
+            inFlight = false
+            lock.unlock()
+            return false
         }
         activeTask = task
         lock.unlock()
@@ -440,9 +460,11 @@ public actor AttachmentTransferService {
     private let tunnels: DeviceTunnelPool
     private let httpService: any HttpService
     private let clock: any ClockService
+    private let ownerScope: Scope
     private let inlineMaxBytes: Int
 
     public init(
+        ownerScope: Scope,
         auth: AuthSession,
         tunnels: DeviceTunnelPool,
         httpService: any HttpService,
@@ -453,6 +475,7 @@ public actor AttachmentTransferService {
         self.tunnels = tunnels
         self.httpService = httpService
         self.clock = clock
+        self.ownerScope = ownerScope
         self.inlineMaxBytes = inlineMaxBytes
     }
 
@@ -480,13 +503,15 @@ public actor AttachmentTransferService {
 
     private func makeProgressReporter(fileID: String, totalBytes: Int) -> ThrottledDriveUploadProgressReporter {
         let auth = self.auth
-        return ThrottledDriveUploadProgressReporter(totalBytes: totalBytes, clock: clock) { payload in
+        let scope = self.ownerScope
+        return ThrottledDriveUploadProgressReporter(ownerScope: scope, totalBytes: totalBytes, clock: clock) { payload in
             let body = try JSONEncoder().encode(payload)
             _ = try await auth.authenticatedProxyRequest(
                 method: "POST",
                 relativePath: "/drive/uploads/\(fileID)/progress",
                 headers: ["Content-Type": "application/json", "Accept": "application/json"],
-                body: body
+                body: body,
+                scope: scope
             )
         }
     }
@@ -499,14 +524,19 @@ public actor AttachmentTransferService {
             error: summary
         )
         let auth = self.auth
-        // Run in an unstructured task so cancellation of the caller's upload Task still notifies the server.
-        await Task.detached(priority: .utility) {
+        let scope = self.ownerScope
+        // Run in an ownerScope child task so cancellation of the caller's upload Task still notifies the server,
+        // while disposal of `ownerScope` (e.g. account sign-out) cancels cleanly with zero leaks.
+        if let task = try? scope.launch(priority: .utility, {
             _ = try? await auth.authenticatedProxyRequest(
                 method: "DELETE",
                 relativePath: relativePath,
-                headers: ["Accept": "application/json"]
+                headers: ["Accept": "application/json"],
+                scope: scope
             )
-        }.value
+        }) {
+            await task.value
+        }
     }
 
     public func upload(
@@ -601,7 +631,7 @@ public actor AttachmentTransferService {
                 onBytesSent: { sent, _ in
                     reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
                 },
-                scope: nil
+                scope: ownerScope
             )
             reporter.stop()
             guard putResp.isSuccessful else {
@@ -707,7 +737,7 @@ public actor AttachmentTransferService {
                 onBytesSent: { sent, _ in
                     reporter.report(sentBytes: Int(max(0, sent)), phase: .uploading)
                 },
-                scope: nil
+                scope: ownerScope
             )
             reporter.stop()
             guard putResp.isSuccessful else {

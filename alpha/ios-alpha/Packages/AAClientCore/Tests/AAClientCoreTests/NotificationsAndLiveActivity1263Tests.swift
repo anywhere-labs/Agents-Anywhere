@@ -1219,7 +1219,7 @@ struct NotificationsAndLiveActivity1263Tests {
     @Test("LiveActivityPushToStartCoordinator manages registration, rotation, pref sync, dismissal, sign-out & 404 degradation")
     func pushToStartCoordinatorLifecycle() async {
         let registrar = MockPushToStartRegistrar()
-        let coordinator = LiveActivityPushToStartCoordinator(registrar: registrar)
+        let coordinator = LiveActivityPushToStartCoordinator(ownerScope: Scope.root("test-push-to-start-1263"), registrar: registrar)
 
         let baseInput = LiveActivityPushToStartSyncInput(
             isSignedIn: true,

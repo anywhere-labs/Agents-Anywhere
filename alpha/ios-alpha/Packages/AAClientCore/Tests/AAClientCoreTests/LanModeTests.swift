@@ -913,6 +913,7 @@ struct LanModeTests {
             }
         }
         let pool = DeviceTunnelPool(
+            ownerScope: Scope.root("test-lan-relayed"),
             issuer: DummyIssuer(),
             trust: trust,
             identity: identity,

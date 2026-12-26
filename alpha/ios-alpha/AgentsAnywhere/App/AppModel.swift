@@ -653,12 +653,12 @@ final class AppModel {
         let lanStore = LanDeviceStore(store: secrets)
         let lanPairing = LanPairingCoordinator(httpService: lanHttpService, clock: clock, identity: identity, trust: trust, lanStore: lanStore)
         let auth = (try? AuthSession.fromScope(appScope, identity: identity, fallbackStore: secrets))
-            ?? AuthSession(store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: LegacySecretStoreAdapter(store: secrets))
+            ?? AuthSession(ownerScope: appScope, store: secrets, identity: identity, httpService: httpService, clock: clock, secretStoreService: LegacySecretStoreAdapter(store: secrets))
         let accountSessionService = AccountSessionService(appScope: appScope, auth: auth, clock: clock)
-        let control = ControlPlaneClient(auth: auth, clock: clock) { [accountSessionService] forceRefresh in
+        let control = ControlPlaneClient(ownerScope: appScope, auth: auth, clock: clock) { [accountSessionService] forceRefresh in
             try await accountSessionService.validAccessToken(forceRefresh: forceRefresh)
         }
-        let tunnels = DeviceTunnelPool(issuer: control, trust: trust, identity: identity, lanHttpService: lanHttpService, clock: clock)
+        let tunnels = DeviceTunnelPool(ownerScope: appScope, issuer: control, trust: trust, identity: identity, lanHttpService: lanHttpService, clock: clock)
         let deviceTopologyService = DeviceTopologyService(appScope: appScope, accountSession: accountSessionService) { tunnels.deviceRPC(for: $0) }
         let deviceTrustService = DeviceTrustService(trustStore: trust)
         let workspaceSyncService = WorkspaceSyncService(appScope: appScope, accountSession: accountSessionService, deviceTopology: deviceTopologyService, clock: clock)
@@ -672,15 +672,15 @@ final class AppModel {
         )
         let notificationDedup = SharedNotificationEventDedup(clock: clock)
         let liveActivity = LiveActivityCoordinator(auth: auth, appScope: appScope, eventDedup: notificationDedup)
-        let telemetry = Self.makeTelemetryReporter(auth: auth, config: localConfigService, clock: clock)
+        let telemetry = Self.makeTelemetryReporter(ownerScope: appScope, auth: auth, config: localConfigService, clock: clock)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = LocalConfigAppUpdatePreferencesStore(config: localConfigService)
         let updateChecker = AppUpdateChecker(
+            ownerScope: appScope,
             currentVersion: currentVersion,
             preferences: updatePrefs,
             httpService: httpService,
-            clock: clock,
-            alphaOnly: AppChannelConfig.current.isAlpha
+            clock: clock, alphaOnly: AppChannelConfig.current.isAlpha
         )
         let initialAllowPrerelease = AppChannelConfig.current.isAlpha
             ? true
@@ -699,7 +699,7 @@ final class AppModel {
         self.httpService = httpService
         self.clockService = clock
         self.interruptTracker = SessionInterruptTracker(clock: clock)
-        self.subscriptionUsageStore = SubscriptionUsageStore(clock: clock)
+        self.subscriptionUsageStore = SubscriptionUsageStore(ownerScope: appScope, clock: clock)
         self.identity = identity
         self.trust = trust
         self.lanStore = lanStore

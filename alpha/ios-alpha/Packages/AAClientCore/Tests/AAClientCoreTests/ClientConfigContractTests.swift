@@ -725,6 +725,341 @@ struct ClientConfigContractTests {
         #expect(storage.writeCount == 0)
         await appScope.dispose()
     }
+
+    @Test("Stress 1: Partial mid-migration storage crash leaves schema_version uncommitted and recovers cleanly on reboot")
+    func stressCrashRecoveryMidMigrationRecoversOnReboot() async throws {
+        let backing = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                "aa.v3.appearance": .string("dark"),
+                "aa.v3.chatDetail": .string("compact"),
+                "aa.v3.pushEnabled": .bool(false),
+            ],
+        ])
+
+        // Simulate OS kill / storage drop after persisting 1 migrated key, BEFORE `__config.schema_version`.
+        let crashingStorage = CrashAfterNWritesKvStorage(backing: backing, maxWrites: 1)
+        let boot1Scope = Scope.root("crash-boot1")
+        let boot1Config = LocalConfigService(
+            storage: crashingStorage,
+            appScope: boot1Scope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await boot1Config.hydrate()
+        await boot1Scope.dispose()
+
+        #expect(
+            backing.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == nil,
+            "Interrupted mid-migration crash must leave __config.schema_version uncommitted on disk"
+        )
+
+        // Cold reboot with healthy storage over same backing map -> idempotent v0->v1 finishes cleanly.
+        let boot2Scope = Scope.root("crash-boot2")
+        let boot2Config = LocalConfigService(
+            storage: backing,
+            appScope: boot2Scope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await boot2Config.hydrate()
+
+        #expect(boot2Config.schemaVersion(for: .device) == 1)
+        #expect(
+            backing.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(1)
+        )
+        #expect(boot2Config.get(ClientConfigKeys.uiAppearance) == "dark")
+        #expect(boot2Config.get(ClientConfigKeys.chatDetail) == "compact")
+        #expect(boot2Config.get(ClientConfigKeys.notificationsPushEnabled) == false)
+        // Legacy keys remain intact for safe downgrade.
+        #expect(backing.rawValue(namespace: LocalConfigService.deviceNamespace, key: "aa.v3.appearance") == .string("dark"))
+        await boot2Scope.dispose()
+    }
+
+    @Test("Stress 2: Rapid account A/B switching concurrent with async hydrate has zero cross-account contamination")
+    func stressRapidAccountSwitchingConcurrentWithAsyncHydrate() async throws {
+        let backing = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                LocalConfigService.schemaVersionKey: .int64(1),
+            ],
+            LocalConfigService.accountNamespace("acct-a"): [
+                LocalConfigService.schemaVersionKey: .int64(1),
+                ClientConfigKeys.workspaceSharedDeviceColors.id: .stringMap(["dev-1": "coral"]),
+                ClientConfigKeys.notificationsSharedActivity.id: .bool(true),
+            ],
+            LocalConfigService.accountNamespace("acct-b"): [
+                LocalConfigService.schemaVersionKey: .int64(1),
+                ClientConfigKeys.workspaceSharedDeviceColors.id: .stringMap(["dev-2": "teal"]),
+                ClientConfigKeys.notificationsSharedActivity.id: .bool(false),
+            ],
+        ])
+
+        let gateA = SimpleAsyncGate()
+        let gatedStorage = GatedAsyncOnlyKvStorage(
+            backing: backing,
+            gatedNamespace: LocalConfigService.accountNamespace("acct-a"),
+            gate: gateA
+        )
+
+        let appScope = Scope.root("rapid-switch")
+        let config = LocalConfigService(
+            storage: gatedStorage,
+            appScope: appScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await config.hydrate()
+
+        let scopeA = try appScope.fork("account:a")
+        let viewA = config.bindAccountScope(accountID: "acct-a", accountScope: scopeA)
+        let hydrateATask = Task { await config.hydrateAccount("acct-a") }
+        await gateA.waitUntilEntered()
+
+        // Switch A -> B while A's async hydrate is suspended in flight.
+        await scopeA.dispose()
+        let scopeB = try appScope.fork("account:b")
+        let viewB = config.bindAccountScope(accountID: "acct-b", accountScope: scopeB)
+        await config.hydrateAccount("acct-b")
+
+        // Release A's late load and attempt stale writes on disposed viewA.
+        await gateA.release()
+        await hydrateATask.value
+        viewA.set(ClientConfigKeys.workspaceSharedDeviceColors, ["dev-evil": "crimson"])
+        viewA.set(ClientConfigKeys.notificationsSharedActivity, true)
+
+        #expect(config.currentAccountID == "acct-b")
+        #expect(viewB.get(ClientConfigKeys.workspaceSharedDeviceColors) == ["dev-2": "teal"])
+        #expect(viewB.get(ClientConfigKeys.notificationsSharedActivity) == false)
+        #expect(config.get(ClientConfigKeys.workspaceSharedDeviceColors) == ["dev-2": "teal"])
+
+        // Switch back to A -> retains A's true persisted state with zero stale writes.
+        await scopeB.dispose()
+        let scopeA2 = try appScope.fork("account:a2")
+        let viewA2 = config.bindAccountScope(accountID: "acct-a", accountScope: scopeA2)
+        #expect(viewA2.get(ClientConfigKeys.workspaceSharedDeviceColors) == ["dev-1": "coral"])
+        #expect(viewA2.get(ClientConfigKeys.notificationsSharedActivity) == true)
+
+        await appScope.dispose()
+    }
+
+    @Test("Stress 3: Higher-version downgrade (__config.schema_version = 99) + write-back preserves unknown future keys")
+    func stressHigherVersionDowngradeAndWriteBackPreservesFutureKeys() async {
+        let storage = InMemoryKvStorage(initialData: [
+            LocalConfigService.deviceNamespace: [
+                LocalConfigService.schemaVersionKey: .int64(99),
+                "future.v99_flag": .bool(true),
+                "future.v99_blob": .string("keep-across-downgrade"),
+                ClientConfigKeys.chatDetail.id: .string("compact"),
+            ],
+        ])
+
+        let scope1 = Scope.root("downgrade-wb-1")
+        let config1 = LocalConfigService(
+            storage: storage,
+            appScope: scope1,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await config1.hydrate()
+        #expect(config1.schemaVersion(for: .device) == 99)
+        #expect(storage.writeCount == 0)
+
+        config1.set(ClientConfigKeys.uiAppearance, "dark")
+        config1.set(ClientConfigKeys.chatDetail, "verbose")
+        await scope1.dispose()
+
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: LocalConfigService.schemaVersionKey) == .int64(99))
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: "future.v99_flag") == .bool(true))
+        #expect(storage.rawValue(namespace: LocalConfigService.deviceNamespace, key: "future.v99_blob") == .string("keep-across-downgrade"))
+
+        let scope2 = Scope.root("downgrade-wb-2")
+        let config2 = LocalConfigService(
+            storage: storage,
+            appScope: scope2,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await config2.hydrate()
+        #expect(config2.schemaVersion(for: .device) == 99)
+        #expect(config2.get(ClientConfigKeys.uiAppearance) == "dark")
+        #expect(config2.get(ClientConfigKeys.chatDetail) == "verbose")
+        await scope2.dispose()
+    }
+
+    @Test("Stress 4: Repeated hydrateSync() and async hydrate() calls are strictly idempotent")
+    func stressRepeatedHydrateCallsAreIdempotent() async {
+        let migrationRuns = LockedCounter()
+        let watcherHits = LockedCounter()
+        let customMigration = ConfigMigration(fromVersion: 0, toVersion: 1, scope: .device) { tx in
+            migrationRuns.increment()
+            tx.setIfAbsent(ClientConfigKeys.chatDetail.id, .string("compact"))
+        }
+        let storage = InMemoryKvStorage()
+        let appScope = Scope.root("idempotent-hydrate")
+        let config = LocalConfigService(
+            storage: storage,
+            appScope: appScope,
+            migrations: [customMigration]
+        )
+
+        config.hydrateSync()
+        _ = config.watch(ClientConfigKeys.chatDetail, scope: appScope) { _ in watcherHits.increment() }
+        await config.flush()
+        let writesAfterInitial = storage.writeCount
+
+        for _ in 0..<5 {
+            config.hydrateSync()
+            await config.hydrate()
+        }
+        await config.flush()
+
+        #expect(migrationRuns.value == 1)
+        #expect(config.schemaVersion(for: .device) == 1)
+        #expect(config.get(ClientConfigKeys.chatDetail) == "compact")
+        #expect(watcherHits.value == 0)
+        #expect(storage.writeCount == writesAfterInitial)
+        await appScope.dispose()
+    }
+
+    @Test("Stress 5: Detached cold-process reader (extension parity) matches main-process canonical writes 100%")
+    func stressColdProcessExtensionReaderParity() async throws {
+        let sharedStorage = InMemoryKvStorage()
+
+        // Process 1 (Main App): writes canonical device + account notification preferences.
+        let mainScope = Scope.root("main-app")
+        let mainConfig = LocalConfigService(
+            storage: sharedStorage,
+            appScope: mainScope,
+            migrations: ClientConfigMigrations.standardV0ToV1(platform: "ios")
+        )
+        await mainConfig.hydrate()
+        let acctScope = try mainScope.fork("account:u-ext")
+        let acctView = mainConfig.bindAccountScope(accountID: "https://cloud.example::u-ext", accountScope: acctScope)
+
+        mainConfig.set(ClientConfigKeys.notificationsPushEnabled, false)
+        mainConfig.set(ClientConfigKeys.notificationsOnApproval, false)
+        mainConfig.set(ClientConfigKeys.notificationsOnQuestion, true)
+        mainConfig.set(ClientConfigKeys.notificationsQuestionSound, false)
+        mainConfig.set(ClientConfigKeys.notificationsOnComplete, false)
+        mainConfig.set(ClientConfigKeys.notificationsOnError, true)
+        mainConfig.set(ClientConfigKeys.notificationsSound, false)
+        mainConfig.set(ClientConfigKeys.notificationsOnlyWhenBackground(platform: "ios"), true)
+        acctView.set(ClientConfigKeys.notificationsSharedActivity, true)
+        await mainConfig.flush()
+
+        // Process 2 (Detached cold extension reader without Scope.root): reads exact same SSOT.
+        let coldReader = LocalConfigService(storage: sharedStorage, appScope: nil)
+        coldReader.hydrateSync()
+        #expect(coldReader.get(ClientConfigKeys.notificationsPushEnabled) == false)
+        #expect(coldReader.get(ClientConfigKeys.notificationsOnApproval) == false)
+        #expect(coldReader.get(ClientConfigKeys.notificationsOnQuestion) == true)
+        #expect(coldReader.get(ClientConfigKeys.notificationsQuestionSound) == false)
+        #expect(coldReader.get(ClientConfigKeys.notificationsOnComplete) == false)
+        #expect(coldReader.get(ClientConfigKeys.notificationsOnError) == true)
+        #expect(coldReader.get(ClientConfigKeys.notificationsSound) == false)
+        #expect(coldReader.get(ClientConfigKeys.notificationsOnlyWhenBackground(platform: "ios")) == true)
+
+        await mainScope.dispose()
+    }
+}
+
+private final class CrashAfterNWritesKvStorage: KvStorageService, @unchecked Sendable {
+    private let backing: InMemoryKvStorage
+    private let maxWrites: Int
+    private let lock = NSLock()
+    private var writes = 0
+
+    init(backing: InMemoryKvStorage, maxWrites: Int) {
+        self.backing = backing
+        self.maxWrites = maxWrites
+    }
+
+    func loadAllSync(namespace: String) -> [String: KvValue]? {
+        backing.loadAllSync(namespace: namespace)
+    }
+
+    func loadAll(namespace: String) async -> [String: KvValue] {
+        await backing.loadAll(namespace: namespace)
+    }
+
+    func set(namespace: String, key: String, value: KvValue) async {
+        let allow: Bool = lock.withLock {
+            if writes >= maxWrites { return false }
+            writes += 1
+            return true
+        }
+        if allow {
+            await backing.set(namespace: namespace, key: key, value: value)
+        }
+    }
+
+    func remove(namespace: String, key: String) async {
+        let allow: Bool = lock.withLock { writes < maxWrites }
+        if allow {
+            await backing.remove(namespace: namespace, key: key)
+        }
+    }
+
+    func flush(namespace: String?) async {}
+}
+
+private actor SimpleAsyncGate {
+    private var entered = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func markEntered() {
+        entered = true
+        let w = enteredWaiters
+        enteredWaiters.removeAll()
+        w.forEach { $0.resume() }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredWaiters.append($0) }
+    }
+
+    func waitForRelease() async {
+        if released { return }
+        await withCheckedContinuation { releaseWaiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        let w = releaseWaiters
+        releaseWaiters.removeAll()
+        w.forEach { $0.resume() }
+    }
+}
+
+private final class GatedAsyncOnlyKvStorage: KvStorageService, @unchecked Sendable {
+    private let backing: InMemoryKvStorage
+    private let gatedNamespace: String
+    private let gate: SimpleAsyncGate
+
+    init(backing: InMemoryKvStorage, gatedNamespace: String, gate: SimpleAsyncGate) {
+        self.backing = backing
+        self.gatedNamespace = gatedNamespace
+        self.gate = gate
+    }
+
+    func loadAllSync(namespace: String) -> [String: KvValue]? { nil }
+
+    func loadAll(namespace: String) async -> [String: KvValue] {
+        if namespace == gatedNamespace {
+            await gate.markEntered()
+            await gate.waitForRelease()
+        }
+        return await backing.loadAll(namespace: namespace)
+    }
+
+    func set(namespace: String, key: String, value: KvValue) async {
+        await backing.set(namespace: namespace, key: key, value: value)
+    }
+
+    func remove(namespace: String, key: String) async {
+        await backing.remove(namespace: namespace, key: key)
+    }
+
+    func flush(namespace: String?) async {
+        await backing.flush(namespace: namespace)
+    }
 }
 
 private final class AsyncOnlyKvStorage: KvStorageService, @unchecked Sendable {

@@ -16,6 +16,8 @@ package dev.agentsanywhere.v3.core.telemetry
 import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
+import dev.agentsanywhere.v3.core.scope.Scope
+import dev.agentsanywhere.v3.core.scope.ScopedTaskSlot
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
 import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.services.ClockService
@@ -28,16 +30,9 @@ import io.github.t4wefan.meshcall.UnauthenticatedException
 import io.github.t4wefan.meshcall.UnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -450,6 +445,7 @@ class TelemetryReporter(
     private val anonIdProvider: (Long) -> String,
     private val httpService: HttpService,
     private val clock: ClockService,
+    private val ownerScope: Scope,
     private val channelProvider: () -> String = { resolveTelemetryChannel(AppChannelConfig.current.channel) },
     private val platform: String = "android",
     private val appVersionProvider: () -> String = { "unknown" },
@@ -473,10 +469,13 @@ class TelemetryReporter(
     private val buffer = LinkedHashMap<String, MutableBucket>()
     private val flushMutex = Mutex()
     private val lastActiveRecordedAtMs = AtomicLong(Long.MIN_VALUE)
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val periodicSlot = ScopedTaskSlot()
 
-    @Volatile private var periodicJob: Job? = null
     @Volatile private var stopped: Boolean = false
+
+    init {
+        ownerScope.onAbort { stop() }
+    }
 
     /** Returns `true` only when neither environment opt-out nor user preference disables telemetry. */
     fun isEffectivelyEnabled(): Boolean {
@@ -499,12 +498,12 @@ class TelemetryReporter(
 
     /** Starts periodic background flushing if [flushIntervalMs] > 0. Safe to call multiple times. */
     fun start() {
-        if (stopped || flushIntervalMs <= 0L) return
-        if (periodicJob?.isActive == true) return
-        periodicJob = scope.launch {
-            while (isActive && !stopped) {
-                delay(flushIntervalMs)
-                if (stopped) break
+        if (stopped || ownerScope.isDisposed || flushIntervalMs <= 0L) return
+        if (periodicSlot.isActive) return
+        periodicSlot.replace(ownerScope, "telemetry-flush", dispatcher = ioDispatcher) { slotScope ->
+            while (!stopped && !slotScope.isDisposed) {
+                clock.sleep(flushIntervalMs, slotScope)
+                if (stopped || slotScope.isDisposed) break
                 flushNow()
             }
         }
@@ -513,8 +512,7 @@ class TelemetryReporter(
     /** Stops periodic flushing. */
     fun stop() {
         stopped = true
-        periodicJob?.cancel()
-        periodicJob = null
+        periodicSlot.clear()
     }
 
     /** Records a deduped `client.active` heartbeat (at most once per [activeDedupWindowMs] unless [force]). */
@@ -614,10 +612,13 @@ class TelemetryReporter(
         enqueue("agent.turn_sent", dims, 1)
     }
 
-    /** Triggers a non-blocking flush on the internal IO scope. */
+    /** Triggers a non-blocking flush on the owner Scope's IO dispatcher. */
     fun flushAsync() {
-        scope.launch {
-            flushNow()
+        if (ownerScope.isDisposed) return
+        runCatching {
+            ownerScope.launch(ioDispatcher) {
+                flushNow()
+            }
         }
     }
 
@@ -626,6 +627,7 @@ class TelemetryReporter(
      * Never throws; silently returns `false` on opt-out, unconfigured server URL, 404/422/5xx, or offline.
      */
     suspend fun flushNow(): Boolean = flushMutex.withLock {
+        if (ownerScope.isDisposed) return@withLock false
         if (!isEffectivelyEnabled()) {
             clearBuffer()
             return@withLock false
@@ -700,6 +702,7 @@ class TelemetryReporter(
                     body = bodyJson.toByteArray(Charsets.UTF_8),
                     timeoutMs = TELEMETRY_DEFAULT_TIMEOUT_MS,
                 ),
+                scope = ownerScope,
             )
             val ok = response.isSuccessful
             if (!ok) {

@@ -229,6 +229,7 @@ public actor AppUpdateChecker {
     private let preferences: any AppUpdatePreferencesStore
     private let fetchAtom: FetchAtomHandler
     private let now: Clock
+    private let ownerScope: Scope
     private let periodicInterval: TimeInterval
     private let alphaOnly: Bool
 
@@ -239,6 +240,7 @@ public actor AppUpdateChecker {
     private var inFlightNewlyIgnoredVersions: Set<String> = []
 
     public init(
+        ownerScope: Scope,
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
@@ -248,6 +250,7 @@ public actor AppUpdateChecker {
         alphaOnly: Bool = AppChannelConfig.current.isAlpha
     ) {
         self.init(
+            ownerScope: ownerScope,
             currentVersion: currentVersion,
             atomFeedURL: atomFeedURL,
             preferences: preferences,
@@ -255,12 +258,13 @@ public actor AppUpdateChecker {
             alphaOnly: alphaOnly,
             now: { clock.nowDate() },
             fetchAtom: { url in
-                try await Self.fetchAtom(url, via: httpService)
+                try await Self.fetchAtom(url, via: httpService, scope: ownerScope)
             }
         )
     }
 
     public init(
+        ownerScope: Scope,
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
@@ -270,6 +274,7 @@ public actor AppUpdateChecker {
         fetchAtom: @escaping FetchAtomHandler
     ) {
         self.init(
+            ownerScope: ownerScope,
             currentVersion: currentVersion,
             atomFeedURL: atomFeedURL,
             preferences: preferences,
@@ -281,6 +286,7 @@ public actor AppUpdateChecker {
     }
 
     public init(
+        ownerScope: Scope,
         currentVersion: String,
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = LocalConfigAppUpdatePreferencesStore(),
@@ -293,6 +299,7 @@ public actor AppUpdateChecker {
         self.currentVersion = trimmedVersion
         self.atomFeedURL = atomFeedURL
         self.preferences = preferences
+        self.ownerScope = ownerScope
         self.periodicInterval = periodicInterval
         self.alphaOnly = alphaOnly
         self.now = now
@@ -347,6 +354,8 @@ public actor AppUpdateChecker {
             return state
         }
 
+        guard !ownerScope.isDisposed else { return state }
+
         let previousStatus = state.status
         let previousRelease = state.latestRelease
         let previousIgnored = state.isIgnored
@@ -366,8 +375,22 @@ public actor AppUpdateChecker {
             )
         }
 
-        let task = Task<AppUpdateState, Never> { [self] in
-            await self.performCheck(previousRelease: previousRelease)
+        guard let task = try? ownerScope.launchValue({ [self] in
+            await self.performCheck(previousStatus: previousStatus, previousRelease: previousRelease)
+        }) else {
+            if state.status == .checking {
+                state = AppUpdateState(
+                    currentVersion: state.currentVersion,
+                    status: previousStatus,
+                    latestRelease: previousRelease,
+                    allowPrerelease: state.allowPrerelease,
+                    ignoredVersions: state.ignoredVersions,
+                    isIgnored: previousIgnored,
+                    lastCheckedAt: state.lastCheckedAt,
+                    errorMessage: nil
+                )
+            }
+            return state
         }
         inFlightTask = task
         _ = await task.value
@@ -481,12 +504,34 @@ public actor AppUpdateChecker {
 
     // MARK: - Internal
 
+    private func restoreAfterCancellation(previousStatus: AppUpdateStatus, previousRelease: GitHubReleaseEntry?) -> AppUpdateState {
+        if state.status == .checking {
+            let liveRelease = resolvedLiveRelease(fallback: state.latestRelease ?? previousRelease)
+            let liveIgnored = isReleaseIgnored(liveRelease, ignoredVersions: state.ignoredVersions)
+            state = AppUpdateState(
+                currentVersion: state.currentVersion,
+                status: previousStatus,
+                latestRelease: liveRelease,
+                allowPrerelease: state.allowPrerelease,
+                ignoredVersions: state.ignoredVersions,
+                isIgnored: liveIgnored,
+                lastCheckedAt: state.lastCheckedAt,
+                errorMessage: nil
+            )
+        }
+        return state
+    }
+
     private func performCheck(
+        previousStatus: AppUpdateStatus,
         previousRelease: GitHubReleaseEntry?
     ) async -> AppUpdateState {
         let checkedAt = now()
         do {
             let data = try await fetchAtom(atomFeedURL)
+            guard !ownerScope.isDisposed && !Task.isCancelled else {
+                return restoreAfterCancellation(previousStatus: previousStatus, previousRelease: previousRelease)
+            }
             if data.count > Self.maxAtomBodyBytes {
                 throw AppUpdateError.responseTooLarge(data.count)
             }
@@ -508,6 +553,9 @@ public actor AppUpdateChecker {
             )
             return state
         } catch {
+            if ownerScope.isDisposed || Task.isCancelled {
+                return restoreAfterCancellation(previousStatus: previousStatus, previousRelease: previousRelease)
+            }
             // Always re-evaluate cached/fallback release strictly against LIVE user preferences
             // (`state.allowPrerelease` and `state.ignoredVersions`) so toggling prereleases off or
             // ignoring a version while a check is in flight is NEVER undone by failure recovery.
@@ -664,14 +712,14 @@ public actor AppUpdateChecker {
         return trimmed.lowercased()
     }
 
-    private static func fetchAtom(_ url: URL, via httpService: any HttpService) async throws -> Data {
+    private static func fetchAtom(_ url: URL, via httpService: any HttpService, scope: Scope) async throws -> Data {
         let req = HttpRequest(
             method: "GET",
             url: url.absoluteString,
             headers: ["Accept": "application/atom+xml, application/xml, text/xml, */*"],
             timeoutMs: 12_000
         )
-        let response = try await httpService.request(req)
+        let response = try await httpService.request(req, scope: scope)
         guard response.isSuccessful else {
             throw AppUpdateError.httpStatus(response.status)
         }

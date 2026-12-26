@@ -316,8 +316,16 @@ internal final class DependencyWatcher: @unchecked Sendable {
     }
 }
 
+private struct ManagedTaskHandle: Sendable {
+    let cancel: @Sendable () -> Void
+    let awaitCompletion: @Sendable () async -> Void
+}
+
 /// Cordis-Lite hierarchical lifecycle container & strongly typed lexical DI scope for Swift 6.
 public final class Scope: @unchecked Sendable {
+    /// Pre-completed no-op `Task` returned by scope-owned async loaders when short-circuiting.
+    public static let completedTask: Task<Void, Never> = Task {}
+
     public let name: String
     public let parent: Scope?
     private let onError: ErrorHandler?
@@ -327,7 +335,7 @@ public final class Scope: @unchecked Sendable {
     private var children: [Scope] = []
     private var abortListeners: [(UInt64, @Sendable () -> Void)] = []
     private var effects: [EffectRecord] = []
-    private var launchedTasks: [UInt64: Task<Void, Never>] = [:]
+    private var launchedTasks: [UInt64: ManagedTaskHandle] = [:]
     private var activeTaskLatches: [UInt64: AsyncLatch] = [:]
     private var services: [UInt64: ServiceBinding] = [:]
     private var ownedBindings: [ServiceBinding] = []
@@ -402,9 +410,18 @@ public final class Scope: @unchecked Sendable {
         }
     }
 
+    private func removeLaunchedTask(_ id: UInt64) {
+        lock.withLock {
+            _ = launchedTasks.removeValue(forKey: id)
+        }
+    }
+
     /// Launches a child `Task` automatically cancelled and awaited when this scope disposes.
     @discardableResult
-    public func launch(_ operation: @escaping @Sendable () async -> Void) throws -> Task<Void, Never> {
+    public func launch(
+        priority: TaskPriority? = nil,
+        _ operation: @escaping @Sendable () async -> Void
+    ) throws -> Task<Void, Never> {
         if parent?.isDisposed == true {
             throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
         }
@@ -413,14 +430,148 @@ public final class Scope: @unchecked Sendable {
             guard _state == .active else {
                 throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
             }
-            let task = Task { [weak self] in
+            let task = Task(priority: priority) { [weak self] in
                 await operation()
-                self?.lock.withLock {
-                    _ = self?.launchedTasks.removeValue(forKey: id)
+                self?.removeLaunchedTask(id)
+            }
+            launchedTasks[id] = ManagedTaskHandle(
+                cancel: { task.cancel() },
+                awaitCompletion: { _ = await task.value }
+            )
+            return task
+        }
+    }
+
+    /// Launches a `@MainActor` child `Task` automatically cancelled and awaited when this scope disposes.
+    @discardableResult
+    public func launchMainActor(
+        priority: TaskPriority? = nil,
+        _ operation: @escaping @MainActor () async -> Void
+    ) throws -> Task<Void, Never> {
+        if parent?.isDisposed == true {
+            throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+        }
+        let id = taskIdCounter.next()
+        return try lock.withLock {
+            guard _state == .active else {
+                throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+            }
+            let task = Task(priority: priority) { @MainActor [weak self] in
+                await operation()
+                self?.removeLaunchedTask(id)
+            }
+            launchedTasks[id] = ManagedTaskHandle(
+                cancel: { task.cancel() },
+                awaitCompletion: { _ = await task.value }
+            )
+            return task
+        }
+    }
+
+    /// Launches a value-returning non-throwing `Task` tracked and cancelled by this scope.
+    @discardableResult
+    public func launchValue<T: Sendable>(
+        priority: TaskPriority? = nil,
+        _ operation: @escaping @Sendable () async -> T
+    ) throws -> Task<T, Never> {
+        if parent?.isDisposed == true {
+            throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+        }
+        let id = taskIdCounter.next()
+        return try lock.withLock {
+            guard _state == .active else {
+                throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+            }
+            let task = Task<T, Never>(priority: priority) { [weak self] in
+                let result = await operation()
+                self?.removeLaunchedTask(id)
+                return result
+            }
+            launchedTasks[id] = ManagedTaskHandle(
+                cancel: { task.cancel() },
+                awaitCompletion: { _ = await task.value }
+            )
+            return task
+        }
+    }
+
+    /// Launches a value-returning throwing `Task` tracked and cancelled by this scope.
+    @discardableResult
+    public func launchThrowing<T: Sendable>(
+        priority: TaskPriority? = nil,
+        _ operation: @escaping @Sendable () async throws -> T
+    ) throws -> Task<T, Error> {
+        if parent?.isDisposed == true {
+            throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+        }
+        let id = taskIdCounter.next()
+        return try lock.withLock {
+            guard _state == .active else {
+                throw ScopeError.disposed("Cannot launch task on disposed scope \"\(name)\"")
+            }
+            let task = Task<T, Error>(priority: priority) { [weak self] in
+                defer { self?.removeLaunchedTask(id) }
+                return try await operation()
+            }
+            launchedTasks[id] = ManagedTaskHandle(
+                cancel: { task.cancel() },
+                awaitCompletion: { _ = try? await task.value }
+            )
+            return task
+        }
+    }
+
+    /// Runs `operation` bridged to both caller `Task` cancellation and `self.onAbort`,
+    /// always detaching the abort listener in `defer` (zero listener leaks).
+    public func runCancellable<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if isDisposed {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+        let task = Task<T, Error> {
+            try await operation()
+        }
+        let detachAbort = onAbort {
+            task.cancel()
+        }
+        defer {
+            detachAbort()
+        }
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch {
+            if isDisposed || Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+    }
+
+    /// Schedules a best-effort async cleanup (e.g. closing an evicted socket or cancelling a stream).
+    /// Tracked in `activeTaskLatches` when live so `dispose()` drains it without aborting cleanup;
+    /// still executes cleanly if invoked during or after disposal.
+    public func scheduleCleanup(_ cleanup: @escaping CleanupFn) {
+        let id = taskIdCounter.next()
+        let latch = AsyncLatch()
+        let tracked: Bool = lock.withLock {
+            guard _state == .active && parent?.isDisposed != true else { return false }
+            activeTaskLatches[id] = latch
+            return true
+        }
+        Task { [weak self] in
+            defer {
+                if tracked {
+                    self?.lock.withLock { _ = self?.activeTaskLatches.removeValue(forKey: id) }
+                    latch.signal()
                 }
             }
-            launchedTasks[id] = task
-            return task
+            await self?.runCleanupSafely(cleanup, context: tracked ? "scheduleCleanup" : "scheduleCleanup(disposed)")
         }
     }
 
@@ -575,7 +726,7 @@ public final class Scope: @unchecked Sendable {
     }
 
     private func triggerAbortSubtreeImmediate() {
-        let (listeners, tasksToCancel, childSnapshot): ([(@Sendable () -> Void)], [Task<Void, Never>], [Scope]) =
+        let (listeners, tasksToCancel, childSnapshot): ([(@Sendable () -> Void)], [ManagedTaskHandle], [Scope]) =
             lock.withLock {
                 let l = abortListeners.map { $0.1 }
                 abortListeners.removeAll()
@@ -732,7 +883,7 @@ public final class Scope: @unchecked Sendable {
 
     private func performDispose() async {
         // 1. Fire abort listeners and cancel launched Tasks immediately.
-        let (listeners, tasksToCancel): ([(@Sendable () -> Void)], [Task<Void, Never>]) = lock.withLock {
+        let (listeners, tasksToCancel): ([(@Sendable () -> Void)], [ManagedTaskHandle]) = lock.withLock {
             let l = abortListeners.map { $0.1 }
             abortListeners.removeAll()
             let t = Array(launchedTasks.values)
@@ -771,7 +922,7 @@ public final class Scope: @unchecked Sendable {
 
         // 5. Await cancelled launched tasks and tracked in-flight task() latches.
         for t in tasksToCancel {
-            await t.value
+            await t.awaitCompletion()
         }
         while true {
             let latches = lock.withLock { Array(activeTaskLatches.values) }

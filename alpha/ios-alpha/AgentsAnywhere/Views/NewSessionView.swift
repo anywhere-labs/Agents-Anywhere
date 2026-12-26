@@ -628,6 +628,7 @@ final class NewSessionController {
 
             if !pendingAttachments.isEmpty {
                 let uploader = AttachmentTransferService(
+                    ownerScope: appModel.accountScope,
                     auth: appModel.auth,
                     tunnels: appModel.tunnels,
                     httpService: appModel.httpService,

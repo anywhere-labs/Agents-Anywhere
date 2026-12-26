@@ -77,9 +77,9 @@ public final class ScopedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
             await stream.cancel()
             throw CancellationError()
         }
-        let detachAbort = scope.onAbort { [weak stream] in
+        let detachAbort = scope.onAbort { [weak stream, scope] in
             guard let stream else { return }
-            Task { await stream.cancel() }
+            scope.scheduleCleanup { await stream.cancel() }
         }
         if scope.isDisposed {
             detachAbort()
@@ -112,9 +112,9 @@ public final class ScopedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
             await call.cancel()
             throw CancellationError()
         }
-        let detachAbort = scope.onAbort { [weak call] in
+        let detachAbort = scope.onAbort { [weak call, scope] in
             guard let call else { return }
-            Task {
+            scope.scheduleCleanup {
                 try? await call.closeSend()
                 await call.cancel()
             }
@@ -141,32 +141,7 @@ public final class ScopedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
     private func runScoped<T: Sendable>(
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        if scope.isDisposed {
-            throw CancellationError()
-        }
-        try Task.checkCancellation()
-
-        let task = Task<T, Error> {
-            try await operation()
-        }
-        let detachAbort = scope.onAbort {
-            task.cancel()
-        }
-        defer {
-            detachAbort()
-        }
-        do {
-            return try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        } catch {
-            if scope.isDisposed || Task.isCancelled {
-                throw CancellationError()
-            }
-            throw error
-        }
+        try await scope.runCancellable(operation)
     }
 
     private static func unwrapRedundantScope(

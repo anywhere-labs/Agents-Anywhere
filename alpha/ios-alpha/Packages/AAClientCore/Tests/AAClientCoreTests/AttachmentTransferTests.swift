@@ -208,6 +208,7 @@ private func decodeJSONObject(_ data: Data) throws -> [String: Any] {
     let sendCounter = AtomicInt64(0)
 
     let reporter = ThrottledDriveUploadProgressReporter(
+        ownerScope: Scope.root("test-progress-1"),
         totalBytes: 5_000_000,
         intervalMs: 1000,
         nowMs: { clock.value }
@@ -283,6 +284,7 @@ private func decodeJSONObject(_ data: Data) throws -> [String: Any] {
     let store = RecordedProgressStore()
 
     let reporter = ThrottledDriveUploadProgressReporter(
+        ownerScope: Scope.root("test-progress-2"),
         totalBytes: 2_000_000,
         intervalMs: 1000,
         nowMs: { clock.value }

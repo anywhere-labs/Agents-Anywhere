@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.webkit.WebViewCompat
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.AppChannelConfig
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.HttpService
 import dev.agentsanywhere.v3.core.services.LocalConfigDomain
@@ -37,6 +38,7 @@ class AndroidTelemetryHost(
     config: LocalConfigDomain,
     httpService: HttpService,
     clock: ClockService,
+    ownerScope: Scope,
 ) {
     private val store: TelemetryStore = LocalConfigTelemetryStore(config)
     private val anonIds = RotatingAnonIdProvider(store)
@@ -55,6 +57,7 @@ class AndroidTelemetryHost(
         anonIdProvider = { nowMs -> anonIds.getOrRotate(nowMs) },
         httpService = httpService,
         clock = clock,
+        ownerScope = ownerScope,
         channelProvider = {
             val activeChannel = AppChannelConfig.current.channel.ifBlank { BuildConfig.AA_APP_CHANNEL }
             resolveTelemetryChannel(channel = activeChannel, appVersion = BuildConfig.VERSION_NAME)

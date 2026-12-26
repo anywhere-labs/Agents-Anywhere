@@ -1,17 +1,25 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package dev.agentsanywhere.v3.core.config
 
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.DomainKeys
 import dev.agentsanywhere.v3.core.services.InMemoryKvStorage
+import dev.agentsanywhere.v3.core.services.KvStorageService
 import dev.agentsanywhere.v3.core.services.KvValue
 import dev.agentsanywhere.v3.core.services.PeripheralKeys
 import dev.agentsanywhere.v3.core.services.mountPeripheralServices
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.InMemorySecretStoreService
 import dev.agentsanywhere.v3.core.services.MockHttpService
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -645,6 +653,250 @@ class ClientConfigContractTest {
             safeView.set(ConfigKey.scopedString("api_key_backup"), "leaked")
         }
         assertEquals(0, storage.writeCount)
+        appScope.dispose()
+    }
+
+    @Test
+    fun stressCrashRecoveryWhenStorageWriteFailsMidMigrationRecoversCleanlyOnReboot() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val backing = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    "appearance" to KvValue.StringValue("dark"),
+                    "chat_font_size" to KvValue.StringValue("large"),
+                    "push_enabled" to KvValue.BoolValue(false),
+                ),
+            ),
+        )
+
+        // Simulate I/O failure on the 2nd write during migration flush (after 1st migrated key, before schema_version).
+        val writeAttempts = AtomicInteger(0)
+        val flakyStorage = object : KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue> = backing.loadAllSync(namespace)
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> = backing.loadAll(namespace)
+            override suspend fun set(namespace: String, key: String, value: KvValue) {
+                if (writeAttempts.incrementAndGet() == 2) {
+                    throw IOException("simulated disk full mid-migration")
+                }
+                backing.set(namespace, key, value)
+            }
+            override suspend fun remove(namespace: String, key: String) = backing.remove(namespace, key)
+            override suspend fun flush(namespace: String?) = backing.flush(namespace)
+        }
+
+        val flushErrors = mutableListOf<Throwable>()
+        val boot1Scope = Scope.root("crash-boot1", dispatcher = dispatcher)
+        val boot1Config = LocalConfigService(
+            storage = flakyStorage,
+            appScope = boot1Scope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+            onError = { err, _ -> flushErrors.add(err) },
+        )
+        boot1Config.hydrate()
+        boot1Scope.dispose()
+
+        assertTrue(flushErrors.isNotEmpty(), "Expected IOException callback during failed migration flush")
+        assertNull(
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY),
+            "Failed migration flush MUST NOT persist __config.schema_version = 1",
+        )
+
+        // Cold reboot over same durable storage (now healthy) -> migration re-runs idempotently with 0 data loss.
+        val boot2Scope = Scope.root("crash-boot2", dispatcher = dispatcher)
+        val boot2Config = LocalConfigService(
+            storage = backing,
+            appScope = boot2Scope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        boot2Config.hydrate()
+
+        assertEquals(1, boot2Config.schemaVersion(ConfigScope.Device))
+        assertEquals(
+            KvValue.Int64Value(1L),
+            backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY),
+        )
+        assertEquals("dark", boot2Config.get(ClientConfigKeys.uiAppearance))
+        assertEquals("large", boot2Config.get(ClientConfigKeys.uiChatFontSize))
+        assertEquals(false, boot2Config.get(ClientConfigKeys.notificationsPushEnabled))
+        // Legacy keys preserved for safe downgrade.
+        assertEquals(KvValue.StringValue("dark"), backing.rawValue(LocalConfigService.DEVICE_NAMESPACE, "appearance"))
+        boot2Scope.dispose()
+    }
+
+    @Test
+    fun stressRapidAccountSwitchingConcurrentWithAsyncHydrateHasZeroCrossContamination() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val backing = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    LocalConfigService.SCHEMA_VERSION_KEY to KvValue.Int64Value(1L),
+                ),
+                LocalConfigService.accountNamespace("acct-a") to mapOf(
+                    LocalConfigService.SCHEMA_VERSION_KEY to KvValue.Int64Value(1L),
+                    ClientConfigKeys.workspaceSharedDeviceColors.id to KvValue.StringMapValue(mapOf("dev-1" to "coral")),
+                    ClientConfigKeys.notificationsSharedActivity.id to KvValue.BoolValue(true),
+                ),
+                LocalConfigService.accountNamespace("acct-b") to mapOf(
+                    LocalConfigService.SCHEMA_VERSION_KEY to KvValue.Int64Value(1L),
+                    ClientConfigKeys.workspaceSharedDeviceColors.id to KvValue.StringMapValue(mapOf("dev-2" to "teal")),
+                    ClientConfigKeys.notificationsSharedActivity.id to KvValue.BoolValue(false),
+                ),
+            ),
+        )
+        val gateAEntered = CompletableDeferred<Unit>()
+        val releaseGateA = CompletableDeferred<Unit>()
+        val asyncStorage = object : KvStorageService {
+            override fun loadAllSync(namespace: String): Map<String, KvValue>? = null
+            override suspend fun loadAll(namespace: String): Map<String, KvValue> {
+                if (namespace == LocalConfigService.accountNamespace("acct-a")) {
+                    gateAEntered.complete(Unit)
+                    releaseGateA.await()
+                }
+                return backing.loadAll(namespace)
+            }
+            override suspend fun set(namespace: String, key: String, value: KvValue) = backing.set(namespace, key, value)
+            override suspend fun remove(namespace: String, key: String) = backing.remove(namespace, key)
+            override suspend fun flush(namespace: String?) = backing.flush(namespace)
+        }
+
+        val appScope = Scope.root("rapid-switch", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = asyncStorage,
+            appScope = appScope,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        config.hydrate()
+
+        // Bind A and launch suspended hydrateAccount("acct-a").
+        val scopeA = appScope.fork("account:a", dispatcher = dispatcher)
+        val viewA = config.bindAccountScope("acct-a", scopeA)
+        val hydrateA = async(dispatcher) { config.hydrateAccount("acct-a") }
+        advanceUntilIdle()
+        gateAEntered.await()
+
+        // Rapidly switch A -> B while A's async hydrate is still in flight.
+        scopeA.dispose()
+        val scopeB = appScope.fork("account:b", dispatcher = dispatcher)
+        val viewB = config.bindAccountScope("acct-b", scopeB)
+        config.hydrateAccount("acct-b")
+
+        // Release A's late hydrate and attempt a stale write on disposed viewA.
+        releaseGateA.complete(Unit)
+        hydrateA.await()
+        viewA.set(ClientConfigKeys.workspaceSharedDeviceColors, mapOf("dev-evil" to "crimson"))
+        viewA.set(ClientConfigKeys.notificationsSharedActivity, true)
+
+        // Active account B must remain completely clean.
+        assertEquals("acct-b", config.currentAccountId)
+        assertEquals(mapOf("dev-2" to "teal"), viewB.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(false, viewB.get(ClientConfigKeys.notificationsSharedActivity))
+        assertEquals(mapOf("dev-2" to "teal"), config.get(ClientConfigKeys.workspaceSharedDeviceColors))
+
+        // Switch back to A -> retains A's true persisted state without stale crimson write or B's data.
+        scopeB.dispose()
+        val scopeA2 = appScope.fork("account:a2", dispatcher = dispatcher)
+        val viewA2 = config.bindAccountScope("acct-a", scopeA2)
+        assertEquals(mapOf("dev-1" to "coral"), viewA2.get(ClientConfigKeys.workspaceSharedDeviceColors))
+        assertEquals(true, viewA2.get(ClientConfigKeys.notificationsSharedActivity))
+
+        appScope.dispose()
+    }
+
+    @Test
+    fun stressHigherVersionDowngradeAndWriteBackPreservesUnknownFutureKeys() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storage = InMemoryKvStorage(
+            mapOf(
+                LocalConfigService.DEVICE_NAMESPACE to mapOf(
+                    LocalConfigService.SCHEMA_VERSION_KEY to KvValue.Int64Value(99L),
+                    "future.v99_flag" to KvValue.BoolValue(true),
+                    "future.v99_blob" to KvValue.StringValue("keep-across-downgrade"),
+                    ClientConfigKeys.chatDetail.id to KvValue.StringValue("compact"),
+                ),
+            ),
+        )
+
+        val scope1 = Scope.root("downgrade-wb-1", dispatcher = dispatcher)
+        val config1 = LocalConfigService(
+            storage = storage,
+            appScope = scope1,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        config1.hydrate()
+        assertEquals(99, config1.schemaVersion(ConfigScope.Device))
+        assertEquals(0, storage.writeCount)
+
+        // Perform normal writes on older app version -> must NOT downgrade schema_version or delete v99 keys.
+        config1.set(ClientConfigKeys.uiAppearance, "dark")
+        config1.set(ClientConfigKeys.chatDetail, "verbose")
+        scope1.dispose()
+
+        assertEquals(
+            KvValue.Int64Value(99L),
+            storage.rawValue(LocalConfigService.DEVICE_NAMESPACE, LocalConfigService.SCHEMA_VERSION_KEY),
+        )
+        assertEquals(
+            KvValue.BoolValue(true),
+            storage.rawValue(LocalConfigService.DEVICE_NAMESPACE, "future.v99_flag"),
+        )
+        assertEquals(
+            KvValue.StringValue("keep-across-downgrade"),
+            storage.rawValue(LocalConfigService.DEVICE_NAMESPACE, "future.v99_blob"),
+        )
+
+        // Cold restart still sees version 99, future keys intact, and user writes persisted.
+        val scope2 = Scope.root("downgrade-wb-2", dispatcher = dispatcher)
+        val config2 = LocalConfigService(
+            storage = storage,
+            appScope = scope2,
+            migrations = ClientConfigMigrations.standardV0ToV1(platform = "android"),
+            ioDispatcher = dispatcher,
+        )
+        config2.hydrate()
+        assertEquals(99, config2.schemaVersion(ConfigScope.Device))
+        assertEquals("dark", config2.get(ClientConfigKeys.uiAppearance))
+        assertEquals("verbose", config2.get(ClientConfigKeys.chatDetail))
+        scope2.dispose()
+    }
+
+    @Test
+    fun stressRepeatedHydrateSyncAndAsyncCallsAreStrictlyIdempotent() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val migrationRuns = AtomicInteger(0)
+        val watcherHits = AtomicInteger(0)
+        val customMigration = ConfigMigration(0, 1, ConfigScope.Device) { tx ->
+            migrationRuns.incrementAndGet()
+            tx.setIfAbsent(ClientConfigKeys.chatDetail.id, KvValue.StringValue("compact"))
+        }
+        val storage = InMemoryKvStorage()
+        val appScope = Scope.root("idempotent-hydrate", dispatcher = dispatcher)
+        val config = LocalConfigService(
+            storage = storage,
+            appScope = appScope,
+            migrations = listOf(customMigration),
+            ioDispatcher = dispatcher,
+        )
+
+        config.hydrateSync()
+        config.watch(ClientConfigKeys.chatDetail, appScope) { watcherHits.incrementAndGet() }
+        config.flush()
+        val writesAfterInitial = storage.writeCount
+
+        repeat(5) {
+            config.hydrateSync()
+            config.hydrate()
+        }
+        config.flush()
+
+        assertEquals(1, migrationRuns.get(), "Migration must run strictly once across repeated hydrations")
+        assertEquals(1, config.schemaVersion(ConfigScope.Device))
+        assertEquals("compact", config.get(ClientConfigKeys.chatDetail))
+        assertEquals(0, watcherHits.get(), "Idempotent re-hydration must not emit spurious watcher updates")
+        assertEquals(writesAfterInitial, storage.writeCount, "Idempotent re-hydration must perform 0 extra writes")
         appScope.dispose()
     }
 }

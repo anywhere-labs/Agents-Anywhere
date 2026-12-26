@@ -291,6 +291,7 @@ class DriveUploadProgressTest {
                 override fun monotonicMs(): Long = fakeNow.get()
                 override suspend fun sleep(ms: Long, scope: dev.agentsanywhere.v3.core.scope.Scope?) = Unit
             }
+            val uploadScope = dev.agentsanywhere.v3.core.scope.Scope.root("upload-test", dispatcher = Dispatchers.IO)
             val svc1 = AttachmentTransferService(
                 controlHttp = transport1,
                 tunnels = null,
@@ -299,6 +300,7 @@ class DriveUploadProgressTest {
                     HttpResponse(status = 200, headers = mapOf("ETag" to "\"etag-mobile-1\""))
                 },
                 clock = tickingClock,
+                ownerScope = uploadScope,
                 progressIntervalMs = 50L,
                 chunkSizeBytes = 8 * 1024,
             )
@@ -343,6 +345,7 @@ class DriveUploadProgressTest {
                 tunnels = null,
                 httpService = MockHttpService { HttpResponse(status = 500) },
                 clock = FakeClockService(initialNowMs = 1_000L),
+                ownerScope = uploadScope,
             )
             assertFailsWith<ControlHttpException> {
                 svc2.uploadToDriveFolder("bad.bin", null, ByteArray(16 * 1024), "/")
@@ -371,6 +374,7 @@ class DriveUploadProgressTest {
                 tunnels = null,
                 httpService = OkHttpService(OkHttpClient()),
                 clock = FakeClockService(initialNowMs = 1_000L),
+                ownerScope = uploadScope,
             )
             val job = launch(Dispatchers.IO) {
                 svc3.uploadToDriveFolder("cancel.bin", null, ByteArray(16 * 1024), "/")

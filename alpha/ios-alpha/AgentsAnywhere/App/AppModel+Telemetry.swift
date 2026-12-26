@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 extension AppModel {
     static func makeTelemetryReporter(
+        ownerScope: Scope,
         auth: AuthSession,
         config: any LocalConfigDomain,
         clock: any ClockService
@@ -20,6 +21,7 @@ extension AppModel {
         let systemName = idiom == .pad ? "iPadOS" : "iOS"
         let majorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         return TelemetryReporter(
+            ownerScope: ownerScope,
             preferences: LocalConfigTelemetryPreferencesStore(config: config),
             getServerURL: { [auth] in
                 await auth.serverURL?.absoluteString

@@ -56,26 +56,8 @@ public final class SystemClockService: ClockService, Sendable {
             try await Task.sleep(for: .milliseconds(ms))
             return
         }
-        let task = Task<Void, Error> {
+        try await scope.runCancellable {
             try await Task.sleep(for: .milliseconds(ms))
-        }
-        let detachAbort = scope.onAbort {
-            task.cancel()
-        }
-        defer {
-            detachAbort()
-        }
-        do {
-            try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        } catch {
-            if scope.isDisposed || Task.isCancelled {
-                throw CancellationError()
-            }
-            throw error
         }
     }
 }

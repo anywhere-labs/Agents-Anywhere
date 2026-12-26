@@ -104,6 +104,7 @@ class AccountLifecycleCoordinatorTest {
         val control = ControlPlaneClient(
             auth = auth,
             clock = fakeClock,
+            ownerScope = appScope,
             accessTokenProvider = { force -> accountSessionService.validAccessToken(forceRefresh = force) },
         )
 

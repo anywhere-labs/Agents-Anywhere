@@ -24,7 +24,7 @@ struct ArchitectureRatchetTests {
         "Packages/AAClientCore/Sources/AAClientCore/Composer/ComposerMentions.swift": 1700,
         "AgentsAnywhere/Views/DeviceSettingsSheet.swift": 1650,
         "AgentsAnywhere/Conversation/ConversationChrome.swift": 1620,
-        "Packages/AAClientCore/Sources/AAClientCore/Mesh/DeviceTunnelPool.swift": 1510,
+        "Packages/AAClientCore/Sources/AAClientCore/Mesh/DeviceTunnelPool.swift": 1410,
         "AgentsAnywhere/Conversation/ConversationModel.swift": 1315,
         "AgentsAnywhere/Conversation/Composer/ModelAndThinkingSheet.swift": 1270,
         "AgentsAnywhere/Views/LanConnectSheet.swift": 1250,
@@ -580,6 +580,112 @@ struct ArchitectureRatchetTests {
         #expect(
             violations.isEmpty,
             "iOS Gate 2 (Default-Constructor Bypass Gate) violated:\n\(violations.joined(separator: "\n"))"
+        )
+    }
+
+    private struct ManagedTaskPrimitiveEntry {
+        let file: String
+        let symbol: String
+        let ownerScope: String
+        let cancelMechanism: String
+        let reason: String
+    }
+
+    /// Gate 4 (Unmanaged-Task Gate): `AAClientCore` business files must NEVER spawn raw
+    /// unstructured `Task { ... }`, `Task(...)`, `Task.detached`, `Task<...> { ... }`,
+    /// `DispatchQueue.global`, `Timer.scheduledTimer`, or `DispatchSource.makeTimerSource`
+    /// outside `Scope.swift`.
+    ///
+    /// Rules:
+    /// - Free-text source comments (e.g. `// unmanaged-task-allow`) are NEVER parsed as exemptions.
+    /// - Only the explicit structured registry in this ratchet test is permitted, with mandatory
+    ///   freshness verification and explicit `Scope` binding for any non-`Scope.swift` entry.
+    @Test("Gate 4: AAClientCore unmanaged-task lifecycle gate holds")
+    func coreUnmanagedTaskLifecycleGateHolds() throws {
+        let root = Self.iosProjectRoot()
+        let coreFiles = Self.collectAAClientCoreSwiftFiles(root: root)
+        #expect(coreFiles.count > 40, "Expected > 40 AAClientCore Swift files, found \(coreFiles.count)")
+
+        // Structured registry: 0 business entries allowed; only Cordis-Lite `Scope.swift` itself
+        // owns the underlying Swift `Task` creation primitives.
+        let managedTaskPrimitiveRegistry: [ManagedTaskPrimitiveEntry] = [
+            ManagedTaskPrimitiveEntry(
+                file: "Packages/AAClientCore/Sources/AAClientCore/Scope/Scope.swift",
+                symbol: "Scope.launch / launchValue / launchThrowing / runCancellable / scheduleCleanup / disposeAsync",
+                ownerScope: "Scope (root & forked tree)",
+                cancelMechanism: "Scope.dispose() / Scope.disposeAsync() cancels tracked ManagedTaskHandle entries and fires onAbort",
+                reason: "Authoritative Cordis-Lite lifecycle kernel owning all core Task creation primitives"
+            ),
+        ]
+        let registryByFile = Dictionary(uniqueKeysWithValues: managedTaskPrimitiveRegistry.map { ($0.file, $0) })
+
+        // Matches raw Task creation (`Task {`, `Task(priority:...)`, `Task.detached`, `Task<T, E> {`, `Task<T, E>(...)`)
+        // while excluding Swift type annotations (`-> Task<Void, Never> {`) below.
+        let rawTaskCreationRegex = try NSRegularExpression(
+            pattern: #"(?<![.\w])Task(?:\s*\.detached\b|\s*(?:<[^>\n]+>)?\s*(?:\{|\())"#
+        )
+        let forbiddenTimerQueueRegex = try NSRegularExpression(
+            pattern: #"\b(?:DispatchQueue\.global\b|Timer\.scheduledTimer\b|DispatchSource\.makeTimerSource\b)"#
+        )
+
+        func hasForbiddenTaskOrTimer(in stripped: String) -> Bool {
+            let ns = stripped as NSString
+            let fullRange = NSRange(location: 0, length: ns.length)
+            if forbiddenTimerQueueRegex.firstMatch(in: stripped, range: fullRange) != nil {
+                return true
+            }
+            for match in rawTaskCreationRegex.matches(in: stripped, range: fullRange) {
+                // Skip function return type annotations like `func load(...) -> Task<Void, Never> {`
+                // where the immediately preceding non-whitespace token is `->`.
+                var idx = match.range.location - 1
+                while idx >= 0 {
+                    let ch = ns.character(at: idx)
+                    if ch == 32 || ch == 9 || ch == 10 || ch == 13 { // whitespace
+                        idx -= 1
+                    } else {
+                        break
+                    }
+                }
+                if idx >= 1 && ns.character(at: idx) == 62 && ns.character(at: idx - 1) == 45 { // "->"
+                    continue
+                }
+                return true
+            }
+            return false
+        }
+
+        var violations: [String] = []
+        var matchedRegistryFiles: Set<String> = []
+
+        for (rel, url) in coreFiles {
+            let stripped = Self.stripSwiftComments(try String(contentsOf: url, encoding: .utf8))
+            if hasForbiddenTaskOrTimer(in: stripped) {
+                if let entry = registryByFile[rel] {
+                    matchedRegistryFiles.insert(rel)
+                    if rel != "Packages/AAClientCore/Sources/AAClientCore/Scope/Scope.swift"
+                        && !stripped.contains("Scope")
+                    {
+                        violations.append("\(rel): allowlisted managed task primitive (\(entry.symbol)) must explicitly reference Scope")
+                    }
+                } else {
+                    violations.append(
+                        "\(rel): forbidden unmanaged Task/Task.detached/DispatchQueue.global/Timer inside AAClientCore — launch through injected ownerScope: Scope"
+                    )
+                }
+            }
+        }
+
+        for entry in managedTaskPrimitiveRegistry where !matchedRegistryFiles.contains(entry.file) {
+            violations.append("\(entry.file): stale Gate 4 registry entry (\(entry.symbol)) — remove from registry")
+        }
+
+        #expect(
+            matchedRegistryFiles.contains("Packages/AAClientCore/Sources/AAClientCore/Scope/Scope.swift"),
+            "Gate 4 must observe Scope.swift (non-vacuous check)"
+        )
+        #expect(
+            violations.isEmpty,
+            "iOS Gate 4 (AAClientCore Unmanaged-Task Lifecycle Gate) violated:\n\(violations.joined(separator: "\n"))"
         )
     }
 }

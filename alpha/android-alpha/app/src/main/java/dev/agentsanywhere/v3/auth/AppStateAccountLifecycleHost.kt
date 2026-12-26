@@ -149,6 +149,7 @@ internal class AppStateAccountLifecycleHost(
             tunnels = state.tunnelPool,
             httpService = state.peripheralServices.http,
             clock = state.peripheralServices.clock,
+            ownerScope = accountScope,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
         state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)
@@ -244,6 +245,7 @@ internal class AppStateAccountLifecycleHost(
             tunnels = state.tunnelPool,
             httpService = state.peripheralServices.http,
             clock = state.peripheralServices.clock,
+            ownerScope = accountScope,
             onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
         )
         state.subscriptionUsageStore = state.createSubscriptionUsageStore(state.accountCacheStore)

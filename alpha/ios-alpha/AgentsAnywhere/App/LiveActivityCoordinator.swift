@@ -115,9 +115,11 @@ final class LiveActivityCoordinator {
         eventDedup: SharedNotificationEventDedup
     ) {
         self.auth = auth
-        self.coordinatorScope = try? appScope.fork("live-activity")
+        let pushScope = try? appScope.fork("live-activity")
+        self.coordinatorScope = pushScope
         self.eventDedup = eventDedup
         self.pushToStart = LiveActivityPushToStartCoordinator(
+            ownerScope: pushScope ?? appScope,
             registrar: AuthSessionLiveActivityPushToStartRegistrar(auth: auth)
         )
         adoptExistingActivitiesIfNeeded()

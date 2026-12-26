@@ -965,6 +965,7 @@ final class ConversationModel {
                     isUploadingAttachment = true
                 }
                 let uploader = AttachmentTransferService(
+                    ownerScope: appModel.accountScope,
                     auth: appModel.auth,
                     tunnels: appModel.tunnels,
                     httpService: appModel.httpService,

@@ -295,9 +295,11 @@ public protocol TelemetryHTTPTransport: Sendable {
 /// Platform roots compose this with `URLSessionHttpService.ephemeralAnonymous(...)`.
 public final class HttpServiceTelemetryTransport: TelemetryHTTPTransport, Sendable {
     private let httpService: any HttpService
+    private let scope: Scope?
 
-    public init(httpService: any HttpService) {
+    public init(httpService: any HttpService, scope: Scope? = nil) {
         self.httpService = httpService
+        self.scope = scope
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
@@ -321,7 +323,7 @@ public final class HttpServiceTelemetryTransport: TelemetryHTTPTransport, Sendab
             timeoutMs: timeoutMs,
             followRedirects: false
         )
-        let response = try await httpService.request(httpReq)
+        let response = try await httpService.request(httpReq, scope: scope)
         let urlResp = HTTPURLResponse(
             url: url,
             statusCode: response.status,
@@ -336,6 +338,8 @@ public actor TelemetryReporter {
     private let preferences: any TelemetryPreferencesStore
     private let getServerURL: @Sendable () async -> String?
     private let transport: any TelemetryHTTPTransport
+    private let ownerScope: Scope
+    private let clock: (any ClockService)?
     private let channel: String
     private let platform: String
     private let appVersion: String
@@ -350,10 +354,11 @@ public actor TelemetryReporter {
 
     private var buffer: [String: TelemetryEventItem] = [:]
     private var lastActiveRecordedAt: Date?
-    private var periodicTask: Task<Void, Never>?
+    private let periodicSlot = ScopedTaskSlot()
     private var isFlushing = false
 
     public init(
+        ownerScope: Scope,
         preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
         getServerURL: @escaping @Sendable () async -> String?,
         httpService: any HttpService,
@@ -370,9 +375,11 @@ public actor TelemetryReporter {
         activeDedupIntervalSeconds: TimeInterval = TelemetryContract.defaultActiveDedupIntervalSeconds
     ) {
         self.init(
+            ownerScope: ownerScope,
             preferences: preferences,
             getServerURL: getServerURL,
-            transport: HttpServiceTelemetryTransport(httpService: httpService),
+            transport: HttpServiceTelemetryTransport(httpService: httpService, scope: ownerScope),
+            clock: clock,
             channel: channel,
             platform: platform,
             appVersion: appVersion,
@@ -388,9 +395,11 @@ public actor TelemetryReporter {
     }
 
     public init(
+        ownerScope: Scope,
         preferences: any TelemetryPreferencesStore = LocalConfigTelemetryPreferencesStore(),
         getServerURL: @escaping @Sendable () async -> String?,
         transport: any TelemetryHTTPTransport,
+        clock: (any ClockService)? = nil,
         channel: String = AppChannelConfig.current.channel,
         platform: String = "ios",
         appVersion: String = "unknown",
@@ -407,6 +416,8 @@ public actor TelemetryReporter {
         self.getServerURL = getServerURL
         let clampedTimeout = max(0.5, requestTimeoutSeconds)
         self.transport = transport
+        self.ownerScope = ownerScope
+        self.clock = clock
         self.channel = Self.normalizeChannel(channel)
         self.platform = platform
         self.appVersion = Self.sanitizeShortVersion(appVersion)
@@ -418,6 +429,10 @@ public actor TelemetryReporter {
         self.flushIntervalSeconds = max(0, flushIntervalSeconds)
         self.requestTimeoutSeconds = clampedTimeout
         self.activeDedupIntervalSeconds = max(0, activeDedupIntervalSeconds)
+        let slot = self.periodicSlot
+        _ = ownerScope.onAbort {
+            slot.clear()
+        }
     }
 
     // MARK: - Pure SSOT Helpers (1:1 with `contracts/aa-v3/telemetry.json`)
@@ -699,27 +714,42 @@ public actor TelemetryReporter {
     }
 
     public func start() {
-        guard periodicTask == nil, flushIntervalSeconds > 0 else { return }
+        guard !periodicSlot.isActive, !ownerScope.isDisposed, flushIntervalSeconds > 0 else { return }
         let interval = flushIntervalSeconds
-        periodicTask = Task { [weak self] in
-            while !Task.isCancelled {
+        let intervalMs = Int64(max(1.0, (interval * 1000.0).rounded()))
+        let clock = self.clock
+        periodicSlot.replace(under: ownerScope, name: "telemetry-flush") { [weak self] slotScope in
+            while !Task.isCancelled && !slotScope.isDisposed {
                 guard let self else { return }
-                let targetDate = await self.currentDate().addingTimeInterval(interval)
-                while !Task.isCancelled {
-                    let remaining = targetDate.timeIntervalSince(await self.currentDate())
-                    if remaining <= 0 { break }
-                    let sleepNs = UInt64(max(0.05, remaining) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: sleepNs)
+                if let clock {
+                    do {
+                        try await clock.sleep(ms: intervalMs, scope: slotScope)
+                    } catch {
+                        return
+                    }
+                } else {
+                    let targetDate = await self.currentDate().addingTimeInterval(interval)
+                    while !Task.isCancelled && !slotScope.isDisposed {
+                        let remaining = targetDate.timeIntervalSince(await self.currentDate())
+                        if remaining <= 0 { break }
+                        let sleepMs = Int64(max(50.0, remaining * 1000.0))
+                        do {
+                            try await slotScope.runCancellable {
+                                try await Task.sleep(for: .milliseconds(sleepMs))
+                            }
+                        } catch {
+                            return
+                        }
+                    }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled && !slotScope.isDisposed else { return }
                 await self.flushNow()
             }
         }
     }
 
     public func stop() {
-        periodicTask?.cancel()
-        periodicTask = nil
+        periodicSlot.clear()
     }
 
     private func currentDate() -> Date {
@@ -839,6 +869,10 @@ public actor TelemetryReporter {
     /// Flushes all aggregated events anonymously to `${serverUrl}/telemetry/batch`.
     /// Silently swallows missing server URL, opt-out, HTTP 404/422/5xx, and offline/network errors.
     public func flushNow() async {
+        guard !ownerScope.isDisposed else {
+            buffer.removeAll()
+            return
+        }
         guard !isFlushing else { return }
         guard isEffectivelyEnabled() else {
             buffer.removeAll()

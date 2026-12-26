@@ -257,9 +257,15 @@ public final class SubscriptionUsageStore {
     @ObservationIgnored private var generations: [String: Int] = [:]
     @ObservationIgnored private var persistedMap: [String: PersistedSubscriptionUsage] = [:]
     @ObservationIgnored private var persistence: (any SubscriptionUsagePersisting)?
+    @ObservationIgnored private let ownerScope: Scope
     @ObservationIgnored public var nowProvider: () -> TimeInterval
 
-    public init(clock: any ClockService, persistence: (any SubscriptionUsagePersisting)? = nil) {
+    public init(
+        ownerScope: Scope,
+        clock: any ClockService,
+        persistence: (any SubscriptionUsagePersisting)? = nil
+    ) {
+        self.ownerScope = ownerScope
         self.persistence = persistence
         self.nowProvider = { Double(clock.nowMs()) / 1000.0 }
         if let persistence {
@@ -350,8 +356,8 @@ public final class SubscriptionUsageStore {
         force: Bool = false,
         fetcher: @escaping Fetcher
     ) -> Task<Void, Never> {
-        guard !deviceID.isEmpty, !agentID.isEmpty else {
-            return Task {}
+        guard !deviceID.isEmpty, !agentID.isEmpty, !ownerScope.isDisposed else {
+            return Scope.completedTask
         }
         let key = Self.memoryKey(deviceID: deviceID, agentID: agentID)
         let current = entries[key] ?? .empty
@@ -363,7 +369,7 @@ public final class SubscriptionUsageStore {
            usage.status != "error",
            current.fetchedAt > 0,
            (now - current.fetchedAt) < SubscriptionUsageLogic.ttl(forStatus: usage.status) {
-            return Task {}
+            return Scope.completedTask
         }
 
         if let existing = inflight[key] {
@@ -378,8 +384,8 @@ public final class SubscriptionUsageStore {
         let gen = generations[key] ?? 0
 
         let flightID = UUID()
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+        guard let task = try? ownerScope.launchMainActor({ [weak self] in
+            guard let self, !self.ownerScope.isDisposed else { return }
             self.mutateEntry(key: key) { entry in
                 entry.loading = true
                 if force {
@@ -393,7 +399,7 @@ public final class SubscriptionUsageStore {
             }
 
             let isCurrent: () -> Bool = { [weak self] in
-                guard let self else { return false }
+                guard let self, !self.ownerScope.isDisposed, !Task.isCancelled else { return false }
                 return (self.generations[key] ?? 0) == gen
             }
 
@@ -528,6 +534,8 @@ public final class SubscriptionUsageStore {
                     entry.fetchedAt = 0
                 }
             }
+        }) else {
+            return Scope.completedTask
         }
 
         inflight[key] = InflightFlight(id: flightID, forced: force, generation: gen, task: task)
