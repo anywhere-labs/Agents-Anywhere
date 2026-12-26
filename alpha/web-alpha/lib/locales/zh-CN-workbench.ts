@@ -53,6 +53,7 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "newConv.recentProjects": "最近的项目",
   "newConv.browse": "浏览文件夹",
   "newConv.typePath": "输入路径",
+  "newConv.noMatchingFolders": "没有匹配的文件夹",
   "newConv.useThisFolder": "使用这个文件夹",
   "newConv.up": "上一级",
   "newConv.newFolder": "新建文件夹",

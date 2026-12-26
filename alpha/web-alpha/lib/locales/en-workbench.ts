@@ -53,6 +53,7 @@ export const enWorkbench = {
   "newConv.recentProjects": "Recent projects",
   "newConv.browse": "Browse folders",
   "newConv.typePath": "Type a path",
+  "newConv.noMatchingFolders": "No matching folders",
   "newConv.useThisFolder": "Use this folder",
   "newConv.up": "Up",
   "newConv.newFolder": "New folder",
