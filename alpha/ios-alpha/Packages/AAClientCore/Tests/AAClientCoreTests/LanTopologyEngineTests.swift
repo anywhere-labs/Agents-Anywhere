@@ -463,6 +463,7 @@ struct LanTopologyEngineTests {
     @Test("7. Concurrent watch and scope dispose has zero TOCTOU callbacks after dispose returns")
     func concurrentWatchAndScopeDisposeZeroToctou() async throws {
         let h = try makeHarness()
+        let baseWatchers = h.engine.activeWatcherCount
         let childScope = try h.kernel.appScope.fork("ui-observer")
         let entered = LanEngineTestSignal()
         let release = DispatchSemaphore(value: 0)
@@ -477,7 +478,7 @@ struct LanTopologyEngineTests {
                 _ = release.wait(timeout: .now() + 5)
             }
         }
-        #expect(h.engine.activeWatcherCount == 1)
+        #expect(h.engine.activeWatcherCount == baseWatchers + 1)
 
         let emitTask = Task.detached {
             _ = h.engine.recomputeUnifiedDevices()
@@ -492,16 +493,18 @@ struct LanTopologyEngineTests {
         await emitTask.value
         await disposeTask.value
 
-        #expect(h.engine.activeWatcherCount == 0)
+        #expect(h.engine.activeWatcherCount == baseWatchers)
         for _ in 0..<5 { _ = h.engine.recomputeUnifiedDevices() }
         #expect(lateCallbacks.value == 0)
 
         await h.kernel.dispose()
+        #expect(h.engine.activeWatcherCount == 0)
     }
 
     @Test("8. Concurrent multi-thread emits with re-entrant dispose stay deadlock-free, monotonic, and zero-late")
     func concurrentMultiThreadEmitsReentrantDisposeMonotonic() async throws {
         let h = try makeHarness()
+        let baseWatchers = h.engine.activeWatcherCount
 
         // Phase A: 30 rounds of 4-thread concurrent high-frequency recomputes + re-entrant
         // disposal triggered from inside the watcher callback.
@@ -576,7 +579,7 @@ struct LanTopologyEngineTests {
                 }
             }
             #expect(postDisposeCallbacks.value == 0, "Round \(round): callback ran after dispose() returned")
-            #expect(h.engine.activeWatcherCount == 0, "Round \(round): watcher leaked")
+            #expect(h.engine.activeWatcherCount == baseWatchers, "Round \(round): watcher leaked")
         }
 
         // Phase B: Direct out-of-order & duplicate revision filtering on ScopedSnapshotHub.

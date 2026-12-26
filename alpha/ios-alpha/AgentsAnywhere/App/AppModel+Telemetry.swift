@@ -119,10 +119,4 @@ extension AppModel {
             break
         }
     }
-
-    func recordTelemetryPushActiveIfNeeded() {
-        guard !hasRecordedPushTelemetryThisSession else { return }
-        hasRecordedPushTelemetryThisSession = true
-        recordTelemetryFeature(.pushNotifications)
-    }
 }

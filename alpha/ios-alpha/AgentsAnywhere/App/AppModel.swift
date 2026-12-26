@@ -206,13 +206,13 @@ typealias DeviceConnectionKind = LanDeviceConnectionKind
 final class AppModel {
     /// Authoritative Core runtime kernel owning `appScope`, 8 peripheral drivers, and 7 Core domains.
     @ObservationIgnored let kernel: AppKernel
-    let push: PushCoordinator
     let liveActivity: LiveActivityCoordinator
     let updateChecker: AppUpdateChecker
     let telemetry: TelemetryReporter
     @ObservationIgnored weak var observedConversation: ConversationModel?
 
     // ── Thin delegations to `kernel` (single Core SSOT) ──
+    var push: PushCoordinator { kernel.pushCoordinator }
     var secrets: any SecretStore { kernel.legacySecrets }
     var identity: ClientIdentityStore { kernel.identity }
     var trust: TrustStore { kernel.trustStore }
@@ -243,34 +243,39 @@ final class AppModel {
     var clockService: any ClockService { kernel.peripherals.clock }
 
     var cache: LocalCache?
-    @ObservationIgnored var accountLifecycleObserverDisposer: AccountLifecycleDisposerBox?
-    @ObservationIgnored var lastHandledLifecycleEpoch: Int64 = 0
     @ObservationIgnored var accountScopeObserverEntries: [AccountScopeObserverEntry] = []
     @ObservationIgnored var isDebugLifecyclePreview = false {
         didSet {
             kernel.workspaceSyncEngine.setSuspended(isDebugLifecyclePreview)
             kernel.lanTopology.setSuspended(isDebugLifecyclePreview)
+            kernel.accountLifecycle.setSuspended(isDebugLifecyclePreview)
+            kernel.notificationEngine.setSuspended(isDebugLifecyclePreview)
         }
     }
     @ObservationIgnored private let updateScheduleSlot = ScopedTaskSlot()
     private var hasStartedUpdateChecks = false
-    var isAppInForeground = true
+    var isAppInForeground = true {
+        didSet { kernel.notificationEngine.setForegroundOverride(isAppInForeground) }
+    }
     var backgroundedAt: Date?
-    @ObservationIgnored var interruptTracker: SessionInterruptTracker
-    @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
-    @ObservationIgnored var lastPublishedBadgeCount: Int?
-    @ObservationIgnored var isHydratingPushPreferences = false
-    @ObservationIgnored var hasRecordedPushTelemetryThisSession = false
     var telemetryEnabled: Bool
 
-    var hasResolvedAuth = false
-    /// Authoritative account lifecycle snapshot mirrored solely from `accountSessionService`.
-    var accountLifecycle: AccountLifecycleSnapshot
-    var isSignedIn: Bool { accountLifecycle.isSignedIn }
-    var isCloudPending: Bool { accountLifecycle.isCloudPending }
-    var isLanWorkbenchActive: Bool { accountLifecycle.isLanMode }
-    var hasActiveWorkspace: Bool { accountLifecycle.hasActiveWorkspace }
-    var isLanOnlyMode: Bool { accountLifecycle.isLanMode }
+    /// Authoritative account lifecycle snapshot mirrored solely from `AppKernel.accountLifecycle`.
+    var accountLifecycleSnapshot: AccountLifecycleEngineSnapshot
+    var hasResolvedAuth: Bool { accountLifecycleSnapshot.hasResolvedAuth }
+    var accountLifecycle: AccountLifecycleSnapshot { accountLifecycleSnapshot.lifecycle }
+    var isSignedIn: Bool { accountLifecycleSnapshot.isSignedIn }
+    var isCloudPending: Bool { accountLifecycleSnapshot.isCloudPending }
+    var isLanWorkbenchActive: Bool { accountLifecycleSnapshot.isLanMode }
+    var hasActiveWorkspace: Bool { accountLifecycleSnapshot.hasActiveWorkspace }
+    var isLanOnlyMode: Bool { accountLifecycleSnapshot.isLanMode }
+    var authSessionEpoch: UInt64 { accountLifecycleSnapshot.authSessionEpoch }
+    var currentUser: UserView? {
+        get { accountLifecycleSnapshot.currentUser }
+        set { kernel.accountLifecycle.updateCurrentUser(newValue) }
+    }
+    var serverURLText: String { accountLifecycleSnapshot.serverURL }
+    var serverWebOrigin: String? { accountLifecycleSnapshot.serverWebOrigin }
     var showingLanConnectSheet = false
     var pendingLanPairingURI: String?
 
@@ -282,39 +287,15 @@ final class AppModel {
     var lanRelayedPeersByHost: [String: [LanRelayedDeviceMeta]] = [:]
     var lanRelayedPeers: [String: LanRelayedDeviceMeta] = [:]
     var lanRevision: UInt64 = 0
-    @ObservationIgnored var authSessionEpoch: UInt64 = 0
     var connectivityEpoch: Int = 0
-    var currentUser: UserView?
-    var serverURLText: String
-    var serverWebOrigin: String?
 
     /// Resolved Web Help Center URL (`/help`) for the connected backend (falls back to official cloud when signed out).
-    var helpCenterURL: URL {
-        HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText)
-    }
+    var helpCenterURL: URL { kernel.accountLifecycle.resolveHelpCenterURL() }
 
     /// Resolves a Help Center URL with an optional validated kebab-case slug (e.g. `orches`, `agents/codex`).
-    func helpCenterURL(slug: String?) -> URL {
-        guard let slug = Self.validatedHelpSlug(slug) else {
-            return helpCenterURL
-        }
-        return HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText, path: "/help/\(slug)")
-    }
+    func helpCenterURL(slug: String?) -> URL { kernel.accountLifecycle.resolveHelpCenterURL(slug: slug) }
 
-    static func validatedHelpSlug(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 1 || parts.count == 2 else { return nil }
-        for part in parts {
-            guard !part.isEmpty, part.count <= 64,
-                  let first = part.first, (first.isASCII && (first.isLowercase || first.isNumber)),
-                  part.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") })
-            else { return nil }
-        }
-        return parts.map(String.init).joined(separator: "/")
-    }
+    static func validatedHelpSlug(_ raw: String?) -> String? { AccountLifecycleEngine.validatedHelpSlug(raw) }
 
     static func validatedDeviceTab(_ raw: String?) -> String? {
         guard let raw else { return nil }
@@ -366,18 +347,12 @@ final class AppModel {
     @ObservationIgnored private var cachedVisibleSessions: [MergedSessionItem] = []
 
     var devices: [ListDevicesResponseDeviceRecord] = [] {
-        didSet {
-            devicesRevision &+= 1
-            syncUnreadBadgeCount()
-        }
+        didSet { devicesRevision &+= 1 }
     }
     var devicesLoaded = false
     var devicesError: String?
     var mergedSessions: [MergedSessionItem] = [] {
-        didSet {
-            sessionsRevision &+= 1
-            syncUnreadBadgeCount()
-        }
+        didSet { sessionsRevision &+= 1 }
     }
     var deviceProjects: [String: [ProjectsListResponseProjectRecord]] = [:] {
         didSet { projectsRevision &+= 1 }
@@ -398,6 +373,11 @@ final class AppModel {
 
     var destination: MainDestination = .newSession() {
         didSet {
+            if case .conversation(let devID, let sessID) = destination {
+                kernel.notificationEngine.setViewingConversation(deviceID: devID, sessionID: sessID)
+            } else {
+                kernel.notificationEngine.setViewingConversation(deviceID: nil, sessionID: nil)
+            }
             liveActivity.handleEnteredDestination(destination)
             syncLiveActivity()
             if destination != oldValue {
@@ -447,12 +427,13 @@ final class AppModel {
     }
     #endif
     @ObservationIgnored private var revokingDeviceIDs: Set<String> = []
-    var pushState = PushSyncState()
+    /// Authoritative notification policy snapshot mirrored solely from `AppKernel.notificationEngine`.
+    var notificationPolicySnapshot: NotificationPolicySnapshot
+    var pushState: PushSyncState { notificationPolicySnapshot.pushState }
+    var isSavingNotifySharedActivity: Bool { notificationPolicySnapshot.prefsSaving }
     var pushEnabledByUser: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsPushEnabled, pushEnabledByUser)
-            syncUnreadBadgeCount()
-        }
+        get { notificationPolicySnapshot.pushEnabled }
+        set { kernel.notificationEngine.updatePushEnabledLocal(newValue) }
     }
 
     var chatFontSize: ChatFontSize {
@@ -485,84 +466,45 @@ final class AppModel {
     }
 
     var notifyOnlyWhenBackground: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsOnlyWhenBackground, notifyOnlyWhenBackground)
-            schedulePreferenceSyncToServer()
-        }
+        get { notificationPolicySnapshot.onlyWhenBackground }
+        set { kernel.notificationEngine.updateOnlyWhenBackground(newValue) }
     }
-
     var notifySound: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsSound, notifySound)
-            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifySound: notifySound))
-        }
+        get { notificationPolicySnapshot.notifySound }
+        set { kernel.notificationEngine.updateNotifySound(newValue) }
     }
-
     var notifyOnApproval: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsOnApproval, notifyOnApproval)
-            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnApproval: notifyOnApproval))
-        }
+        get { notificationPolicySnapshot.notifyOnApproval }
+        set { kernel.notificationEngine.updateNotifyOnApproval(newValue) }
     }
-
     var notifyOnQuestion: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsOnQuestion, notifyOnQuestion)
-            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnQuestion: notifyOnQuestion))
-        }
+        get { notificationPolicySnapshot.notifyOnQuestion }
+        set { kernel.notificationEngine.updateNotifyOnQuestion(newValue) }
     }
-
     var notifyQuestionSound: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsQuestionSound, notifyQuestionSound)
-            schedulePreferenceSyncToServer()
-        }
+        get { notificationPolicySnapshot.notifyQuestionSound }
+        set { kernel.notificationEngine.updateNotifyQuestionSound(newValue) }
     }
-
     var notifyOnComplete: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsOnComplete, notifyOnComplete)
-            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnComplete: notifyOnComplete))
-        }
+        get { notificationPolicySnapshot.notifyOnComplete }
+        set { kernel.notificationEngine.updateNotifyOnComplete(newValue) }
     }
-
     var notifyOnError: Bool {
-        didSet {
-            localConfigService.set(ClientConfigKeys.notificationsOnError, notifyOnError)
-            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnError: notifyOnError))
-        }
+        get { notificationPolicySnapshot.notifyOnError }
+        set { kernel.notificationEngine.updateNotifyOnError(newValue) }
     }
-
-    var notifySharedActivity: Bool {
-        didSet {
-            if !isHydratingPushPreferences {
-                currentAccountConfig.set(ClientConfigKeys.notificationsSharedActivity, notifySharedActivity)
-            }
-            syncUnreadBadgeCount()
-            syncLiveActivity()
-        }
-    }
-    var isSavingNotifySharedActivity = false
-
+    var notifySharedActivity: Bool { notificationPolicySnapshot.notifySharedActivity }
     var liveActivitiesEnabled: Bool {
-        didSet {
-            localConfigService.set(IOSConfigKeys.liveActivitiesEnabled, liveActivitiesEnabled)
-            schedulePreferenceSyncToServer()
-        }
+        get { notificationPolicySnapshot.liveActivitiesEnabled }
+        set { kernel.notificationEngine.updateLiveActivitiesEnabled(newValue) }
     }
-
     var liveActivityPushToStartEnabled: Bool {
-        didSet {
-            localConfigService.set(IOSConfigKeys.liveActivityPushToStartEnabled, liveActivityPushToStartEnabled)
-            schedulePreferenceSyncToServer()
-        }
+        get { notificationPolicySnapshot.liveActivityPushToStartEnabled }
+        set { kernel.notificationEngine.updateLiveActivityPushToStartEnabled(newValue) }
     }
-
     var liveActivityExpandOnProgress: Bool {
-        didSet {
-            localConfigService.set(IOSConfigKeys.liveActivityExpandOnProgress, liveActivityExpandOnProgress)
-            schedulePreferenceSyncToServer()
-        }
+        get { notificationPolicySnapshot.liveActivityExpandOnProgress }
+        set { kernel.notificationEngine.updateLiveActivityExpandOnProgress(newValue) }
     }
 
     var panelSheetPrefersLargeDetent: Bool { localConfigService.get(IOSConfigKeys.panelSheetDetent) == "large" }
@@ -634,6 +576,11 @@ final class AppModel {
         default: .unknown
         }
         let activeCacheStorage: any CacheStorageService = cacheStorage ?? FileCacheStorageService()
+        #if DEBUG
+        let apnsEnv = "sandbox"
+        #else
+        let apnsEnv = "production"
+        #endif
         let drivers = AppKernelDrivers(
             http: URLSessionHttpService(),
             lanHttp: URLSessionHttpService.directLan(),
@@ -649,7 +596,13 @@ final class AppModel {
             },
             lanDiscovery: lanDiscovery ?? IOSLanDiscoveryService(),
             cacheStorage: activeCacheStorage,
-            configMigrations: IOSConfigMigrations.all()
+            configMigrations: IOSConfigMigrations.all(),
+            pushFallbackRoute: .disabled,
+            pushDeviceLabel: UIDevice.current.name,
+            apnsBuildEnvironment: apnsEnv,
+            liveActivitiesEnabledKey: IOSConfigKeys.liveActivitiesEnabled,
+            liveActivityPushToStartKey: IOSConfigKeys.liveActivityPushToStartEnabled,
+            liveActivityExpandOnProgressKey: IOSConfigKeys.liveActivityExpandOnProgress
         )
         nonisolated(unsafe) var createdLiveActivity: LiveActivityCoordinator?
         let kernel = try! AppKernel(drivers: drivers) { rootScope, authSession, dedup in
@@ -667,11 +620,6 @@ final class AppModel {
         let liveActivity = createdLiveActivity!
         let subscriptionUsageStore = kernel.makeSubscriptionUsageStore()
         let localConfigService = kernel.localConfig
-        let push = PushCoordinator(
-            registrar: AuthSessionPushRegistrar(auth: kernel.auth),
-            fallbackRoute: .disabled,
-            deviceLabel: UIDevice.current.name
-        )
         let telemetry = Self.makeTelemetryReporter(
             ownerScope: kernel.appScope,
             auth: kernel.auth,
@@ -703,20 +651,16 @@ final class AppModel {
         )
 
         self.kernel = kernel
-        self.push = push
         self.liveActivity = liveActivity
         self.subscriptionUsageStore = subscriptionUsageStore
         self.updateChecker = updateChecker
         self.telemetry = telemetry
         self.updateState = initialUpdateState
         self.isAppInForeground = kernel.peripherals.appRuntime.snapshot.isForeground
-        self.interruptTracker = SessionInterruptTracker(clock: kernel.peripherals.clock)
-        self.accountLifecycle = kernel.accountSession.snapshot
+        self.accountLifecycleSnapshot = kernel.accountLifecycle.snapshot
+        self.notificationPolicySnapshot = kernel.notificationEngine.snapshot
         self.telemetryEnabled = localConfigService.get(ClientConfigKeys.telemetryEnabled)
-        self.serverURLText = localConfigService.get(ClientConfigKeys.connectionServerURL)
-        self.serverWebOrigin = localConfigService.get(ClientConfigKeys.connectionWebOrigin)
         self.appearance = AppAppearance(rawValue: localConfigService.get(ClientConfigKeys.uiAppearance)) ?? .system
-        self.pushEnabledByUser = localConfigService.get(ClientConfigKeys.notificationsPushEnabled)
         self.chatFontSize = ChatFontSize(rawValue: localConfigService.get(ClientConfigKeys.uiChatFontSize)) ?? .standard
         self.chatDetail = ChatStepDetail(rawValue: localConfigService.get(ClientConfigKeys.chatDetail)) ?? .normal
         self.subagentDetail = ChatStepDetail(rawValue: localConfigService.get(ClientConfigKeys.chatSubagentDetail)) ?? .verbose
@@ -724,18 +668,8 @@ final class AppModel {
         self.newSessionComposerPlacement = NewSessionComposerPlacement(canonicalValue: localConfigService.get(ClientConfigKeys.composerPlacement))
         self.autoReorderSessionOnSend = localConfigService.get(ClientConfigKeys.chatAutoReorderSessionOnSend)
         self.autoReorderProjectOnSend = localConfigService.get(ClientConfigKeys.chatAutoReorderProjectOnSend)
-        self.notifyOnlyWhenBackground = localConfigService.get(ClientConfigKeys.notificationsOnlyWhenBackground)
-        self.notifySound = localConfigService.get(ClientConfigKeys.notificationsSound)
-        self.notifyOnApproval = localConfigService.get(ClientConfigKeys.notificationsOnApproval)
-        self.notifyOnQuestion = localConfigService.get(ClientConfigKeys.notificationsOnQuestion)
-        self.notifyQuestionSound = localConfigService.get(ClientConfigKeys.notificationsQuestionSound)
-        self.notifyOnComplete = localConfigService.get(ClientConfigKeys.notificationsOnComplete)
-        self.notifyOnError = localConfigService.get(ClientConfigKeys.notificationsOnError)
-        self.notifySharedActivity = false
-        self.liveActivitiesEnabled = localConfigService.get(IOSConfigKeys.liveActivitiesEnabled)
-        self.liveActivityPushToStartEnabled = localConfigService.get(IOSConfigKeys.liveActivityPushToStartEnabled)
-        self.liveActivityExpandOnProgress = localConfigService.get(IOSConfigKeys.liveActivityExpandOnProgress)
         installAccountLifecycleObserver()
+        installNotificationPolicyObserver()
         installLanTopologyObserver()
         installWorkspaceSyncObserver()
         let weakBox = WeakAppModelBox(self)
@@ -746,14 +680,11 @@ final class AppModel {
                 weakBox.value?.performLiveActivityCoordinatorSync(explicitInteractionAlerts: $0.explicitInteractionAlerts)
             }
         }
-        _ = activeNotificationService.watchPushToken(scope: rootScope) { update in
-            _ = try? rootScope.launchMainActor { await weakBox.value?.handlePushTokenUpdate(update) }
-        }
         localConfigService.watchGroup(IOSConfigKeys.chromePrefWatchKeys, scope: rootScope) { _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { weakBox.value?.broadcastChromePrefs() }
             } else {
-                Task { @MainActor in weakBox.value?.broadcastChromePrefs() }
+                _ = try? rootScope.launchMainActor { weakBox.value?.broadcastChromePrefs() }
             }
         }
         liveActivity.onActivityStarted = {
@@ -1497,7 +1428,7 @@ final class AppModel {
 
     func clearCachedDeviceState(deviceID: String) {
         subscriptionUsageStore.invalidateDevice(deviceID)
-        sessionNotificationTracker.removeDevice(deviceID)
+        kernel.notificationEngine.removeDeviceNotificationState(deviceID: deviceID)
         kernel.workspaceSyncEngine.clearDeviceState(deviceID: deviceID)
     }
 

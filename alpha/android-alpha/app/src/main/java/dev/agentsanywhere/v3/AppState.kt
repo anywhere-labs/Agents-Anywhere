@@ -11,8 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.agentsanywhere.v3.auth.AccountLifecycleCoordinator
-import dev.agentsanywhere.v3.auth.AppStateAccountLifecycleHost
 import dev.agentsanywhere.v3.bridge.AppBridgeCoordinator
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
@@ -33,18 +31,16 @@ import dev.agentsanywhere.v3.core.generated.FsListResponse
 import dev.agentsanywhere.v3.core.generated.FsMkdirResponse
 import dev.agentsanywhere.v3.core.generated.WatchDevicesEvent
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
+import dev.agentsanywhere.v3.core.auth.AccountLifecycleEngineSnapshot
 import dev.agentsanywhere.v3.core.auth.AccountLifecycleSnapshot
-import dev.agentsanywhere.v3.core.auth.AccountLifecycleStatus
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.CreateShareInviteResponse
 import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
 import dev.agentsanywhere.v3.core.auth.DeviceSharesListResponse
-import dev.agentsanywhere.v3.core.auth.HelpCenterUrls
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
-import dev.agentsanywhere.v3.core.auth.ShareInviteLinkParser
 import dev.agentsanywhere.v3.core.auth.ShareInvitePreviewResponse
 import dev.agentsanywhere.v3.core.auth.resolveUserAvatarUrl
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
@@ -68,14 +64,12 @@ import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.merge.SidebarSections
 import dev.agentsanywhere.v3.core.merge.SidebarTree
-import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.lan.LanEndpointProber
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanHttpClient
 import dev.agentsanywhere.v3.core.lan.LanPairingCoordinator
-import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
 import dev.agentsanywhere.v3.core.lan.LanPeerRuntimeState
 import dev.agentsanywhere.v3.core.lan.LanPeerStore
@@ -83,9 +77,8 @@ import dev.agentsanywhere.v3.core.lan.LanRelayedPeerEntry
 import dev.agentsanywhere.v3.core.mesh.AttachmentTransferService
 import dev.agentsanywhere.v3.core.mesh.ControlPlaneClient
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
-import dev.agentsanywhere.v3.core.push.AuthSessionPushRegistrar
 import dev.agentsanywhere.v3.core.push.ManualInterruptTracker
-import dev.agentsanywhere.v3.core.push.NotificationPolicy
+import dev.agentsanywhere.v3.core.push.NotificationPolicySnapshot
 import dev.agentsanywhere.v3.core.push.NotificationPreferences
 import dev.agentsanywhere.v3.core.push.PushCoordinator
 import dev.agentsanywhere.v3.core.push.PushNotificationDestination
@@ -144,7 +137,6 @@ import dev.agentsanywhere.v3.platform.AppRuntimeController
 import dev.agentsanywhere.v3.platform.AppRuntimeLifecycleHost
 import dev.agentsanywhere.v3.platform.AppRuntimeWiring
 import dev.agentsanywhere.v3.platform.AppUpdateCoordinator
-import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.agentsanywhere.v3.security.AppStateDeviceTrustHost
 import dev.agentsanywhere.v3.security.DeviceTrustAndShareController
 import dev.agentsanywhere.v3.session.AppStateConversationActionHost
@@ -160,21 +152,14 @@ import dev.agentsanywhere.v3.topology.DeviceTopologyCoordinator
 import dev.agentsanywhere.v3.topology.LanUiActions
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.AndroidNotificationService
-import dev.agentsanywhere.v3.push.AppStateNotificationHost
 import dev.agentsanywhere.v3.push.BackgroundKeepAliveCoordinator
 import dev.agentsanywhere.v3.push.LiveKeepAliveService
 import dev.agentsanywhere.v3.push.LiveUpdateManager
-import dev.agentsanywhere.v3.push.NotificationAndLiveUpdateCoordinator
-import dev.agentsanywhere.v3.push.NotificationPrefsStore
 import dev.agentsanywhere.v3.push.PushRuntimeBridge
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -230,6 +215,13 @@ class AppState(
             onLanDebugLog = { msg -> Log.d(TAG, msg) },
             onWorkspaceSyncInfoLog = { msg -> Log.i("AAv3Sync", msg) },
             onWorkspaceSyncWarnLog = { msg -> Log.w("AAv3Sync", msg) },
+            pushTokenProvider = AndroidJPushTokenProvider(app),
+            pushDeviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" },
+            liveUpdatesEnabledConfigKey = AndroidConfigKeys.liveUpdatesEnabled,
+            notifySharedActivityLatestConfigKey = AndroidConfigKeys.notifySharedActivityLatest,
+            onAccountDebugLog = { msg -> Log.d("AAv3Account", msg) },
+            onNotificationDebugLog = { msg -> Log.d("AAv3Push", msg) },
+            onNotificationWarnLog = { msg -> Log.w("AAv3Push", msg) },
             subscriptionUsageFetcher = { deviceId, agentId, refresh ->
                 val boundAccount = accountScope
                 val res = settingsPreferences.fetchSubscriptionUsage(deviceId, agentId, refresh)
@@ -276,11 +268,12 @@ class AppState(
     val workspaceSyncEngine: WorkspaceSyncEngine get() = kernel.workspaceSyncEngine
     val conversationSyncService: ConversationSyncDomain get() = kernel.conversationSync
     val coreDomains: MountedCoreDomains get() = kernel.domains
+    val pushCoordinator: PushCoordinator get() = kernel.pushCoordinator
+    val manualInterrupts: ManualInterruptTracker get() = kernel.notificationEngine.manualInterrupts
+    val watchNotificationTracker: SessionWatchNotificationTracker get() = kernel.notificationEngine.watchNotificationTracker
     var subscriptionUsageStore: SubscriptionUsageStore
         get() = kernel.subscriptionUsageStore
         internal set(value) { kernel.replaceSubscriptionUsageStore(value) }
-
-    internal var cacheHydrationJob: Job? = null
 
     val telemetry = AndroidTelemetryHost(
         app = app,
@@ -290,14 +283,12 @@ class AppState(
         clock = peripheralServices.clock,
         ownerScope = appScope,
     )
-    private val jpushProvider = AndroidJPushTokenProvider(app)
 
     internal var accountCacheStore: CacheStore = kernel.accountCacheStore(auth.accountScopeKey())
     @Volatile
     var cache: LocalCache = LocalCache(accountCacheStore)
         internal set
     private val settingsPreferences = SettingsPreferencesCoordinator(this, ioDispatcher)
-    private val accountLifecycleCoordinator = AccountLifecycleCoordinator(AppStateAccountLifecycleHost(this, ioDispatcher))
 
     private val lanUiActions: LanUiActions = LanUiActions(this)
     private val deviceTopology: DeviceTopologyCoordinator = DeviceTopologyCoordinator(this, ioDispatcher)
@@ -311,9 +302,6 @@ class AppState(
         state = this,
         ioDispatcher = ioDispatcher,
         bridgeDispatcher = defaultDispatcher,
-    )
-    internal val notificationCoordinator: NotificationAndLiveUpdateCoordinator = NotificationAndLiveUpdateCoordinator(
-        host = AppStateNotificationHost(this),
     )
     internal val keepAliveCoordinator: BackgroundKeepAliveCoordinator = BackgroundKeepAliveCoordinator(
         state = this,
@@ -369,29 +357,19 @@ class AppState(
         onProgressError = { err -> Log.d(TAG, "Drive progress report ignored: ${err.message}") },
     )
         internal set
-    val pushCoordinator = PushCoordinator(
-        registrar = AuthSessionPushRegistrar(auth),
-        tokenProvider = jpushProvider,
-        deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" },
-    )
 
-    // ── Reactive UI state (single source of truth derived from `accountSessionService`) ──
-    var authResolved by mutableStateOf(false); private set
-    var accountLifecycle by mutableStateOf<AccountLifecycleSnapshot>(accountSessionService.snapshot); internal set
-    internal var signedInProfile by mutableStateOf<AuthState.SignedIn?>(
-        if (accountSessionService.isSignedIn) auth.currentSignedInState() else null,
-    )
-    val authState: AuthState
-        get() = if (accountLifecycle.status == AccountLifecycleStatus.SignedIn) {
-            signedInProfile ?: AuthState.SignedOut
-        } else {
-            AuthState.SignedOut
-        }
-    val isSignedInCloud: Boolean get() = accountLifecycle.isSignedIn
-    val isCloudPending: Boolean get() = accountLifecycle.isCloudPending
-    val lanOnlyMode: Boolean get() = accountLifecycle.isLanMode
-    val canEnterWorkspace: Boolean get() = accountLifecycle.hasActiveWorkspace
-    val activeAccountScopeKey: String? get() = accountLifecycle.accountScopeKey
+    // ── Reactive UI state (pure projections from Core `AppKernel` engines) ──
+    internal var accountLifecycleSnapshot by mutableStateOf<AccountLifecycleEngineSnapshot>(kernel.accountLifecycle.snapshot)
+    val authResolved: Boolean get() = accountLifecycleSnapshot.hasResolvedAuth
+    val accountLifecycle: AccountLifecycleSnapshot get() = accountLifecycleSnapshot.lifecycle
+    val authState: AuthState get() = accountLifecycleSnapshot.authState
+    val isSignedInCloud: Boolean get() = accountLifecycleSnapshot.isSignedInCloud
+    val isCloudPending: Boolean get() = accountLifecycleSnapshot.isCloudPending
+    val lanOnlyMode: Boolean get() = accountLifecycleSnapshot.lanOnlyMode
+    val canEnterWorkspace: Boolean get() = accountLifecycleSnapshot.canEnterWorkspace
+    val activeAccountScopeKey: String? get() = accountLifecycleSnapshot.activeAccountScopeKey
+    val serverWebOrigin: String? get() = accountLifecycleSnapshot.serverWebOrigin
+
     internal var lanTopologySnapshot by mutableStateOf<LanTopologySnapshot>(kernel.lanTopology.snapshot)
     val cloudDevices: List<ListDevicesResponseDeviceRecord> get() = lanTopologySnapshot.cloudDevices
     val lanDirectPeers: List<LanPeerRecord> get() = lanTopologySnapshot.lanDirectPeers
@@ -400,13 +378,21 @@ class AppState(
     val cloudRelayedByHost: Map<String, List<LanRelayedPeerEntry>> get() = lanTopologySnapshot.cloudRelayedByHost
     val lanRelayedPeers: List<LanRelayedPeerEntry> get() = lanTopologySnapshot.lanRelayedPeers
     val devices: List<ListDevicesResponseDeviceRecord> get() = lanTopologySnapshot.unifiedDevices
+
     internal var workspaceSyncSnapshot by mutableStateOf<WorkspaceSyncSnapshot>(kernel.workspaceSyncEngine.snapshot)
     val devicesLoaded: Boolean get() = workspaceSyncSnapshot.devicesLoaded
     val devicesError: String? get() = workspaceSyncSnapshot.devicesError
     val deviceInfoById: Map<String, CachedDeviceInfoState> get() = workspaceSyncSnapshot.deviceInfoById
     val deviceUsageSupportedAgents: Map<String, Set<String>> get() = workspaceSyncSnapshot.deviceUsageSupportedAgents
     val deviceAgentMetadataLoaded: Set<String> get() = workspaceSyncSnapshot.deviceAgentMetadataLoaded
-    var sharedDeviceColors by mutableStateOf<Map<String, String>>(emptyMap()); internal set
+
+    private val _sharedDeviceColors = mutableStateOf<Map<String, String>>(emptyMap())
+    var sharedDeviceColors: Map<String, String>
+        get() = _sharedDeviceColors.value
+        internal set(value) {
+            _sharedDeviceColors.value = value
+            kernel.notificationEngine.setSharedDeviceColors(value)
+        }
     var subscriptionUsageRevision by mutableIntStateOf(0); internal set
     var trustStoreRevision by mutableIntStateOf(0); internal set
     val encryptedConnectionErrorByDevice: Map<String, String> get() = workspaceSyncSnapshot.encryptedConnectionErrorByDevice
@@ -418,7 +404,15 @@ class AppState(
     val mergeState: dev.agentsanywhere.v3.core.merge.SessionMergeState get() = workspaceSyncSnapshot.mergeState
     val projectsByDevice: Map<String, List<SidebarProjectInput>> get() = workspaceSyncSnapshot.projectsByDevice
     val sortModeByDevice: Map<String, SessionSortMode> get() = workspaceSyncSnapshot.sortModeByDevice
-    var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); internal set
+
+    private val _destination = mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession())
+    var destination: PrimaryDestination
+        get() = _destination.value
+        internal set(value) {
+            _destination.value = value
+            val conv = value as? PrimaryDestination.Conversation
+            kernel.notificationEngine.setActiveDestination(conv?.deviceId, conv?.sessionId)
+        }
     var drawerOpen by mutableStateOf(false)
     var splitSidebarOpen by mutableStateOf(true)
     var sortMode by mutableStateOf(localConfigService.get(ClientConfigKeys.uiSortMode))
@@ -429,32 +423,75 @@ class AppState(
     var subagentDetail by mutableStateOf(localConfigService.get(ClientConfigKeys.chatSubagentDetail))
     var composerPlacement by mutableStateOf(localConfigService.get(ClientConfigKeys.composerPlacement))
     var sendWhileRunning by mutableStateOf(localConfigService.get(ClientConfigKeys.chatSendWhileRunning))
-    var mainHasActiveTerminals by mutableStateOf(false); internal set
-    var sheetHasActiveTerminals by mutableStateOf(false); internal set
-    private val initialNotifPrefs: NotificationPreferences = NotificationPrefsStore.load(localConfigService)
+
+    private val _mainHasActiveTerminals = mutableStateOf(false)
+    var mainHasActiveTerminals: Boolean
+        get() = _mainHasActiveTerminals.value
+        internal set(value) {
+            _mainHasActiveTerminals.value = value
+            kernel.notificationEngine.setTerminalAndKeepAliveState(
+                hasActiveTerminal = value || _sheetHasActiveTerminals.value,
+                keepAliveServiceActive = _keepAliveServiceActive.value,
+            )
+        }
+    private val _sheetHasActiveTerminals = mutableStateOf(false)
+    var sheetHasActiveTerminals: Boolean
+        get() = _sheetHasActiveTerminals.value
+        internal set(value) {
+            _sheetHasActiveTerminals.value = value
+            kernel.notificationEngine.setTerminalAndKeepAliveState(
+                hasActiveTerminal = _mainHasActiveTerminals.value || value,
+                keepAliveServiceActive = _keepAliveServiceActive.value,
+            )
+        }
     var backgroundKeepAliveEnabled by mutableStateOf(localConfigService.get(AndroidConfigKeys.backgroundKeepAliveEnabled)); internal set
-    var keepAliveServiceActive by mutableStateOf(LiveKeepAliveService.isRunning); internal set
+    private val _keepAliveServiceActive = mutableStateOf(LiveKeepAliveService.isRunning)
+    var keepAliveServiceActive: Boolean
+        get() = _keepAliveServiceActive.value
+        internal set(value) {
+            _keepAliveServiceActive.value = value
+            kernel.notificationEngine.setTerminalAndKeepAliveState(
+                hasActiveTerminal = _mainHasActiveTerminals.value || _sheetHasActiveTerminals.value,
+                keepAliveServiceActive = value,
+            )
+        }
     var keepAliveTimedOut by mutableStateOf(false); internal set
-    var pushEnabled by mutableStateOf(initialNotifPrefs.pushEnabled)
-    var liveUpdatesEnabled by mutableStateOf(initialNotifPrefs.liveUpdatesEnabled); internal set
-    var notifyOnApproval by mutableStateOf(initialNotifPrefs.notifyOnApproval); internal set
-    var notifyOnQuestion by mutableStateOf(initialNotifPrefs.notifyOnQuestion); internal set
-    var notifyOnComplete by mutableStateOf(initialNotifPrefs.notifyOnComplete); internal set
-    var notifyOnError by mutableStateOf(initialNotifPrefs.notifyOnError); internal set
-    var notifySound by mutableStateOf(initialNotifPrefs.notifySound); internal set
-    var onlyWhenBackground by mutableStateOf(initialNotifPrefs.onlyWhenBackground); internal set
-    var notifySharedActivity by mutableStateOf(false); internal set
-    var notificationPrefsSaving by mutableStateOf(false); internal set
-    var privacyConsented by mutableStateOf(localConfigService.get(ClientConfigKeys.appPrivacyConsented))
+
+    internal var notificationPolicySnapshot by mutableStateOf<NotificationPolicySnapshot>(kernel.notificationEngine.snapshot)
+    val pushEnabled: Boolean get() = notificationPolicySnapshot.pushEnabled
+    val liveUpdatesEnabled: Boolean get() = notificationPolicySnapshot.liveUpdatesEnabled
+    val notifyOnApproval: Boolean get() = notificationPolicySnapshot.notifyOnApproval
+    val notifyOnQuestion: Boolean get() = notificationPolicySnapshot.notifyOnQuestion
+    val notifyOnComplete: Boolean get() = notificationPolicySnapshot.notifyOnComplete
+    val notifyOnError: Boolean get() = notificationPolicySnapshot.notifyOnError
+    val notifySound: Boolean get() = notificationPolicySnapshot.notifySound
+    val onlyWhenBackground: Boolean get() = notificationPolicySnapshot.onlyWhenBackground
+    val notifySharedActivity: Boolean get() = notificationPolicySnapshot.notifySharedActivity
+    val notificationPrefsSaving: Boolean get() = notificationPolicySnapshot.prefsSaving
+    val privacyConsented: Boolean get() = notificationPolicySnapshot.privacyConsented
+    val pinnedLiveUpdateKey: String? get() = notificationPolicySnapshot.pinnedLiveUpdateKey
+    val pushState: PushSyncState get() = notificationPolicySnapshot.pushState
+
     var onboardingCompleted by mutableStateOf(localConfigService.get(ClientConfigKeys.appOnboardingSeen)); private set
-    var pushState by mutableStateOf(PushSyncState()); private set
     var lastError by mutableStateOf<String?>(null)
     var connectivityEpoch by mutableIntStateOf(0); internal set
 
     // Active conversation AAP metadata + Tool context + Checklist Todo
-    var activeSession by mutableStateOf<AapSession?>(null); internal set
+    private val _activeSession = mutableStateOf<AapSession?>(null)
+    var activeSession: AapSession?
+        get() = _activeSession.value
+        internal set(value) {
+            _activeSession.value = value
+            pushActiveNotificationContext()
+        }
     var activeLoadState by mutableStateOf<AapLoadState?>(null); internal set
-    var activeInteractions by mutableStateOf<List<AapInteraction>>(emptyList()); internal set
+    private val _activeInteractions = mutableStateOf<List<AapInteraction>>(emptyList())
+    var activeInteractions: List<AapInteraction>
+        get() = _activeInteractions.value
+        internal set(value) {
+            _activeInteractions.value = value
+            pushActiveNotificationContext()
+        }
     var activeQueued by mutableStateOf<List<AapQueuedMessage>>(emptyList()); internal set
     var activeSlots by mutableStateOf<List<AapSlotSummary>>(emptyList()); internal set
     var activeSnapshotRaw by mutableStateOf<JsonElement?>(null); internal set
@@ -503,11 +540,17 @@ class AppState(
     var panelSheetPrefersLarge by mutableStateOf(localConfigService.get(AndroidConfigKeys.panelSheetPrefersLarge))
     var exportContextOpen by mutableStateOf(false)
     var renameSessionPrompt by mutableStateOf<Triple<String, String, String>?>(null) // (deviceId, sessionId, currentTitle)
-    var pinnedLiveUpdateKey by mutableStateOf<String?>(null)
     var activeMenu by mutableStateOf<MenuRequest?>(null)
     var activeOverlay by mutableStateOf<ActiveNativeOverlay?>(null)
     var toast by mutableStateOf<ToastBanner?>(null)
-    var debugDemoActive by mutableStateOf(false); internal set
+    private val _debugDemoActive = mutableStateOf(false)
+    var debugDemoActive: Boolean
+        get() = _debugDemoActive.value
+        internal set(value) {
+            _debugDemoActive.value = value
+            kernel.accountLifecycle.setSuspended(value)
+            kernel.notificationEngine.setSuspended(value)
+        }
     var debugForceScrollToBottom by mutableStateOf(false); internal set
     var debugTodoExpanded by mutableStateOf(false); internal set
     var debugSettingsInitialAbout by mutableStateOf(false); internal set
@@ -519,19 +562,18 @@ class AppState(
     internal val appUpdateController: AppUpdateController
         get() = appUpdateCoordinator.controller
 
-    // Pending OIDC state while Chrome Custom Tabs is active
-    private var pendingOidcServerUrl: String? = null
-    private var pendingOidcState: String? = null
+    private val engineBindings: AppStateEngineBindings = AppStateEngineBindings(this)
 
     internal val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
-    internal val manualInterrupts = ManualInterruptTracker(clock = peripheralServices.clock)
-    internal val watchNotificationTracker = SessionWatchNotificationTracker()
     internal val appRuntimeController: AppRuntimeController = AppRuntimeController(this)
-    private var lastProfileSyncAccountKey: String? = null
-    private var lastProfileSyncAtMs: Long = 0L
-    internal var probedWebOriginServerUrl: String? = null
-    var serverWebOrigin by mutableStateOf<String?>(null); internal set
-    @Volatile internal var isAppForegrounded = true
+    @Volatile
+    private var _isAppForegrounded: Boolean = true
+    internal var isAppForegrounded: Boolean
+        get() = _isAppForegrounded
+        set(value) {
+            _isAppForegrounded = value
+            kernel.notificationEngine.setForegroundOverride(value)
+        }
 
     private val conversationRuntime: ConversationRuntimeController = ConversationRuntimeController(
         host = AppStateConversationRuntimeHost(this),
@@ -566,28 +608,25 @@ class AppState(
      */
     internal fun resetTransientControllersForScopeRotation() {
         conversationRuntime.stopWatch(clearState = true)
-        kernel.lanTopology.disposeAllPeerScopes()
         deviceTrust.onAccountScopeReset()
         bridgeCoordinator.onAccountScopeReset()
-        notificationCoordinator.onAccountScopeReset()
         settingsPreferences.onAccountScopeReset()
         keepAliveCoordinator.onAccountScopeReset()
-        cacheHydrationJob = null
         isSendingMessage = false
         isUploadingAttachment = false
         isContinuingWithProvider = false
     }
 
     internal fun enterLanLifecycleMode(): Boolean =
-        accountLifecycleCoordinator.enterLanMode().snapshot.isLanMode
+        kernel.accountLifecycle.enterLanMode().snapshot.isLanMode
 
     internal fun exitLanLifecycleMode(): Boolean =
-        accountLifecycleCoordinator.exitLanMode().scopeRotated
+        kernel.accountLifecycle.exitLanMode().scopeRotated
 
     internal fun applyDebugDemoAccountState(
         scopeLabel: String,
         signedInOverride: AuthState.SignedIn? = null,
-    ) = accountLifecycleCoordinator.applyDebugDemoLifecycle(scopeLabel, signedInOverride)
+    ) = kernel.accountLifecycle.applyDebugDemoLifecycle(scopeLabel, signedInOverride)
 
     internal fun reconcileDeviceTopologyDomain() {
         kernel.lanTopology.recomputeUnifiedDevices()
@@ -605,19 +644,11 @@ class AppState(
     fun resolveAvatarUrl(raw: String?): String? =
         resolveUserAvatarUrl(raw, (authState as? AuthState.SignedIn)?.serverUrl)
 
-    fun recordServerWebOrigin(serverUrl: String, webOrigin: String?) {
-        probedWebOriginServerUrl = serverUrl
-        serverWebOrigin = webOrigin?.trim()?.takeIf { it.isNotEmpty() }
-    }
+    fun recordServerWebOrigin(serverUrl: String, webOrigin: String?) =
+        kernel.accountLifecycle.recordServerWebOrigin(serverUrl, webOrigin)
 
-    suspend fun ensureServerWebOriginLoaded(serverUrl: String) {
-        if (debugDemoActive || probedWebOriginServerUrl == serverUrl) return
-        val probed = runCatching { auth.probeConfig(serverUrl) }.getOrNull() ?: return
-        probedWebOriginServerUrl = serverUrl
-        if ((authState as? AuthState.SignedIn)?.serverUrl == serverUrl) {
-            serverWebOrigin = probed.webOrigin?.trim()?.takeIf { it.isNotEmpty() }
-        }
-    }
+    suspend fun ensureServerWebOriginLoaded(serverUrl: String) =
+        kernel.accountLifecycle.ensureServerWebOriginLoaded(serverUrl)
 
     fun completeOnboarding() {
         if (onboardingCompleted) return
@@ -625,43 +656,14 @@ class AppState(
         localConfigService.set(ClientConfigKeys.appOnboardingSeen, true)
     }
 
-    fun resolveHelpCenterUrl(slug: String? = null): String {
-        val signedIn = authState as? AuthState.SignedIn
-        val activeWebOrigin = if (signedIn != null && probedWebOriginServerUrl == signedIn.serverUrl) {
-            serverWebOrigin
-        } else {
-            null
-        }
-        return HelpCenterUrls.resolveHelpUrl(
-            serverUrl = signedIn?.serverUrl,
-            webOrigin = activeWebOrigin,
-            slug = slug,
-        )
-    }
+    fun resolveHelpCenterUrl(slug: String? = null): String =
+        kernel.accountLifecycle.resolveHelpCenterUrl(slug)
 
-    /**
-     * Syncs the active account's profile (avatar, display name, plan, entitlements) from `GET /auth/me`.
-     * Throttled to once per 15s when `force == false` (matching Web `workbench-provider.tsx` & iOS `AppModel`).
-     */
     fun syncAccountProfile(force: Boolean = false) {
-        if (debugDemoActive || authState !is AuthState.SignedIn) return
-        val accountKey = auth.accountScopeKey()
-        val now = System.currentTimeMillis()
-        if (!force && lastProfileSyncAccountKey == accountKey && now - lastProfileSyncAtMs < 15_000L) {
-            return
-        }
-        lastProfileSyncAccountKey = accountKey
-        lastProfileSyncAtMs = now
         if (force) {
             dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown(currentUserAvatarUrl)
         }
-        launchInAccountScope {
-            runCatching { auth.refreshProfile(force = force) }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    Log.d(TAG, "Background /auth/me sync skipped: ${err.message}")
-                }
-        }
+        kernel.accountLifecycle.syncAccountProfile(force = force)
     }
 
     val mergedSessions: List<MergedSessionSummary> by derivedStateOf {
@@ -712,12 +714,12 @@ class AppState(
         accountScope.effect { withContext(ioDispatcher) { initialPool.closeAll() } }
         lanUiActions.attach(appScope)
         sidebarProjection.attach(appScope)
+        engineBindings.attach()
         observeSubscriptionUsageStore()
         wireTunnelPoolRevocation()
         wireDeviceFileReader()
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
-        wirePushRuntimeBridge()
         localConfigService.watchGroup(ClientConfigKeys.chromePrefKeys, appScope) { _ ->
             broadcastChromePrefs()
         }
@@ -737,12 +739,10 @@ class AppState(
                 onNetworkAvailable = { onNetworkAvailable() },
             ),
         )
-        accountLifecycleCoordinator.start()
-        authResolved = true
-        appScope.launch {
-            pushCoordinator.state.collect { pushState = it }
-        }
+        kernel.accountLifecycle.start()
     }
+
+    private fun pushActiveNotificationContext() = engineBindings.pushActiveNotificationContext()
 
     private fun wireDeviceFileReader() = bridgeCoordinator.wireDeviceFileReader()
 
@@ -785,7 +785,7 @@ class AppState(
 
     fun onBackground() = appRuntimeController.onBackground()
 
-    // ── Authentication (single authoritative entry via `accountLifecycleCoordinator` -> `accountSessionService`) ──
+    // ── Authentication (delegates directly to pure Core `AppKernel.accountLifecycle`) ──
 
     suspend fun signInLocal(
         serverUrl: String,
@@ -793,7 +793,7 @@ class AppState(
         password: String,
         activateImmediately: Boolean = true,
     ) {
-        accountLifecycleCoordinator.signInLocal(
+        kernel.accountLifecycle.signInLocal(
             serverUrl = serverUrl,
             email = email,
             password = password,
@@ -806,7 +806,7 @@ class AppState(
         requestSecret: String,
         activateImmediately: Boolean = false,
     ) {
-        accountLifecycleCoordinator.exchangeMobileQrLogin(
+        kernel.accountLifecycle.exchangeMobileQrLogin(
             payload = payload,
             requestSecret = requestSecret,
             activateImmediately = activateImmediately,
@@ -818,85 +818,27 @@ class AppState(
         deviceCode: String,
         activateImmediately: Boolean = false,
     ): DeviceFlowPollOutcome =
-        accountLifecycleCoordinator.pollDeviceFlow(
+        kernel.accountLifecycle.pollDeviceFlow(
             serverUrl = serverUrl,
             deviceCode = deviceCode,
             activateImmediately = activateImmediately,
         )
 
     suspend fun enterSignedInWorkspace() {
-        accountLifecycleCoordinator.enterSignedInWorkspace()
+        kernel.accountLifecycle.enterSignedInWorkspace()
     }
 
-    suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String {
-        val started = auth.startOidc(serverUrl, AppChannelConfig.current.oidcRedirectUri)
-        pendingOidcServerUrl = serverUrl
-        pendingOidcState = started.state
-        return started.authorizeUrl
-    }
+    suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String =
+        engineBindings.prepareOidcAuthorizeUrl(serverUrl)
 
-    suspend fun launchOidc(context: Context, serverUrl: String, darkTheme: Boolean) {
-        val url = prepareOidcAuthorizeUrl(serverUrl)
-        CustomTabsLauncher.open(context, url, darkTheme = darkTheme)
-    }
+    suspend fun launchOidc(context: Context, serverUrl: String, darkTheme: Boolean) =
+        engineBindings.launchOidc(context, serverUrl, darkTheme)
 
-    fun handleDeepLink(uri: Uri) {
-        val raw = uri.toString()
-        if (LanCrypto.parseLanPairingUri(raw) != null) {
-            openAddLanDeviceSheet(initialUri = raw)
-            return
-        }
-        ShareInviteLinkParser.parse(raw)?.let { parsed ->
-            openShareInvite(parsed.token, parsed.serverOrigin)
-            return
-        }
-        if (AppChannelConfig.current.acceptsUrlScheme(uri.scheme) && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
-            val code = uri.getQueryParameter("code") ?: return
-            val state = uri.getQueryParameter("state") ?: return
-            val serverUrl = pendingOidcServerUrl ?: return
-            if (pendingOidcState != null && pendingOidcState != state) {
-                showToast("登录状态校验失败，请重试", "danger")
-                return
-            }
-            scope.launch {
-                try {
-                    accountLifecycleCoordinator.completeOidc(
-                        serverUrl = serverUrl,
-                        code = code,
-                        state = state,
-                        redirectUri = AppChannelConfig.current.oidcRedirectUri,
-                    )
-                    pendingOidcServerUrl = null
-                    pendingOidcState = null
-                } catch (err: Throwable) {
-                    showToast(err.message ?: "登录未完成，请重试", "danger")
-                }
-            }
-        }
-    }
+    fun handleDeepLink(uri: Uri) = engineBindings.handleDeepLink(uri)
 
-    fun handlePushDestination(dest: PushNotificationDestination) {
-        if (!canEnterWorkspace) {
-            PushRuntimeBridge.pendingDestinations.enqueue(dest)
-            return
-        }
-        navigateToPushDestination(dest)
-    }
+    fun handlePushDestination(dest: PushNotificationDestination) = engineBindings.handlePushDestination(dest)
 
-    internal fun flushPendingPushDestinations() {
-        val pending = PushRuntimeBridge.pendingDestinations.drainIfReady(canEnterWorkspace)
-        val latest = pending.lastOrNull() ?: return
-        navigateToPushDestination(latest)
-    }
-
-    private fun navigateToPushDestination(dest: PushNotificationDestination) {
-        val sid = dest.sessionId
-        if (!dest.encryptedDevice && !sid.isNullOrBlank()) {
-            openConversation(dest.deviceId, sid)
-        } else {
-            openDevice(dest.deviceId)
-        }
-    }
+    internal fun flushPendingPushDestinations() = engineBindings.flushPendingPushDestinations()
 
     fun openShareInvite(token: String, serverOrigin: String? = null) {
         val clean = token.trim()
@@ -924,7 +866,7 @@ class AppState(
 
     fun signOut() {
         scope.launch {
-            accountLifecycleCoordinator.signOut()
+            kernel.accountLifecycle.signOut()
         }
     }
 
@@ -947,11 +889,7 @@ class AppState(
      * LAN-direct local notifications & local live updates show real titles/details and session deep links.
      */
     fun requiresCloudE2eeRedaction(deviceId: String): Boolean =
-        NotificationPolicy.requiresCloudE2eeRedaction(
-            isLanDirect = isLanDirectDevice(deviceId),
-            isLocalLanRelay = isLanRelayedDevice(deviceId) && !isCloudRelayedLanDevice(deviceId),
-            requiresTunnelE2ee = tunnelPool.requiresE2ee(deviceId),
-        )
+        kernel.notificationEngine.requiresCloudE2eeRedaction(deviceId)
 
     fun lanDeviceMeta(deviceId: String): LanDeviceMeta? = lanTopologySnapshot.lanDeviceMeta(deviceId)
 
@@ -1208,13 +1146,13 @@ class AppState(
 
     internal fun pushDevicesToActiveWebViews() = bridgeCoordinator.pushDevicesToActiveWebViews()
 
-    internal fun refreshLiveUpdatesForDeviceChange() = notificationCoordinator.refreshLiveUpdatesForDeviceChange()
+    internal fun refreshLiveUpdatesForDeviceChange() = kernel.notificationEngine.refreshLiveUpdatesForDeviceChange()
 
     fun openConversation(deviceId: String, sessionId: String) {
         activeMenu = null
         drawerOpen = false
         appScope.launch { notificationService.dismiss(listOf("$deviceId::$sessionId")) }
-        notificationCoordinator.recordSessionOpened(deviceId, sessionId)
+        kernel.notificationEngine.recordSessionOpened(deviceId, sessionId)
         activateEncryptedDevice(deviceId)
         val dest = PrimaryDestination.Conversation(deviceId, sessionId)
         destination = dest
@@ -1375,10 +1313,10 @@ class AppState(
     }
 
     fun isLiveUpdatePinned(deviceId: String, sessionId: String): Boolean =
-        notificationCoordinator.isLiveUpdatePinned(deviceId, sessionId)
+        kernel.notificationEngine.isLiveUpdatePinned(deviceId, sessionId)
 
     fun togglePinLiveUpdate(deviceId: String, sessionId: String) =
-        notificationCoordinator.togglePinLiveUpdate(deviceId, sessionId)
+        kernel.notificationEngine.togglePinLiveUpdate(deviceId, sessionId)
 
     fun exportLoadedMessagesJson() =
         conversationActions.exportLoadedMessagesJson()
@@ -1485,12 +1423,17 @@ class AppState(
         selections = selections,
     )
 
-    // ── Multi-Task Live Updates Sync (delegates to `NotificationAndLiveUpdateCoordinator`) ──
+    // ── Multi-Task Live Updates Sync (delegates directly to Core `AppKernel.notificationEngine`) ──
 
-    internal fun syncLiveUpdateFromActive(deviceId: String, sessionId: String) =
-        notificationCoordinator.syncLiveUpdateFromActive(deviceId, sessionId)
+    internal fun syncLiveUpdateFromActive(deviceId: String, sessionId: String) {
+        pushActiveNotificationContext()
+        kernel.notificationEngine.syncLiveUpdateFromActive(deviceId, sessionId)
+    }
 
-    internal fun syncLiveUpdateFromMerged() = notificationCoordinator.syncLiveUpdateFromMerged()
+    internal fun syncLiveUpdateFromMerged() {
+        pushActiveNotificationContext()
+        kernel.notificationEngine.syncLiveUpdateFromMerged()
+    }
 
     // ── Commit-Reveal 8-Digit SAS Pairing, Revocation, Trust Cleanup, Sharing & Normal-Mode Fallback ──
     // Delegates cleanly to `DeviceTrustAndShareController` (owns `sasPairingScope` & revocation subscription).
@@ -1611,61 +1554,59 @@ class AppState(
 
     fun clearOfflineCache() = settingsPreferences.clearOfflineCache()
 
-    // ── Push Registration & Notification Preferences (delegates to `NotificationAndLiveUpdateCoordinator`) ──
-
-    private fun wirePushRuntimeBridge() = notificationCoordinator.wirePushRuntimeBridge()
+    // ── Push Registration & Notification Preferences (delegates directly to Core `AppKernel.notificationEngine`) ──
 
     fun currentNotificationPreferences(): NotificationPreferences =
-        notificationCoordinator.currentNotificationPreferences()
+        kernel.notificationEngine.currentNotificationPreferences()
 
-    internal fun publishPushRuntimeSnapshot() = notificationCoordinator.publishPushRuntimeSnapshot()
+    internal fun publishPushRuntimeSnapshot() = kernel.notificationEngine.publishRuntimeSnapshot()
 
-    fun updatePushEnabled(enabled: Boolean) = notificationCoordinator.updatePushEnabled(enabled)
+    fun updatePushEnabled(enabled: Boolean) = kernel.notificationEngine.updatePushEnabled(enabled)
 
-    fun updateLiveUpdatesEnabled(enabled: Boolean) = notificationCoordinator.updateLiveUpdatesEnabled(enabled)
+    fun updateLiveUpdatesEnabled(enabled: Boolean) = kernel.notificationEngine.updateLiveUpdatesEnabled(enabled)
 
-    fun updateOnlyWhenBackground(enabled: Boolean) = notificationCoordinator.updateOnlyWhenBackground(enabled)
+    fun updateOnlyWhenBackground(enabled: Boolean) = kernel.notificationEngine.updateOnlyWhenBackground(enabled)
 
-    fun updateNotifyOnApproval(enabled: Boolean) = notificationCoordinator.updateNotifyOnApproval(enabled)
+    fun updateNotifyOnApproval(enabled: Boolean) = kernel.notificationEngine.updateNotifyOnApproval(enabled)
 
-    fun updateNotifyOnQuestion(enabled: Boolean) = notificationCoordinator.updateNotifyOnQuestion(enabled)
+    fun updateNotifyOnQuestion(enabled: Boolean) = kernel.notificationEngine.updateNotifyOnQuestion(enabled)
 
-    fun updateNotifyOnComplete(enabled: Boolean) = notificationCoordinator.updateNotifyOnComplete(enabled)
+    fun updateNotifyOnComplete(enabled: Boolean) = kernel.notificationEngine.updateNotifyOnComplete(enabled)
 
-    fun updateNotifyOnError(enabled: Boolean) = notificationCoordinator.updateNotifyOnError(enabled)
+    fun updateNotifyOnError(enabled: Boolean) = kernel.notificationEngine.updateNotifyOnError(enabled)
 
-    fun updateNotifySound(enabled: Boolean) = notificationCoordinator.updateNotifySound(enabled)
+    fun updateNotifySound(enabled: Boolean) = kernel.notificationEngine.updateNotifySound(enabled)
 
-    fun updateNotifySharedActivity(enabled: Boolean) = notificationCoordinator.updateNotifySharedActivity(enabled)
+    fun updateNotifySharedActivity(enabled: Boolean) = kernel.notificationEngine.updateNotifySharedActivity(enabled)
 
-    fun isDeviceSharedWithMe(deviceId: String): Boolean = notificationCoordinator.isDeviceSharedWithMe(deviceId)
+    fun isDeviceSharedWithMe(deviceId: String): Boolean = kernel.notificationEngine.isDeviceSharedWithMe(deviceId)
 
     fun isSessionSharedActivity(
         deviceId: String,
         lastActorRole: String?,
         lastActorUserId: String?,
-    ): Boolean = notificationCoordinator.isSessionSharedActivity(deviceId, lastActorRole, lastActorUserId)
+    ): Boolean = kernel.notificationEngine.isSessionSharedActivity(deviceId, lastActorRole, lastActorUserId)
 
     fun isSessionSilencedBySharedPref(
         deviceId: String,
         lastActorRole: String?,
         lastActorUserId: String?,
-    ): Boolean = notificationCoordinator.isSessionSilencedBySharedPref(deviceId, lastActorRole, lastActorUserId)
+    ): Boolean = kernel.notificationEngine.isSessionSilencedBySharedPref(deviceId, lastActorRole, lastActorUserId)
 
     fun isSessionUnreadVisible(session: MergedSessionSummary): Boolean =
-        notificationCoordinator.isSessionUnreadVisible(session)
+        kernel.notificationEngine.isSessionUnreadVisible(session)
 
     fun syncPushPreferencesFromServer(force: Boolean = false) =
-        notificationCoordinator.syncPushPreferencesFromServer(force)
+        kernel.notificationEngine.syncPushPreferencesFromServer(force)
 
     internal fun observeWatchSessionNotification(
         deviceId: String,
         ev: dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent,
-    ) = notificationCoordinator.observeWatchSessionNotification(deviceId, ev)
+    ) = kernel.notificationEngine.observeWatchSessionNotification(deviceId, ev)
 
-    fun grantPrivacyConsent() = notificationCoordinator.grantPrivacyConsent()
+    fun grantPrivacyConsent() = kernel.notificationEngine.grantPrivacyConsent()
 
-    internal fun syncPush() = notificationCoordinator.syncPush()
+    internal fun syncPush() = kernel.notificationEngine.syncPush()
 
     // ── In-App Version Check & Direct-APK Auto-Updater (delegates to `AppUpdateCoordinator`) ──
 
@@ -1698,15 +1639,7 @@ class AppState(
         tone: String = "default",
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
-    ) {
-        val next = ToastBanner(message = message, tone = tone, actionLabel = actionLabel, onAction = onAction)
-        toast = next
-        val durationMs = if (actionLabel != null) 4_200L else 2_400L
-        scope.launch {
-            delay(durationMs)
-            if (toast?.id == next.id) toast = null
-        }
-    }
+    ) = engineBindings.showToast(message, tone, actionLabel, onAction)
 
     // ── Debug-only Visual Demo Seeder (delegates to `debug/DebugDemoSeeder.kt`, NEVER active in Release) ──
 
