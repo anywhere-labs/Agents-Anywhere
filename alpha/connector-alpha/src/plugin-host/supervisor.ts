@@ -9,13 +9,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { Mesh, Router, type RunningServer } from "meshcall";
+import { InvalidArgumentError, Mesh, Router, type RunningServer } from "meshcall";
 
-import {
-  PLUGIN_RUNTIME_SERVICE,
-  type LocalRouterHost,
-} from "../host/local-router-host.js";
+import type { LocalRouterHost } from "../host/local-router-host.js";
 import type { LogStore } from "../storage/log-store.js";
+import type { StateDb } from "../storage/state-db.js";
+import { PluginRuntimeClient } from "./client.js";
 import {
   PluginHostControlService,
   type PluginHostBootstrapMessage,
@@ -47,7 +46,12 @@ export interface PluginHostSupervisorOptions {
   readonly instanceId: string;
   readonly coreHostInstanceId?: string;
   readonly logStore?: LogStore;
+  readonly stateDb?: StateDb;
   readonly initialSafeMode?: boolean;
+  readonly builtinPluginDirs?: readonly string[];
+  readonly userPluginDirs?: readonly string[];
+  readonly disabledPluginIds?: readonly string[];
+  readonly allowBuiltinOverride?: boolean;
   readonly backoffScheduleMs?: readonly number[];
   readonly maxCrashesInWindow?: number;
   readonly crashWindowMs?: number;
@@ -125,6 +129,8 @@ export class PluginHostSupervisor {
 
   private _coreMesh: Mesh | null = null;
   private _coreServing: RunningServer | null = null;
+  private readonly _client: PluginRuntimeClient;
+  private readonly _fallbackKv = new Map<string, string>();
   private _child: ChildProcess | null = null;
   private _restartTimer: NodeJS.Timeout | null = null;
 
@@ -147,6 +153,11 @@ export class PluginHostSupervisor {
     this._startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     this._shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this._safeMode = options.initialSafeMode === true;
+    this._client = new PluginRuntimeClient(() => this._requireCoreMesh(), options.instanceId);
+  }
+
+  get client(): PluginRuntimeClient {
+    return this._client;
   }
 
   get instanceId(): string {
@@ -205,24 +216,11 @@ export class PluginHostSupervisor {
   }
 
   async health(timeoutMs = 5_000): Promise<PluginRuntimeHealthOutput> {
-    const mesh = this._requireCoreMesh();
-    return mesh.unary<Record<string, never>, PluginRuntimeHealthOutput>(
-      PLUGIN_RUNTIME_SERVICE,
-      "health",
-      {},
-      { instance: this._options.instanceId, timeoutMs },
-    );
+    return this._client.health(timeoutMs);
   }
 
   async listPlugins(timeoutMs = 5_000): Promise<PluginSummary[]> {
-    const mesh = this._requireCoreMesh();
-    const res = await mesh.unary<Record<string, never>, { plugins: PluginSummary[] }>(
-      PLUGIN_RUNTIME_SERVICE,
-      "list_plugins",
-      {},
-      { instance: this._options.instanceId, timeoutMs },
-    );
-    return res.plugins;
+    return this._client.listPlugins(timeoutMs);
   }
 
   async stop(): Promise<void> {
@@ -247,10 +245,35 @@ export class PluginHostSupervisor {
     const mesh = new Mesh(new Router(this._options.router.url), {
       credentials: this._options.router.localServerCredentials(),
     });
+    const scopedKvKey = (pluginId: string, key: string): string => {
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(pluginId)) {
+        throw new InvalidArgumentError(`Invalid plugin_id "${pluginId}" for plugin KV`, {
+          details: { field: "plugin_id", reason: "invalid_plugin_id" },
+        });
+      }
+      return `plugin_kv:${pluginId}:${key}`;
+    };
     const hostService = new PluginHostControlService({
       isSafeMode: () => this._safeMode,
       onEmitLog: (pluginId, level, message, fields) => {
         this._recordLog(level, `[plugin:${pluginId}] ${message}`, fields);
+      },
+      getPluginKv: (pluginId, key) => {
+        const k = scopedKvKey(pluginId, key);
+        if (this._options.stateDb) {
+          const val = this._options.stateDb.getKv<string>(k);
+          return typeof val === "string" ? val : null;
+        }
+        return this._fallbackKv.get(k) ?? null;
+      },
+      setPluginKv: (pluginId, key, value) => {
+        const k = scopedKvKey(pluginId, key);
+        if (this._options.stateDb) {
+          this._options.stateDb.setKv(k, value);
+          return;
+        }
+        if (value === null) this._fallbackKv.delete(k);
+        else this._fallbackKv.set(k, value);
       },
     });
     mesh.mount(hostService, {
@@ -285,6 +308,12 @@ export class PluginHostSupervisor {
       instance_id: this._options.instanceId,
       safe_mode: this._safeMode,
       data_dir: this._options.dataDir,
+      ...(this._options.builtinPluginDirs ? { builtin_plugin_dirs: this._options.builtinPluginDirs } : {}),
+      ...(this._options.userPluginDirs ? { user_plugin_dirs: this._options.userPluginDirs } : {}),
+      ...(this._options.disabledPluginIds ? { disabled_plugin_ids: this._options.disabledPluginIds } : {}),
+      ...(this._options.allowBuiltinOverride !== undefined
+        ? { allow_builtin_override: this._options.allowBuiltinOverride }
+        : {}),
     };
 
     const child = spawn(process.execPath, [this._entryScript], {
@@ -534,6 +563,10 @@ export class PluginHostSupervisor {
     fields?: Record<string, unknown>,
   ): void {
     if (!this._options.logStore) return;
-    this._options.logStore.log(level, "plugin-host", message, fields);
+    try {
+      this._options.logStore.log(level, "plugin-host", message, fields);
+    } catch {
+      // Ignore late log writes after teardown removes a temporary dataDir.
+    }
   }
 }

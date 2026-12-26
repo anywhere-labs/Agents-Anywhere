@@ -8,6 +8,7 @@ import { Context, Service, type Disposable } from "cordis";
 import {
   PluginHostSupervisor,
   type PluginHostSnapshot,
+  type PluginRuntimeClient,
   type PluginRuntimeHealthOutput,
   type PluginSummary,
 } from "../../plugin-host/index.js";
@@ -20,6 +21,10 @@ export interface PluginHostServiceConfig {
   readonly instanceNonce: string;
   readonly enabled?: boolean;
   readonly initialSafeMode?: boolean;
+  readonly builtinPluginDirs?: readonly string[];
+  readonly userPluginDirs?: readonly string[];
+  readonly disabledPluginIds?: readonly string[];
+  readonly allowBuiltinOverride?: boolean;
   readonly backoffScheduleMs?: readonly number[];
   readonly maxCrashesInWindow?: number;
   readonly crashWindowMs?: number;
@@ -78,8 +83,21 @@ export class PluginHostService extends Service {
       dataDir: this._config.dataDir,
       instanceId,
       logStore: this.ctx.storage.logStore,
+      stateDb: this.ctx.storage.stateDb,
       ...(this._config.initialSafeMode !== undefined
         ? { initialSafeMode: this._config.initialSafeMode }
+        : {}),
+      ...(this._config.builtinPluginDirs !== undefined
+        ? { builtinPluginDirs: this._config.builtinPluginDirs }
+        : {}),
+      ...(this._config.userPluginDirs !== undefined
+        ? { userPluginDirs: this._config.userPluginDirs }
+        : {}),
+      ...(this._config.disabledPluginIds !== undefined
+        ? { disabledPluginIds: this._config.disabledPluginIds }
+        : {}),
+      ...(this._config.allowBuiltinOverride !== undefined
+        ? { allowBuiltinOverride: this._config.allowBuiltinOverride }
         : {}),
       ...(this._config.backoffScheduleMs !== undefined
         ? { backoffScheduleMs: this._config.backoffScheduleMs }
@@ -121,6 +139,13 @@ export class PluginHostService extends Service {
       this._supervisor = null;
       await sup?.stop().catch(() => undefined);
     };
+  }
+
+  get client(): PluginRuntimeClient {
+    if (!this._supervisor) {
+      throw new Error("PluginHostService is disabled or not started");
+    }
+    return this._supervisor.client;
   }
 
   async health(timeoutMs?: number): Promise<PluginRuntimeHealthOutput> {

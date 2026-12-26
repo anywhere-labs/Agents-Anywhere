@@ -1,23 +1,26 @@
 /**
- * Isolated Agent Plugin Host child-process entry point (Wave P0 shell).
+ * Isolated Agent Plugin Host child-process entry point (Wave P1).
  *
  * Security & lifecycle invariants:
  * - Receives its one-time `plugin_host` Router credentials strictly over stdin (never CLI argv,
  *   never written to disk).
  * - Keeps stdin open as a parent-death sentinel: if Connector Core exits or is SIGKILLed, stdin
  *   EOF immediately triggers clean Cordis teardown and process exit (zero orphan workers).
- * - Runs its own standalone Cordis v4 root (`Context`) completely isolated from Core memory.
+ * - Runs its own standalone Cordis v4 root (`Context`) mounting `AgentPlatformService` and
+ *   `PluginLoaderService`, loading built-in and user plugins symmetrically in isolated child Fibers.
  */
 
 import { Context } from "cordis";
 import { Mesh, Router, RouterCredentials, type RunningServer } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE } from "../host/local-router-host.js";
+import { dispatchAapStream, dispatchAapUnary, serializeAapError } from "./aap-proxy.js";
+import { AgentPlatformService } from "./agent-platform-service.js";
+import { PluginLoaderService } from "./plugin-loader.js";
 import {
   PluginRuntimeService,
   type PluginHostBootstrapMessage,
   type PluginHostReadyMessage,
-  type PluginSummary,
 } from "./protocol.js";
 
 function readBootstrapLine(timeoutMs = 10_000): Promise<PluginHostBootstrapMessage> {
@@ -96,7 +99,6 @@ async function main(): Promise<void> {
   const bootstrap = await readBootstrapLine();
 
   const cordisRoot = new Context();
-  const plugins: PluginSummary[] = [];
 
   const mesh = new Mesh(new Router(bootstrap.router_url), {
     credentials: RouterCredentials.basic(bootstrap.username, bootstrap.password),
@@ -104,6 +106,27 @@ async function main(): Promise<void> {
 
   let serving: RunningServer | null = null;
   let shuttingDown = false;
+
+  const emitHostLog = (
+    pluginId: string,
+    level: "debug" | "info" | "warn" | "error",
+    message: string,
+    fields?: Record<string, unknown>,
+  ) => {
+    void mesh
+      .unary(
+        PLUGIN_HOST_SERVICE,
+        "emit_log",
+        {
+          plugin_id: pluginId,
+          level,
+          message: message.slice(0, 4000),
+          ...(fields ? { fields } : {}),
+        },
+        { timeoutMs: 2_000 },
+      )
+      .catch(() => undefined);
+  };
 
   const shutdown = async (reason: string, exitCode: number) => {
     if (shuttingDown) return;
@@ -146,14 +169,77 @@ async function main(): Promise<void> {
     void shutdown(`unhandledRejection: ${msg.slice(0, 200)}`, 1);
   });
 
-  // Verify bidirectional Core <-> PluginHost connectivity over LocalRouterHost before declaring ready.
+  // Verify bidirectional Core <-> PluginHost connectivity over LocalRouterHost before loading plugins.
   await mesh.unary(PLUGIN_HOST_SERVICE, "ping", {}, { timeoutMs: 5_000 });
+
+  const agentPlatform = await cordisRoot.use(AgentPlatformService);
+  agentPlatform.onStderr((agentId, line) => {
+    if (line.trim()) {
+      emitHostLog(agentId, "debug", line);
+    }
+  });
+
+  const pluginLoader = await cordisRoot.use(PluginLoaderService, {
+    ...(bootstrap.builtin_plugin_dirs ? { builtinDirs: bootstrap.builtin_plugin_dirs } : {}),
+    ...(bootstrap.user_plugin_dirs ? { userDirs: bootstrap.user_plugin_dirs } : {}),
+    safeMode: bootstrap.safe_mode,
+    ...(bootstrap.disabled_plugin_ids ? { disabledPluginIds: bootstrap.disabled_plugin_ids } : {}),
+    ...(bootstrap.allow_builtin_override !== undefined
+      ? { allowBuiltinOverride: bootstrap.allow_builtin_override }
+      : {}),
+  });
 
   const runtimeService = new PluginRuntimeService({
     instanceId: bootstrap.instance_id,
     safeMode: bootstrap.safe_mode,
     startedAtMs,
-    listPlugins: () => plugins,
+    listPlugins: () => pluginLoader.listPlugins(),
+    listCatalog: () => agentPlatform.listCatalog(),
+    enablePlugin: (pluginId) => pluginLoader.enablePlugin(pluginId),
+    disablePlugin: (pluginId) => pluginLoader.disablePlugin(pluginId),
+    reloadPlugin: (pluginId) => pluginLoader.reloadPlugin(pluginId),
+    probeAgent: (agentId, ctx) => agentPlatform.probeAgent(agentId, ctx),
+    startAgent: (params) => agentPlatform.startAgent(params.agentId, params),
+    stopAgent: (agentId) => agentPlatform.stopAgent(agentId),
+    getAddonStatus: (agentId, env, settings) => agentPlatform.getAddonStatus(agentId, { env, settings }),
+    invokeAction: (agentId, actionId, input, env, settings, signal) =>
+      agentPlatform.invokeAction(agentId, actionId, input, { env, settings, ...(signal ? { signal } : {}) }),
+    readUsage: (agentId, env, program, refresh) =>
+      agentPlatform.readUsage(agentId, {
+        env,
+        ...(program !== undefined ? { program } : {}),
+        ...(refresh !== undefined ? { refresh } : {}),
+      }),
+    inspectConfig: (agentId, env) => agentPlatform.inspectConfig(agentId, env),
+    diffConfig: (agentId, input, env) => agentPlatform.diffConfig(agentId, input, env),
+    applyConfig: (agentId, input, env) => agentPlatform.applyConfig(agentId, input, env),
+    restoreConfig: (agentId, env) => agentPlatform.restoreConfig(agentId, env),
+    listMcp: (agentId, scope, cwd, env) =>
+      agentPlatform.listMcp(agentId, { env, scope, ...(cwd ? { cwd } : {}) }),
+    diffMcp: (agentId, servers, scope, cwd, env) =>
+      agentPlatform.diffMcp(agentId, servers, { env, scope, ...(cwd ? { cwd } : {}) }),
+    applyMcp: (agentId, servers, scope, cwd, env) =>
+      agentPlatform.applyMcp(agentId, servers, { env, scope, ...(cwd ? { cwd } : {}) }),
+    removeMcp: (agentId, serverId, scope, cwd, env) =>
+      agentPlatform.removeMcp(agentId, serverId, { env, scope, ...(cwd ? { cwd } : {}) }),
+    aapUnary: async (agentId, method, params, signal) => {
+      let handler;
+      try {
+        handler = agentPlatform.getLiveHandler(agentId);
+      } catch (err) {
+        serializeAapError(err);
+      }
+      return dispatchAapUnary(handler, method, params, signal);
+    },
+    aapStream: async function* (agentId, method, params, signal) {
+      let handler;
+      try {
+        handler = agentPlatform.getLiveHandler(agentId);
+      } catch (err) {
+        serializeAapError(err);
+      }
+      yield* dispatchAapStream(handler, method, params, signal);
+    },
   });
 
   mesh.mount(runtimeService, {
@@ -168,21 +254,20 @@ async function main(): Promise<void> {
     strict: true,
   });
 
-  await mesh
-    .unary(
-      PLUGIN_HOST_SERVICE,
-      "emit_log",
-      {
-        plugin_id: "plugin-host",
-        level: "info",
-        message: bootstrap.safe_mode
-          ? "Isolated Plugin Host started in Safe Mode"
-          : "Isolated Plugin Host started",
-        fields: { pid: process.pid, instance_id: bootstrap.instance_id, safe_mode: bootstrap.safe_mode },
-      },
-      { timeoutMs: 2_000 },
-    )
-    .catch(() => undefined);
+  const loadedCount = pluginLoader.listPlugins().filter((p) => p.status === "loaded").length;
+  emitHostLog(
+    "plugin-host",
+    "info",
+    bootstrap.safe_mode
+      ? "Isolated Plugin Host started in Safe Mode"
+      : "Isolated Plugin Host started",
+    {
+      pid: process.pid,
+      instance_id: bootstrap.instance_id,
+      safe_mode: bootstrap.safe_mode,
+      plugins_loaded: loadedCount,
+    },
+  );
 
   const ready: PluginHostReadyMessage = {
     v: 1,

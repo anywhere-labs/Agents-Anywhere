@@ -1,0 +1,335 @@
+/**
+ * Canonical TypeScript Cordis Plugin SDK for Agents Anywhere (`@anywhere-labs/plugin-sdk`).
+ *
+ * Built-in pre-installed Agent plugins and user-installed third-party plugins implement
+ * the exact same contract, manifest schema, and Cordis registration API.
+ */
+
+import type { Context } from "cordis";
+import type { AapHandler } from "@anywhere-labs/aap";
+
+import type {
+  AgentConfigApplyInput,
+  AgentConfigApplyResult,
+  AgentConfigDiffResult,
+  AgentConfigInspection,
+  AgentConfigRestoreResult,
+  ProviderApiFormat,
+} from "../runtime/agent-config/types.js";
+import type { AgentInstallMethod, AgentPlatform, AgentProtocol } from "../runtime/agents/agent-catalog.js";
+import type { AgentHandle, InitialAgentCatalog } from "../runtime/agents/drivers/types.js";
+
+export const PLUGIN_SDK_API_VERSION = 1 as const;
+
+export type LocalizedString =
+  | string
+  | {
+      readonly default: string;
+      readonly i18n?: Readonly<Record<string, string>>;
+    };
+
+/**
+ * Monochrome template vector glyph (100% XSS-free, rendered in `currentColor` across
+ * Web `<svg>`, iOS `SVGPathParser`, Android Compose `PathParser`, and ArkUI `Path2D`).
+ */
+export type AgentMarkShape =
+  | string
+  | {
+      readonly d: string;
+      readonly evenOdd?: true;
+      readonly stroke?: number;
+      readonly opacity?: number;
+    };
+
+export interface AgentMark {
+  readonly viewBox: string;
+  readonly shapes: readonly AgentMarkShape[];
+}
+
+export interface CompiledAgentMark {
+  readonly mark: AgentMark;
+  readonly hash: string;
+  readonly bytes: number;
+}
+
+export interface PluginSettingOption {
+  readonly value: string;
+  readonly label: LocalizedString;
+}
+
+export interface PluginSettingField {
+  readonly key: string;
+  readonly type: "boolean" | "select" | "text" | "secret";
+  readonly label: LocalizedString;
+  readonly description?: LocalizedString;
+  readonly defaultValue?: string | boolean | null;
+  readonly options?: readonly PluginSettingOption[];
+  readonly confirmPrompt?: LocalizedString;
+  readonly restartRequired?: boolean;
+  readonly platforms?: readonly AgentPlatform[];
+}
+
+export interface PluginActionDescriptor {
+  readonly id: string;
+  readonly label: LocalizedString;
+  readonly description?: LocalizedString;
+  readonly destructive?: boolean;
+  readonly confirmPrompt?: LocalizedString;
+  readonly platforms?: readonly AgentPlatform[];
+}
+
+export interface PluginStatusRow {
+  readonly key: string;
+  readonly label: LocalizedString;
+  readonly value: LocalizedString;
+  readonly tone?: "neutral" | "ok" | "warn" | "error";
+}
+
+export interface PluginAddonStatus {
+  readonly summary?: LocalizedString;
+  readonly rows: readonly PluginStatusRow[];
+  readonly actions?: readonly PluginActionDescriptor[];
+}
+
+export interface PluginActionResult {
+  readonly ok: boolean;
+  readonly message?: LocalizedString;
+  readonly status?: PluginAddonStatus;
+  readonly restartRequired?: boolean;
+  readonly data?: Record<string, unknown>;
+}
+
+export interface AgentPluginCapabilities {
+  readonly supportsArgs?: boolean;
+  readonly supportsLogin?: boolean;
+  readonly supportsLogout?: boolean;
+  readonly supportsInstall?: boolean;
+  readonly supportsUpdate?: boolean;
+  readonly supportsConfig?: boolean;
+  readonly supportsMcp?: boolean;
+  readonly supportsUsage?: boolean;
+  readonly supportedApiFormats?: readonly ProviderApiFormat[];
+}
+
+export interface AgentPluginManifest {
+  readonly id: string;
+  readonly name: string;
+  readonly website?: string;
+  readonly protocol: AgentProtocol;
+  readonly platforms: readonly AgentPlatform[];
+  readonly aliases?: readonly string[];
+  readonly icon?: AgentMark;
+  readonly iconHash?: string;
+  readonly scratchDirs?: readonly string[];
+  readonly capabilities?: AgentPluginCapabilities;
+  readonly settingsSchema?: readonly PluginSettingField[];
+  readonly actions?: readonly PluginActionDescriptor[];
+}
+
+export interface AgentProbeContext {
+  readonly platform: AgentPlatform;
+  readonly env: NodeJS.ProcessEnv;
+  readonly customCommand?: string | null;
+  readonly settings?: Readonly<Record<string, unknown>>;
+}
+
+export interface AgentProbeResult {
+  readonly installed: boolean;
+  readonly program?: string | null;
+  readonly version?: string | null;
+  readonly detail?: string | null;
+}
+
+export interface AgentRuntimeLaunchContext {
+  readonly agentId: string;
+  readonly title: string;
+  readonly defaultCwd: string;
+  readonly command?: string | null;
+  readonly args: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly settings: Readonly<Record<string, unknown>>;
+  readonly initialCatalog?: InitialAgentCatalog;
+  readonly onStderr: (line: string) => void;
+  readonly signal?: AbortSignal;
+}
+
+export interface AgentOpsFacet {
+  readonly installMethods?: readonly AgentInstallMethod[];
+  readonly install?: (
+    methodId: AgentInstallMethod["id"] | undefined,
+    ctx: { env: NodeJS.ProcessEnv; platform: AgentPlatform; signal?: AbortSignal; onOutput?: (chunk: string) => void },
+  ) => Promise<{ ok: boolean; output: string; error?: string }>;
+  readonly checkUpdate?: (ctx: {
+    env: NodeJS.ProcessEnv;
+    platform: AgentPlatform;
+    currentVersion?: string | null;
+  }) => Promise<{ latestVersion?: string | null; updateAvailable: boolean; detail?: string }>;
+  readonly update?: (ctx: {
+    env: NodeJS.ProcessEnv;
+    platform: AgentPlatform;
+    signal?: AbortSignal;
+    onOutput?: (chunk: string) => void;
+  }) => Promise<{ ok: boolean; output: string; error?: string }>;
+  readonly beforeUpdate?: (ctx: { platform: AgentPlatform }) => Promise<{ stopRunning?: boolean } | void>;
+  readonly afterUpdate?: (ctx: { platform: AgentPlatform; ok: boolean }) => Promise<void>;
+}
+
+export interface AgentAuthFacet {
+  readonly loginArgs?: readonly string[];
+  readonly logoutArgs?: readonly string[];
+  readonly checkStatus?: (ctx: {
+    env: NodeJS.ProcessEnv;
+    program?: string | null;
+  }) => Promise<{ authenticated: boolean; account?: string | null; detail?: string | null }>;
+  readonly signOut?: (ctx: { env: NodeJS.ProcessEnv; program?: string | null }) => Promise<{ ok: boolean; detail?: string }>;
+}
+
+export interface AgentConfigFacet {
+  readonly supportedFormats: readonly ProviderApiFormat[];
+  readonly inspect: (ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigInspection>;
+  readonly diff: (input: AgentConfigApplyInput, ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigDiffResult>;
+  readonly apply: (input: AgentConfigApplyInput, ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigApplyResult>;
+  readonly restore: (ctx: { env: NodeJS.ProcessEnv }) => Promise<AgentConfigRestoreResult>;
+}
+
+export type McpTransportKind = "stdio" | "http" | "sse";
+export type McpScopeKind = "user" | "project";
+
+export interface McpServerConfigEntry {
+  readonly id: string;
+  readonly transport: McpTransportKind;
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly url?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly enabled: boolean;
+}
+
+export interface McpConfigDiffEntry {
+  readonly serverId: string;
+  readonly action: "add" | "update" | "remove" | "unchanged";
+  readonly detail?: string;
+}
+
+/** Reserved management facet so every Agent plugin can plug directly into global MCP server sync. */
+export interface AgentMcpFacet {
+  readonly supportedTransports: readonly McpTransportKind[];
+  readonly supportedScopes: readonly McpScopeKind[];
+  readonly list: (ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string }) => Promise<readonly McpServerConfigEntry[]>;
+  readonly diff: (
+    servers: readonly McpServerConfigEntry[],
+    ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
+  ) => Promise<readonly McpConfigDiffEntry[]>;
+  readonly apply: (
+    servers: readonly McpServerConfigEntry[],
+    ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
+  ) => Promise<{ ok: boolean; changed: number }>;
+  readonly remove: (
+    serverId: string,
+    ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
+  ) => Promise<{ ok: boolean }>;
+}
+
+export interface AgentUsageSnapshot {
+  readonly available: boolean;
+  readonly plan?: string | null;
+  readonly summary?: string | null;
+  readonly windows?: readonly {
+    readonly label: string;
+    readonly usedPercent?: number | null;
+    readonly resetsAt?: string | null;
+  }[];
+  readonly raw?: Record<string, unknown>;
+}
+
+export interface AgentUsageFacet {
+  readonly readUsage: (ctx: {
+    env: NodeJS.ProcessEnv;
+    program?: string | null;
+    refresh?: boolean;
+  }) => Promise<AgentUsageSnapshot>;
+}
+
+export interface AgentActionsFacet {
+  readonly getStatus?: (ctx: {
+    env: NodeJS.ProcessEnv;
+    settings: Readonly<Record<string, unknown>>;
+  }) => Promise<PluginAddonStatus>;
+  readonly invoke: (
+    actionId: string,
+    input: Readonly<Record<string, unknown>>,
+    ctx: { env: NodeJS.ProcessEnv; settings: Readonly<Record<string, unknown>>; signal?: AbortSignal },
+  ) => Promise<PluginActionResult>;
+}
+
+export interface AgentReconnectPolicy {
+  readonly enabled: boolean;
+  readonly initialDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly maxAttempts?: number;
+}
+
+export interface AgentLifecycleFacet {
+  readonly reconnectPolicy?: AgentReconnectPolicy;
+  readonly resolveStartupTimeoutMs?: (defaultMs: number, ctx: { env: NodeJS.ProcessEnv }) => Promise<number> | number;
+  readonly onSettingsChanged?: (
+    handle: AgentHandle,
+    nextSettings: Readonly<Record<string, unknown>>,
+  ) => Promise<{ restartRequired?: boolean } | void>;
+}
+
+/** Complete definition registered by any built-in or user-installed Agent Cordis plugin. */
+export interface AgentPluginDefinition {
+  readonly manifest: AgentPluginManifest;
+  readonly probe: (ctx: AgentProbeContext) => Promise<AgentProbeResult>;
+  readonly createRuntime: (ctx: AgentRuntimeLaunchContext) => Promise<AgentHandle>;
+  readonly ops?: AgentOpsFacet;
+  readonly auth?: AgentAuthFacet;
+  readonly configDriver?: AgentConfigFacet;
+  readonly mcpDriver?: AgentMcpFacet;
+  readonly usage?: AgentUsageFacet;
+  readonly actions?: AgentActionsFacet;
+  readonly lifecycle?: AgentLifecycleFacet;
+}
+
+/** Package-level manifest read from `package.json#agentsAnywhere` or `aa-plugin.json`. */
+export interface PluginPackageManifest {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly apiVersion: number;
+  readonly entry: string;
+  readonly description?: string;
+  readonly icon?: string;
+  readonly capabilities?: readonly string[];
+}
+
+export interface AgentPlatformRegistrar {
+  registerAgent(definition: AgentPluginDefinition): () => void;
+}
+
+/**
+ * Ergonomic factory for defining a standard Cordis Agent Plugin.
+ * Both pre-installed built-in plugins and third-party user plugins use this exact helper.
+ */
+export function defineAgentPlugin<TConfig = void>(
+  pluginName: string,
+  factory: (ctx: Context, config: TConfig) => AgentPluginDefinition | Promise<AgentPluginDefinition>,
+  extraInject: readonly string[] = [],
+) {
+  return {
+    name: pluginName,
+    inject: ["agentPlatform", ...extraInject] as const,
+    async apply(ctx: Context, config: TConfig) {
+      const platform = (ctx as Context & { agentPlatform: AgentPlatformRegistrar }).agentPlatform;
+      const definition = await factory(ctx, config);
+      const unregister = platform.registerAgent(definition);
+      return () => {
+        unregister();
+      };
+    },
+  };
+}
+
+export type { AapHandler, AgentHandle, InitialAgentCatalog };

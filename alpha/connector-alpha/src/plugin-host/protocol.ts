@@ -2,14 +2,39 @@
  * Private internal MeshCall contract between Connector Core (`local` user) and the
  * isolated Agent Plugin Host subprocess (`plugin_host` user) over `LocalRouterHost`.
  *
- * Wave P0 defines the minimal health, bidirectional ping, log forwarding, and plugin
- * registry inspection surface. Subsequent waves extend `aa.plugin.v1.Runtime` and
- * `aa.plugin.v1.Host` in lockstep (same repo, same version).
+ * Wave P1 extends the Wave P0 shell with full plugin catalog discovery, lifecycle control,
+ * probe/action/usage/config/MCP facet dispatch, scoped plugin KV storage, and transparent
+ * AAP unary + streaming RPC forwarding.
  */
 
-import { mutates, query, service, z, type RpcContext } from "meshcall";
+import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
+import type {
+  AgentPluginManifest,
+  AgentProbeContext,
+  AgentProbeResult,
+  AgentUsageSnapshot,
+  McpConfigDiffEntry,
+  McpScopeKind,
+  McpServerConfigEntry,
+  PluginActionResult,
+  PluginAddonStatus,
+} from "../plugin-sdk/index.js";
+import type {
+  AgentConfigApplyInput,
+  AgentConfigApplyResult,
+  AgentConfigDiffResult,
+  AgentConfigInspection,
+  AgentConfigRestoreResult,
+} from "../runtime/agent-config/types.js";
+import type { AgentPlatform } from "../runtime/agents/agent-catalog.js";
+import {
+  AAP_STREAM_METHODS,
+  AAP_UNARY_METHODS,
+  type AapStreamMethod,
+  type AapUnaryMethod,
+} from "./aap-proxy.js";
 
 export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
 export type PluginLogLevel = z.infer<typeof PluginLogLevelSchema>;
@@ -28,6 +53,12 @@ export const PluginHostOkOutputSchema = z
     ok: z.boolean(),
   })
   .meta({ id: "PluginHostOkOutput" });
+
+export const PluginHostKvOutputSchema = z
+  .object({
+    value: z.string().nullable(),
+  })
+  .meta({ id: "PluginHostKvOutput" });
 
 export const PluginSummarySchema = z
   .object({
@@ -61,6 +92,36 @@ export const PluginRuntimeListOutputSchema = z
   .meta({ id: "PluginRuntimeListOutput" });
 export type PluginRuntimeListOutput = z.infer<typeof PluginRuntimeListOutputSchema>;
 
+export const PluginCatalogOutputSchema = z
+  .object({
+    agents: z.array(z.record(z.string(), z.unknown())),
+  })
+  .meta({ id: "PluginCatalogOutput" });
+
+export const PluginPayloadOutputSchema = z
+  .object({
+    payload: z.unknown(),
+  })
+  .meta({ id: "PluginPayloadOutput" });
+
+export const PluginStartAgentOutputSchema = z
+  .object({
+    agent_id: z.string(),
+    protocol_version: z.union([z.literal(1), z.literal(2)]).nullable(),
+  })
+  .meta({ id: "PluginStartAgentOutput" });
+
+export const PluginAapStreamEventSchema = z
+  .object({
+    event: z.unknown(),
+  })
+  .meta({ id: "PluginAapStreamEvent" });
+
+const AapUnaryMethodSchema = z.enum(AAP_UNARY_METHODS);
+const AapStreamMethodSchema = z.enum(AAP_STREAM_METHODS);
+const PlatformSchema = z.enum(["macos", "linux", "windows"]);
+const McpScopeSchema = z.enum(["user", "project"]);
+
 /** Bootstrap envelope sent once from Connector Core to the Plugin Host over stdin. */
 export interface PluginHostBootstrapMessage {
   readonly v: 1;
@@ -70,6 +131,10 @@ export interface PluginHostBootstrapMessage {
   readonly instance_id: string;
   readonly safe_mode: boolean;
   readonly data_dir: string;
+  readonly builtin_plugin_dirs?: readonly string[];
+  readonly user_plugin_dirs?: readonly string[];
+  readonly disabled_plugin_ids?: readonly string[];
+  readonly allow_builtin_override?: boolean;
 }
 
 /** Single-line readiness event emitted by Plugin Host on stdout once registered on the Router. */
@@ -89,6 +154,8 @@ export interface PluginHostControlHandlers {
     message: string,
     fields?: Record<string, unknown>,
   ) => void;
+  readonly getPluginKv?: (pluginId: string, key: string) => string | null;
+  readonly setPluginKv?: (pluginId: string, key: string, value: string | null) => void;
 }
 
 @service(PLUGIN_HOST_SERVICE, {
@@ -135,6 +202,38 @@ export class PluginHostControlService {
     this._handlers.onEmitLog(plugin_id, level, message, fields);
     return { ok: true };
   }
+
+  @query({
+    description: "Read a plugin-scoped key/value entry managed by Connector Core.",
+    input: {
+      plugin_id: z.string().min(1).max(128),
+      key: z.string().min(1).max(256),
+    },
+    output: PluginHostKvOutputSchema,
+  })
+  async get_plugin_kv(plugin_id: string, key: string, _ctx: RpcContext): Promise<{ value: string | null }> {
+    return { value: this._handlers.getPluginKv?.(plugin_id, key) ?? null };
+  }
+
+  @mutates({
+    description: "Write or delete a plugin-scoped key/value entry managed by Connector Core.",
+    idempotent: true,
+    input: {
+      plugin_id: z.string().min(1).max(128),
+      key: z.string().min(1).max(256),
+      value: z.string().max(65536).nullable(),
+    },
+    output: PluginHostOkOutputSchema,
+  })
+  async set_plugin_kv(
+    plugin_id: string,
+    key: string,
+    value: string | null,
+    _ctx: RpcContext,
+  ): Promise<{ ok: boolean }> {
+    this._handlers.setPluginKv?.(plugin_id, key, value);
+    return { ok: true };
+  }
 }
 
 export interface PluginRuntimeHandlers {
@@ -142,6 +241,92 @@ export interface PluginRuntimeHandlers {
   readonly safeMode: boolean;
   readonly startedAtMs: number;
   readonly listPlugins: () => readonly PluginSummary[];
+  readonly listCatalog: () => readonly AgentPluginManifest[];
+  readonly enablePlugin: (pluginId: string) => Promise<PluginSummary>;
+  readonly disablePlugin: (pluginId: string) => Promise<PluginSummary>;
+  readonly reloadPlugin: (pluginId: string) => Promise<PluginSummary>;
+  readonly probeAgent: (agentId: string, ctx: AgentProbeContext) => Promise<AgentProbeResult>;
+  readonly startAgent: (params: {
+    agentId: string;
+    title: string;
+    defaultCwd: string;
+    command?: string | null;
+    args: readonly string[];
+    env: Record<string, string>;
+    settings: Record<string, unknown>;
+    signal?: AbortSignal;
+  }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null }>;
+  readonly stopAgent: (agentId: string) => Promise<void>;
+  readonly getAddonStatus: (
+    agentId: string,
+    env: Record<string, string>,
+    settings: Record<string, unknown>,
+  ) => Promise<PluginAddonStatus | null>;
+  readonly invokeAction: (
+    agentId: string,
+    actionId: string,
+    input: Record<string, unknown>,
+    env: Record<string, string>,
+    settings: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<PluginActionResult>;
+  readonly readUsage: (
+    agentId: string,
+    env: Record<string, string>,
+    program: string | null | undefined,
+    refresh: boolean | undefined,
+  ) => Promise<AgentUsageSnapshot>;
+  readonly inspectConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigInspection>;
+  readonly diffConfig: (
+    agentId: string,
+    input: AgentConfigApplyInput,
+    env: Record<string, string>,
+  ) => Promise<AgentConfigDiffResult>;
+  readonly applyConfig: (
+    agentId: string,
+    input: AgentConfigApplyInput,
+    env: Record<string, string>,
+  ) => Promise<AgentConfigApplyResult>;
+  readonly restoreConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigRestoreResult>;
+  readonly listMcp: (
+    agentId: string,
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string>,
+  ) => Promise<readonly McpServerConfigEntry[]>;
+  readonly diffMcp: (
+    agentId: string,
+    servers: readonly McpServerConfigEntry[],
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string>,
+  ) => Promise<readonly McpConfigDiffEntry[]>;
+  readonly applyMcp: (
+    agentId: string,
+    servers: readonly McpServerConfigEntry[],
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string>,
+  ) => Promise<{ ok: boolean; changed: number }>;
+  readonly removeMcp: (
+    agentId: string,
+    serverId: string,
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string>,
+  ) => Promise<{ ok: boolean }>;
+  readonly aapUnary: (
+    agentId: string,
+    method: AapUnaryMethod,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+  readonly aapStream: (
+    agentId: string,
+    method: AapStreamMethod,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => AsyncIterable<unknown>;
 }
 
 @service(PLUGIN_RUNTIME_SERVICE, {
@@ -177,5 +362,413 @@ export class PluginRuntimeService {
   })
   async list_plugins(_ctx: RpcContext): Promise<{ plugins: PluginSummary[] }> {
     return { plugins: [...this._handlers.listPlugins()] };
+  }
+
+  @query({
+    description: "Return merged dynamic Agent manifests (including compiled monochrome icons and settings/action schemas).",
+    output: PluginCatalogOutputSchema,
+  })
+  async list_catalog(_ctx: RpcContext): Promise<{ agents: Record<string, unknown>[] }> {
+    return { agents: this._handlers.listCatalog() as unknown as Record<string, unknown>[] };
+  }
+
+  @mutates({
+    description: "Enable a discovered plugin inside the Plugin Host Cordis tree.",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginSummarySchema,
+  })
+  async enable_plugin(plugin_id: string, _ctx: RpcContext): Promise<PluginSummary> {
+    return this._handlers.enablePlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Disable a plugin and dispose its Cordis child Fiber.",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginSummarySchema,
+  })
+  async disable_plugin(plugin_id: string, _ctx: RpcContext): Promise<PluginSummary> {
+    return this._handlers.disablePlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Hot-reload a plugin by disposing and re-importing its Cordis child Fiber.",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginSummarySchema,
+  })
+  async reload_plugin(plugin_id: string, _ctx: RpcContext): Promise<PluginSummary> {
+    return this._handlers.reloadPlugin(plugin_id);
+  }
+
+  @query({
+    description: "Run a plugin's installation/version probe for one agent.",
+    input: {
+      agent_id: z.string().min(1),
+      platform: PlatformSchema,
+      env: z.record(z.string(), z.string()),
+      custom_command: z.string().nullable().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async probe_agent(
+    agent_id: string,
+    platform: AgentPlatform,
+    env: Record<string, string>,
+    custom_command: string | null | undefined,
+    settings: Record<string, unknown> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    const res = await this._handlers.probeAgent(agent_id, {
+      platform,
+      env,
+      ...(custom_command !== undefined ? { customCommand: custom_command } : {}),
+      ...(settings !== undefined ? { settings } : {}),
+    });
+    return { payload: res };
+  }
+
+  @mutates({
+    description: "Start a registered plugin agent runtime inside the isolated Plugin Host.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      title: z.string().min(1),
+      default_cwd: z.string().min(1),
+      command: z.string().nullable().optional(),
+      args: z.array(z.string()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginStartAgentOutputSchema,
+  })
+  async start_agent(
+    agent_id: string,
+    title: string,
+    default_cwd: string,
+    command: string | null | undefined,
+    args: string[] | undefined,
+    env: Record<string, string> | undefined,
+    settings: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null }> {
+    const res = await this._handlers.startAgent({
+      agentId: agent_id,
+      title,
+      defaultCwd: default_cwd,
+      ...(command !== undefined ? { command } : {}),
+      args: args ?? [],
+      env: env ?? {},
+      settings: settings ?? {},
+      signal: ctx.signal,
+    });
+    return { agent_id: res.agentId, protocol_version: res.protocolVersion };
+  }
+
+  @mutates({
+    description: "Stop a running plugin agent runtime and release its handle.",
+    idempotent: true,
+    input: { agent_id: z.string().min(1) },
+    output: PluginHostOkOutputSchema,
+  })
+  async stop_agent(agent_id: string, _ctx: RpcContext): Promise<{ ok: boolean }> {
+    await this._handlers.stopAgent(agent_id);
+    return { ok: true };
+  }
+
+  @query({
+    description: "Read a plugin agent's declarative addon/integration status panel.",
+    input: {
+      agent_id: z.string().min(1),
+      env: z.record(z.string(), z.string()).optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async get_addon_status(
+    agent_id: string,
+    env: Record<string, string> | undefined,
+    settings: Record<string, unknown> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.getAddonStatus(agent_id, env ?? {}, settings ?? {}) };
+  }
+
+  @mutates({
+    description: "Invoke a declared maintenance or integration action on a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      action_id: z.string().min(1),
+      input: z.record(z.string(), z.unknown()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async invoke_action(
+    agent_id: string,
+    action_id: string,
+    input: Record<string, unknown> | undefined,
+    env: Record<string, string> | undefined,
+    settings: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    const res = await this._handlers.invokeAction(
+      agent_id,
+      action_id,
+      input ?? {},
+      env ?? {},
+      settings ?? {},
+      ctx.signal,
+    );
+    return { payload: res };
+  }
+
+  @query({
+    description: "Read subscription quota/usage information from a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      env: z.record(z.string(), z.string()).optional(),
+      program: z.string().nullable().optional(),
+      refresh: z.boolean().optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async read_usage(
+    agent_id: string,
+    env: Record<string, string> | undefined,
+    program: string | null | undefined,
+    refresh: boolean | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.readUsage(agent_id, env ?? {}, program, refresh) };
+  }
+
+  @query({
+    description: "Inspect a plugin agent's native model/provider configuration on disk.",
+    input: {
+      agent_id: z.string().min(1),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async inspect_config(
+    agent_id: string,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.inspectConfig(agent_id, env ?? {}) };
+  }
+
+  @query({
+    description: "Preview a model gateway/provider configuration diff for a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      input: z.record(z.string(), z.unknown()),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async diff_config(
+    agent_id: string,
+    input: Record<string, unknown>,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return {
+      payload: await this._handlers.diffConfig(
+        agent_id,
+        input as unknown as AgentConfigApplyInput,
+        env ?? {},
+      ),
+    };
+  }
+
+  @mutates({
+    description: "Apply a single model gateway/provider configuration payload to a plugin agent.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      input: z.record(z.string(), z.unknown()),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async apply_config(
+    agent_id: string,
+    input: Record<string, unknown>,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return {
+      payload: await this._handlers.applyConfig(
+        agent_id,
+        input as unknown as AgentConfigApplyInput,
+        env ?? {},
+      ),
+    };
+  }
+
+  @mutates({
+    description: "Restore a plugin agent's backed-up native configuration.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async restore_config(
+    agent_id: string,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.restoreConfig(agent_id, env ?? {}) };
+  }
+
+  @query({
+    description: "List MCP servers configured for a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      scope: McpScopeSchema,
+      cwd: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async list_mcp(
+    agent_id: string,
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.listMcp(agent_id, scope, cwd, env ?? {}) };
+  }
+
+  @query({
+    description: "Preview MCP server sync diff for a plugin agent.",
+    input: {
+      agent_id: z.string().min(1),
+      servers: z.array(z.record(z.string(), z.unknown())),
+      scope: McpScopeSchema,
+      cwd: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async diff_mcp(
+    agent_id: string,
+    servers: Record<string, unknown>[],
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return {
+      payload: await this._handlers.diffMcp(
+        agent_id,
+        servers as unknown as readonly McpServerConfigEntry[],
+        scope,
+        cwd,
+        env ?? {},
+      ),
+    };
+  }
+
+  @mutates({
+    description: "Apply MCP server entries to a plugin agent's native configuration.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      servers: z.array(z.record(z.string(), z.unknown())),
+      scope: McpScopeSchema,
+      cwd: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async apply_mcp(
+    agent_id: string,
+    servers: Record<string, unknown>[],
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return {
+      payload: await this._handlers.applyMcp(
+        agent_id,
+        servers as unknown as readonly McpServerConfigEntry[],
+        scope,
+        cwd,
+        env ?? {},
+      ),
+    };
+  }
+
+  @mutates({
+    description: "Remove a single MCP server entry from a plugin agent's native configuration.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      server_id: z.string().min(1),
+      scope: McpScopeSchema,
+      cwd: z.string().optional(),
+      env: z.record(z.string(), z.string()).optional(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async remove_mcp(
+    agent_id: string,
+    server_id: string,
+    scope: McpScopeKind,
+    cwd: string | undefined,
+    env: Record<string, string> | undefined,
+    _ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    return { payload: await this._handlers.removeMcp(agent_id, server_id, scope, cwd, env ?? {}) };
+  }
+
+  @mutates({
+    description: "Forward a unary AAP request to a running plugin agent inside the isolated Plugin Host.",
+    input: {
+      agent_id: z.string().min(1),
+      method: AapUnaryMethodSchema,
+      params: z.record(z.string(), z.unknown()),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async aap_call(
+    agent_id: string,
+    method: AapUnaryMethod,
+    params: Record<string, unknown>,
+    ctx: RpcContext,
+  ): Promise<{ payload: unknown }> {
+    const result = await this._handlers.aapUnary(agent_id, method, params, ctx.signal);
+    return { payload: result };
+  }
+
+  @stream({
+    description: "Forward a streaming AAP subscription from a running plugin agent with AbortSignal propagation.",
+    input: {
+      agent_id: z.string().min(1),
+      method: AapStreamMethodSchema,
+      params: z.record(z.string(), z.unknown()),
+    },
+    output: PluginAapStreamEventSchema,
+  })
+  async *aap_stream(
+    agent_id: string,
+    method: AapStreamMethod,
+    params: Record<string, unknown>,
+    ctx: RpcContext,
+  ): AsyncIterable<{ event: unknown }> {
+    for await (const event of this._handlers.aapStream(agent_id, method, params, ctx.signal)) {
+      if (ctx.signal.aborted) return;
+      yield { event };
+    }
   }
 }
