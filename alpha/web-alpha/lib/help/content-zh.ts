@@ -75,7 +75,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents",
                 title: "Agent 与更新管理",
-                body: "自动发现 19 款内置 Agent、版本检测与一键更新、两种模型配置方式与订阅用量。",
+                body: "自动发现 20 款内置 Agent、版本检测与一键更新、两种模型配置方式与订阅用量。",
               },
               {
                 href: "/help/credentials",
@@ -115,7 +115,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "更多 Agent（ACP 与原生 AAP）",
-                body: "查看 OpenCode、Cursor、Oh My Pi、Pi、Kilo Code、Goose、Qoder、CodeBuddy 等内置目录 Agent，以及如何添加自定义 ACP / 原生 AAP Agent。",
+                body: "查看 OpenCode、Cursor、ZCode、Oh My Pi、Pi、Kilo Code、Goose、Qoder、CodeBuddy 等内置目录 Agent，以及如何添加自定义 ACP / 原生 AAP Agent。",
               },
               {
                 href: "/help/workspace",
@@ -1296,18 +1296,18 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     id: "agents",
     title: "Agent 与更新管理",
     description:
-      "这一章说明 Agents Anywhere 如何发现、检查和一键更新电脑上的 19 款内置编码 Agent，对比官方账号登录与模型网关两种模型配置方式，并介绍订阅用量查看与进程重启。",
-    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Pi", "Oh My Pi", "omp", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型网关", "模型凭据", "订阅", "用量"],
+      "这一章说明 Agents Anywhere 如何发现、检查和一键更新电脑上的 20 款内置编码 Agent，对比官方账号登录与模型网关两种模型配置方式，并介绍订阅用量查看与进程重启。",
+    keywords: ["Agent", "Claude", "Codex", "ZCode", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Pi", "Oh My Pi", "omp", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型网关", "模型凭据", "订阅", "用量"],
     actions: [{ href: "/help/credentials", label: "查看模型网关指南", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "支持的编码 Agent 与自动发现",
-        keywords: ["WorkBuddy", "Claude Code", "Codex", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "Oh My Pi", "自定义"],
+        keywords: ["WorkBuddy", "Claude Code", "Codex", "ZCode", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "Oh My Pi", "自定义"],
         blocks: [
           {
             type: "prose",
-            text: "连接服务会自动扫描你电脑上已安装的编码 Agent，无需手动写配置文件即可在设备页看到它们。全端共内置 **19 款**编码 Agent，其中 **5 款**（Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi）采用原生深度适配，其余 **14 款**（含 Antigravity、Oh My Pi、OpenCode、Cursor 等）通过内置目录一键安装与驱动：",
+            text: "连接服务会自动扫描你电脑上已安装的编码 Agent，无需手动写配置文件即可在设备页看到它们。全端共内置 **20 款**编码 Agent，其中 **5 款**（Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi）采用原生深度适配，其余 **15 款**（含 Antigravity、ZCode、Oh My Pi、OpenCode、Cursor 等）通过内置目录一键安装与驱动：",
           },
           {
             type: "figure",
@@ -1353,13 +1353,18 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "更多 Agent（ACP 与原生 AAP）",
-                body: "了解 OpenCode、Cursor、Oh My Pi、Pi、Kilo Code、Goose、Qoder、CodeBuddy 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
+                body: "了解 ZCode、OpenCode、Cursor、Oh My Pi、Pi、Kilo Code、Goose、Qoder、CodeBuddy 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
               },
             ],
           },
           {
             type: "agentList",
             items: [
+              {
+                id: "zcode",
+                name: "ZCode",
+                summary: "通过托管的 `zcode-acp-server` ACP 桥接接入，复用本机 ZCode 账号与会话，支持流式回复、工具审批、模型切换和历史会话恢复。",
+              },
               {
                 id: "opencode",
                 name: "OpenCode",
@@ -1601,7 +1606,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
           {
             type: "callout",
             title: "使用自有账号的 Agent（DeepSeek Harness、Cursor、WorkBuddy 等）",
-            text: "部分工具（如 DeepSeek Harness、Cursor、WorkBuddy、CodeBuddy、Qoder、Amp、Auggie）只使用各自的官方账号体系，不支持自定义模型地址。模型网关会如实显示它们的当前状态，不会改动它们的设置；直接在设备页按引导登录即可。",
+            text: "部分工具（如 DeepSeek Harness、ZCode、Cursor、WorkBuddy、CodeBuddy、Qoder、Amp、Auggie）只使用各自的官方账号体系，不支持自定义模型地址。模型网关会如实显示它们的当前状态，不会改动它们的设置；直接在设备页按引导登录即可。",
           },
         ],
       },

@@ -36,6 +36,7 @@ import {
   resolveInstallOrigin,
   runAgentUpdatePlan,
   safeReadFileHeadBytes,
+  supportsAgentUpdateCheck,
   wrapWindowsPowerShellCommand,
 } from "../src/runtime/agents/agent-updater.js";
 import type { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
@@ -1022,6 +1023,18 @@ test("Cursor install-script update check, Goose Windows PowerShell installer/upd
   const cursor = findCatalogAgent(AGENT_CATALOG, "cursor")!;
   const goose = findCatalogAgent(AGENT_CATALOG, "goose")!;
   const amp = findCatalogAgent(AGENT_CATALOG, "amp")!;
+  const zcode = findCatalogAgent(AGENT_CATALOG, "zcode")!;
+
+  assert.equal(supportsAgentUpdateCheck("zcode"), true);
+  const zcodePlan = resolveAgentUpdatePlan({
+    agent: zcode,
+    program: "/home/zhi/.npm-global/bin/zcode-acp-server",
+    platform: "linux",
+    availableMethods: [],
+    realpathFn: (p) => p,
+  });
+  assert.equal(zcodePlan?.method, "npm");
+  assert.match(zcodePlan?.command ?? "", /zcode-acp-server@0\.117\.0/);
 
   // 1. Goose has Windows PowerShell installer + ~/.local/bin folder and resolvable Windows update plan
   assert.ok(goose.folders?.includes("~/.local/bin"));

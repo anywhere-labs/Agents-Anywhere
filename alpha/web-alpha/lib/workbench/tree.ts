@@ -37,6 +37,10 @@ export interface AgentNode {
 
 const KNOWN_AGENTS: Record<string, string> = {
   codex: "Codex",
+  zcode: "ZCode",
+  "zcode-cli": "ZCode",
+  zcodecli: "ZCode",
+  "z-code": "ZCode",
   claude: "Claude Code",
   "claude-code": "Claude Code",
   antigravity: "Antigravity",
@@ -114,6 +118,10 @@ export const DEFAULT_AGENT_SCRATCH_DIRS: Readonly<Record<string, readonly string
   claude: ["~/Documents/Claude", "~/.claude"],
   "claude-code": ["~/Documents/Claude", "~/.claude"],
   codex: ["~/Documents/Codex", "~/.codex"],
+  zcode: ["~/.zcode"],
+  "zcode-cli": ["~/.zcode"],
+  zcodecli: ["~/.zcode"],
+  "z-code": ["~/.zcode"],
   antigravity: ["~/Documents/antigravity", "~/.gemini/antigravity"],
   pi: ["~/.pi"],
   omp: ["~/.omp"],
