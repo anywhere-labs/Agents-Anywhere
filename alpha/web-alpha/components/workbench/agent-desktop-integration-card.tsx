@@ -183,7 +183,7 @@ export function AgentDesktopIntegrationCard({
     }
 
     const pluginState = agy?.plugin_state ?? "not_installed"
-    const pluginVersion = agy?.plugin_version ?? agy?.expected_plugin_version ?? "0.1.7"
+    const pluginVersion = agy?.plugin_version ?? agy?.expected_plugin_version ?? "0.1.8"
     let pluginHint: string
     if (pluginState === "agy_missing") {
       pluginHint = t("agent.desktopBridge.agyPluginAgyMissing")

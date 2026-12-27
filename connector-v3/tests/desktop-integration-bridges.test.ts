@@ -8,7 +8,12 @@ import { fileURLToPath } from "node:url";
 
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
 import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
-import { resolveStandaloneNodeExecutable } from "../src/runtime/agents/agy-native-manager.js";
+import {
+  AGY_SIDECAR_EXPECTED_VERSION,
+  isSidecarVersionCurrent,
+  probeAgyNativeStatus,
+  resolveStandaloneNodeExecutable,
+} from "../src/runtime/agents/agy-native-manager.js";
 import {
   CODEX_BRIDGE_BACKUP_KV_KEY,
   CODEX_BRIDGE_EXPECTED_VERSION,
@@ -288,7 +293,8 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
       assert.notEqual(codexOff.spec.fingerprint, codexOn.spec.fingerprint);
     }
 
-    // Standalone Node resolver must reject Electron paths.
+    // Standalone Node resolver must reject Electron paths, and expected Sidecar version tracks 0.1.8.
+    assert.equal(AGY_SIDECAR_EXPECTED_VERSION, "0.1.8");
     const nodePath = resolveStandaloneNodeExecutable({
       AA_NODE_BIN: "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
       PATH: "",
@@ -296,6 +302,54 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
     assert.ok(nodePath === null || !nodePath.includes("Agents Anywhere"));
   } finally {
     db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("isSidecarVersionCurrent and probeAgyNativeStatus accept semver >= 0.1.8 as installed and mark < 0.1.8 outdated", async () => {
+  assert.equal(isSidecarVersionCurrent("0.1.8", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.1.9", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.2.0", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.1.7", "0.1.8"), false);
+  assert.equal(isSidecarVersionCurrent(null, "0.1.8"), false);
+  assert.equal(isSidecarVersionCurrent("bad", "0.1.8"), false);
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "aa-stable-agy-semver-"));
+  const fakeAgyScript = path.join(tmp, process.platform === "win32" ? "fake-agy.cmd" : "fake-agy");
+  const fakeAgyJs = path.join(tmp, "fake-agy.mjs");
+  try {
+    writeFileSync(
+      fakeAgyJs,
+      `
+const ver = process.env.FAKE_SIDECAR_VERSION;
+process.stdout.write(JSON.stringify([{ name: "agents-anywhere", enabled: true, version: ver }]));
+`,
+      "utf8",
+    );
+    if (process.platform === "win32") {
+      writeFileSync(fakeAgyScript, `@echo off\r\n"${process.execPath}" "${fakeAgyJs}" %*\r\n`, "utf8");
+    } else {
+      writeFileSync(fakeAgyScript, `#!/bin/sh\nexec "${process.execPath}" "${fakeAgyJs}" "$@"\n`, { mode: 0o755 });
+    }
+
+    const baseEnv = { ...process.env, AGY_GEMINI_DIR: path.join(tmp, ".gemini"), AA_NODE_BIN: process.execPath };
+    const higher = await probeAgyNativeStatus({
+      transport: "native",
+      agyCommand: fakeAgyScript,
+      env: { ...baseEnv, FAKE_SIDECAR_VERSION: "0.2.0" },
+      homeDir: tmp,
+    });
+    assert.equal(higher.plugin_state, "installed");
+    assert.equal(higher.expected_plugin_version, "0.1.8");
+
+    const older = await probeAgyNativeStatus({
+      transport: "native",
+      agyCommand: fakeAgyScript,
+      env: { ...baseEnv, FAKE_SIDECAR_VERSION: "0.1.7" },
+      homeDir: tmp,
+    });
+    assert.equal(older.plugin_state, "outdated");
+  } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });

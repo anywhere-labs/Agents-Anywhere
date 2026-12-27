@@ -20,6 +20,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { MessageScrollerItem, useMessageScroller } from "@/components/ui/message-scroller"
 import { StatusCapsule, type StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useBrowserOnline } from "@/hooks/use-browser-online"
+import { countLoadedTurns } from "@/lib/aap/timeline-adapter"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useSessionRuntimeSlice } from "@/lib/state/use-session-runtime"
 import type { TimelineState, TimelineStore } from "@/lib/timeline/store"
@@ -166,11 +167,12 @@ export function ConnectedSidePanel({
 }
 
 export function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; sessionCount?: number }) {
-  const count = useSyncExternalStore(
-    sessionCount === undefined ? store.subscribe : noopSubscribe,
-    () => (sessionCount !== undefined ? sessionCount : store.snapshot().messages.length),
-    () => sessionCount ?? 0,
-  )
+  const getCount = () => {
+    const messages = store.snapshot().messages
+    if (sessionCount !== undefined) return Math.max(sessionCount, countLoadedTurns(messages))
+    return messages.length
+  }
+  const count = useSyncExternalStore(store.subscribe, getCount, getCount)
   return <>{String(count)}</>
 }
 

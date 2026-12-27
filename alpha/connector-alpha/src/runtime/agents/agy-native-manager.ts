@@ -22,7 +22,70 @@ import { managedRuntimeBinCatalogFolder } from "./managed-npm.js";
 const execFileAsync = promisify(execFile);
 
 export const AGY_SIDECAR_PLUGIN_NAME = "agents-anywhere";
-export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.7";
+export const AGY_SIDECAR_EXPECTED_VERSION = "0.1.8";
+
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: readonly string[];
+}
+
+function parseSemver(raw: string | null | undefined): ParsedSemver | null {
+  if (typeof raw !== "string") return null;
+  const match = SEMVER_RE.exec(raw.trim());
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  const prerelease = match[4] ? match[4].split(".") : [];
+  if (prerelease.some((id) => id.length === 0)) return null;
+  return { major, minor, patch, prerelease };
+}
+
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
+  if (a.prerelease.length === 0) return 1;
+  if (b.prerelease.length === 0) return -1;
+  const len = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = a.prerelease[i];
+    const bi = b.prerelease[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+    const aNum = /^\d+$/u.test(ai);
+    const bNum = /^\d+$/u.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Returns true when `installed` is a valid semver `>= expected`.
+ * Prevents a newer Sidecar plugin installed by a coexisting channel from being flagged
+ * as permanently "outdated" by an older Connector.
+ */
+export function isSidecarVersionCurrent(
+  installed: string | null | undefined,
+  expected: string = AGY_SIDECAR_EXPECTED_VERSION,
+): boolean {
+  const parsedInstalled = parseSemver(installed);
+  const parsedExpected = parseSemver(expected);
+  if (!parsedInstalled || !parsedExpected) return false;
+  return compareSemver(parsedInstalled, parsedExpected) >= 0;
+}
 
 export type AgyTransportMode = "acp" | "native";
 
@@ -36,6 +99,7 @@ export type AgyPluginState =
 
 export interface AgyNativeIntegrationStatus {
   transport: AgyTransportMode;
+  desktop_integration_enabled: boolean;
   plugin_state: AgyPluginState;
   plugin_version: string | null;
   expected_plugin_version: string;
@@ -206,6 +270,7 @@ async function isAntigravityDesktopRunning(platform: NodeJS.Platform = process.p
 
 export async function probeAgyNativeStatus(opts: {
   transport: AgyTransportMode;
+  desktopIntegrationEnabled?: boolean;
   agyCommand?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -247,7 +312,7 @@ export async function probeAgyNativeStatus(opts: {
         pluginVersion = typeof found.version === "string" ? found.version : null;
         if (found.enabled === false) {
           pluginState = "disabled";
-        } else if (pluginVersion === AGY_SIDECAR_EXPECTED_VERSION) {
+        } else if (isSidecarVersionCurrent(pluginVersion, AGY_SIDECAR_EXPECTED_VERSION)) {
           pluginState = "installed";
         } else {
           pluginState = "outdated";
@@ -266,6 +331,7 @@ export async function probeAgyNativeStatus(opts: {
 
   return {
     transport: opts.transport,
+    desktop_integration_enabled: opts.desktopIntegrationEnabled === true,
     plugin_state: pluginState,
     plugin_version: pluginVersion,
     expected_plugin_version: AGY_SIDECAR_EXPECTED_VERSION,
@@ -279,6 +345,7 @@ export async function probeAgyNativeStatus(opts: {
 
 export async function installAgySidecarPlugin(opts: {
   transport: AgyTransportMode;
+  desktopIntegrationEnabled?: boolean;
   agyCommand?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;

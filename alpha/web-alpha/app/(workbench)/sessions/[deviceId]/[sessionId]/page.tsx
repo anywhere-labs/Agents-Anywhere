@@ -34,6 +34,7 @@ import {
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
 import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import { countLoadedTurns } from "@/lib/aap/timeline-adapter"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
 import { detectClientAuthorPlatform, isOtherUserMessage, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
 import { Button } from "@/components/ui/button"
@@ -1035,7 +1036,18 @@ export default function SessionWorkspacePage() {
 
   const exportJson = useCallback(() => {
     const snap = store.get()
-    const blob = new Blob([JSON.stringify({ session: snap.session, control: snap.control, messages: snap.messages }, null, 2)], {
+    const resolvedDeviceName = device?.name || info.status?.device_name || snap.session?.device.name
+    const exportedSession = snap.session
+      ? {
+          ...snap.session,
+          message_count: Math.max(snap.session.message_count ?? 0, countLoadedTurns(snap.messages)),
+          device: {
+            ...snap.session.device,
+            ...(resolvedDeviceName ? { name: resolvedDeviceName } : {}),
+          },
+        }
+      : snap.session
+    const blob = new Blob([JSON.stringify({ session: exportedSession, control: snap.control, messages: snap.messages }, null, 2)], {
       type: "application/json",
     })
     const url = URL.createObjectURL(blob)
@@ -1044,7 +1056,7 @@ export default function SessionWorkspacePage() {
     a.download = `${(title || sessionId).replace(/[\\/:*?"<>|]+/g, "_")}.json`
     a.click()
     runtime.actions.scheduleBlobRevoke(url, 5000)
-  }, [runtime.actions, sessionId, store, title])
+  }, [device?.name, info.status?.device_name, runtime.actions, sessionId, store, title])
 
   const copy = useCallback(
     (text: string) => {
