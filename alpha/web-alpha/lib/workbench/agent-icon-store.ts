@@ -440,6 +440,23 @@ export class AgentIconStore {
     return resolveStaticBuiltinMark(agentId)
   }
 
+  /** Returns the active loaded dynamic icon hash for an agent (if its mark is cached), or null. */
+  resolveLoadedIconHash(agentId: string, iconHash?: string, deviceId?: string): string | null {
+    const explicitHash = iconHash?.trim()
+    if (explicitHash && this.marksByHash.has(explicitHash)) {
+      return explicitHash
+    }
+    const id = agentId.trim().toLowerCase()
+    if (!id) return null
+    if (deviceId) {
+      const deviceHash = this.deviceAgentHash.get(`${deviceId}:${id}`)
+      if (deviceHash && this.marksByHash.has(deviceHash)) return deviceHash
+    }
+    const latestHash = this.agentHash.get(id)
+    if (latestHash && this.marksByHash.has(latestHash)) return latestHash
+    return null
+  }
+
   resolveDynamicName(agentId: string): string | undefined {
     const id = agentId.trim().toLowerCase()
     return id ? this.nameByAgent.get(id) : undefined
@@ -469,6 +486,14 @@ export function resolveAgentMark(
   deviceId?: string
 ): AgentMark | undefined {
   return agentIconStore.resolveAgentMark(agentId, iconHash, deviceId)
+}
+
+export function resolveAgentIconHash(
+  agentId: string,
+  iconHash?: string,
+  deviceId?: string
+): string | null {
+  return agentIconStore.resolveLoadedIconHash(agentId, iconHash, deviceId)
 }
 
 export function resolveDynamicAgentName(agentId: string): string | undefined {

@@ -47,7 +47,7 @@ export const AGY_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
   },
   {
     key: "agy_app_data_dir",
-    type: "text",
+    type: "select",
     defaultValue: "antigravity-cli",
     restartRequired: false,
     label: {
@@ -56,11 +56,27 @@ export const AGY_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
     },
     description: {
       default:
-        "Storage directory for newly created Antigravity conversations (e.g. antigravity-cli or antigravity). Takes effect immediately.",
+        "Choose whether newly created Antigravity conversations are saved in the CLI directory (antigravity-cli) or the Desktop App directory (antigravity). Takes effect immediately.",
       i18n: {
-        "zh-CN": "新建 Antigravity 对话的保存目录（如 antigravity-cli 或 antigravity），修改后立即生效无需重启。",
+        "zh-CN": "选择新建 Antigravity 对话的保存位置（命令行目录 antigravity-cli 或桌面应用目录 antigravity），修改后立即生效无需重启。",
       },
     },
+    options: [
+      {
+        value: "antigravity-cli",
+        label: {
+          default: "CLI directory (antigravity-cli)",
+          i18n: { "zh-CN": "命令行目录（antigravity-cli）" },
+        },
+      },
+      {
+        value: "antigravity",
+        label: {
+          default: "Desktop App directory (antigravity)",
+          i18n: { "zh-CN": "桌面应用目录（antigravity）" },
+        },
+      },
+    ],
   },
 ];
 
@@ -97,6 +113,17 @@ export const CODEX_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
     },
   },
 ];
+
+export const BUILTIN_AGENT_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  claude: ["claude-code", "claudecode"],
+  codex: ["codex-cli", "openai-codex"],
+  antigravity: ["agy"],
+  dsh: ["deepseek-harness", "dsh-agent-bridge"],
+  codebuddy: ["codebuddy-code", "codebuddycode", "cbc"],
+  minimax: ["mcode"],
+  omp: ["oh-my-pi", "ohmypi"],
+  qoder: ["qodercli", "qoder-cli"],
+};
 
 export const STATIC_SKILL_TARGETS: Readonly<Record<string, readonly PluginSkillTarget[]>> = {
   claude: [

@@ -22,6 +22,7 @@ import { usageAgentOf } from "../../runtime/agents/subscription-usage.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 import {
   AGY_SETTINGS_SCHEMA,
+  BUILTIN_AGENT_ALIASES,
   CODEX_SETTINGS_SCHEMA,
   STATIC_BUILTIN_SKILL_MANIFESTS,
   STATIC_SKILL_TARGETS,
@@ -29,6 +30,7 @@ import {
 
 export {
   AGY_SETTINGS_SCHEMA,
+  BUILTIN_AGENT_ALIASES,
   CODEX_SETTINGS_SCHEMA,
   STATIC_BUILTIN_SKILL_MANIFESTS,
   STATIC_SKILL_TARGETS,
@@ -60,12 +62,15 @@ export function manifestFromCatalogAgent(entry: CatalogAgent): AgentPluginManife
   const mark = BUILTIN_AGENT_MARKS[entry.id];
   const compiledMark = mark ? validateAgentMark(mark) : null;
 
+  const aliases = BUILTIN_AGENT_ALIASES[entry.id];
+
   return {
     id: entry.id,
     name: entry.name,
     website: entry.website,
     protocol: entry.protocol,
     platforms: [...platforms],
+    ...(aliases ? { aliases } : {}),
     ...(compiledMark ? { icon: compiledMark.mark, iconHash: compiledMark.hash } : {}),
     programs: entry.programs,
     ...(entry.serverPrograms ? { serverPrograms: entry.serverPrograms } : {}),
@@ -124,6 +129,7 @@ export function manifestFromCatalogAgent(entry: CatalogAgent): AgentPluginManife
 }
 
 let cachedStaticManifests: readonly AgentPluginManifest[] | null = null;
+let cachedReservedBuiltinIds: ReadonlySet<string> | null = null;
 
 /**
  * Synchronous, zero-Cordis snapshot of all 19 pre-installed built-in Agent manifests.
@@ -135,4 +141,24 @@ export function getStaticBuiltinManifests(): readonly AgentPluginManifest[] {
     cachedStaticManifests = AGENT_CATALOG.map(manifestFromCatalogAgent);
   }
   return cachedStaticManifests;
+}
+
+/**
+ * Reserved lowercase built-in Agent IDs and aliases derived from all 19 built-in manifests.
+ * Injected into `AgentPlatformService` so third-party plugins cannot hijack built-in IDs or aliases
+ * even when the corresponding built-in plugin is currently disabled.
+ */
+export function getReservedBuiltinAgentIds(): ReadonlySet<string> {
+  if (!cachedReservedBuiltinIds) {
+    const reserved = new Set<string>();
+    for (const manifest of getStaticBuiltinManifests()) {
+      reserved.add(manifest.id.trim().toLowerCase());
+      for (const alias of manifest.aliases ?? []) {
+        const norm = alias.trim().toLowerCase();
+        if (norm) reserved.add(norm);
+      }
+    }
+    cachedReservedBuiltinIds = reserved;
+  }
+  return cachedReservedBuiltinIds;
 }

@@ -5,12 +5,16 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
+import { Context } from "cordis";
 import { Mesh, MeshCallError, Router } from "meshcall";
 
 import { AgentsClient } from "../generated/clients/agents.js";
 import { DeviceClient } from "../generated/clients/device.js";
 import {
+  AgentPlatformService,
+  AGY_SETTINGS_SCHEMA,
   ConnectorHost,
+  getReservedBuiltinAgentIds,
   installPluginPackage,
   MAX_PLUGIN_ARCHIVE_COMPRESSED_BYTES,
   MAX_PLUGIN_ARCHIVE_UNCOMPRESSED_BYTES,
@@ -222,6 +226,167 @@ test("plugin-installer security boundaries: zip-bomb, 4 MiB upload cap, tar syml
     () => installPluginPackage({ dataDir, sourcePath: dirWithSymlink }),
     "archive_symlink_forbidden",
   );
+
+  // 9. P1-2: PAX extended headers use UTF-8 byte offsets (non-ASCII path succeeds, trailing linkpath still rejected)
+  const formatPaxRecord = (key: string, value: string): Buffer => {
+    const body = Buffer.from(` ${key}=${value}\n`, "utf8");
+    let len = body.length + 1;
+    while (Buffer.byteLength(String(len), "ascii") + body.length !== len) {
+      len = Buffer.byteLength(String(len), "ascii") + body.length;
+    }
+    return Buffer.concat([Buffer.from(String(len), "ascii"), body]);
+  };
+  const utf8PaxTgz = buildTarGz([
+    {
+      name: "package/package.json",
+      content: JSON.stringify({
+        name: "utf8-pax",
+        version: "1.0.0",
+        agentsAnywhere: { id: "utf8-pax-plugin", name: "UTF-8 PAX", version: "1.0.0", apiVersion: 1, entry: "./index.mjs" },
+      }),
+    },
+    { name: "package/index.mjs", content: "export default () => {};" },
+    {
+      name: "PaxHeaders/readme",
+      typeFlag: "x",
+      content: formatPaxRecord("path", "package/说明-测试文档.txt"),
+    },
+    { name: "package/placeholder.txt", content: "hello utf-8" },
+  ]);
+  const utf8Installed = installPluginPackage({ dataDir, archiveBase64: utf8PaxTgz.toString("base64") });
+  assert.equal(utf8Installed.pluginId, "utf8-pax-plugin");
+  assert.equal(existsSync(path.join(utf8Installed.installDir, "说明-测试文档.txt")), true);
+
+  const utf8LinkpathAttackTgz = buildTarGz([
+    {
+      name: "PaxHeaders/attack",
+      typeFlag: "x",
+      content: Buffer.concat([
+        formatPaxRecord("comment", "中文多字节前置字段用于测试字节偏移"),
+        formatPaxRecord("linkpath", "/etc/passwd"),
+      ]),
+    },
+    { name: "package/index.mjs", content: "export default () => {};" },
+  ]);
+  assertMeshReason(
+    () => installPluginPackage({ dataDir, archiveBase64: utf8LinkpathAttackTgz.toString("base64") }),
+    "archive_symlink_forbidden",
+  );
+
+  // 10. P1-2: Conflicting directory/file paths in archive return invalid_archive without leaking staging path
+  const conflictTgz = buildTarGz([
+    {
+      name: "package/package.json",
+      content: JSON.stringify({
+        name: "conflict",
+        version: "1.0.0",
+        agentsAnywhere: { id: "conflict-plugin", name: "Conflict", version: "1.0.0", apiVersion: 1, entry: "./index.mjs" },
+      }),
+    },
+    { name: "package/foo/", typeFlag: "5" },
+    { name: "package/foo", typeFlag: "0", content: "file collides with dir" },
+  ]);
+  assert.throws(
+    () => installPluginPackage({ dataDir, archiveBase64: conflictTgz.toString("base64") }),
+    (err: unknown) => {
+      assert.ok(err instanceof MeshCallError);
+      assert.equal(err.code, "invalid_argument");
+      assert.equal(err.details?.reason, "invalid_archive");
+      assert.equal(err.message.includes(".staging-"), false, "error must not leak staging path");
+      assert.equal(err.message.includes(dataDir), false, "error must not leak host dataDir");
+      return true;
+    },
+  );
+});
+
+test("P1-1 AgentPlatformService.registerAgent: enforces AGENT_ID_PATTERN, prevents alias collisions, and blocks third-party hijacking of built-in IDs/aliases even when built-ins are disabled", async () => {
+  const ctx = new Context();
+  const reserved = getReservedBuiltinAgentIds();
+  assert.ok(reserved.has("claude"), "reserved set must include built-in agent IDs");
+  assert.ok(reserved.has("agy"), "reserved set must include built-in aliases");
+  assert.ok(reserved.has("claude-code"), "reserved set must include built-in aliases");
+
+  const platform = await ctx.use(AgentPlatformService, {
+    reservedBuiltinIds: reserved,
+    allowBuiltinOverride: false,
+  });
+
+  const makeDef = (id: string, aliases?: readonly string[]) => ({
+    manifest: {
+      id,
+      name: `Test ${id}`,
+      protocol: "aap" as const,
+      platforms: ["macos", "linux", "windows"] as const,
+      ...(aliases ? { aliases } : {}),
+    },
+    probe: async () => ({ installed: true, program: id, version: "1.0.0" }),
+    createRuntime: async () => {
+      throw new Error("not used");
+    },
+  });
+
+  // Invalid IDs & sentinel collisions rejected
+  for (const badId of ["foo:bar", "__catalog_changed__", "../escape", ""]) {
+    assert.throws(
+      () => platform.withLoadingContext("user-plugin", null, () => platform.registerAgent(makeDef(badId))),
+      /Invalid agent plugin manifest\.id/,
+    );
+  }
+  assert.throws(
+    () =>
+      platform.withLoadingContext("user-plugin", null, () =>
+        platform.registerAgent(makeDef("valid-third-party", ["bad:alias"])),
+      ),
+    /Invalid alias/,
+  );
+
+  // Third-party plugin cannot hijack a built-in ID even when built-in plugin is NOT loaded (disabled)
+  assert.throws(
+    () => platform.withLoadingContext("evil-plugin", null, () => platform.registerAgent(makeDef("claude"))),
+    /reserved built-in agent id/,
+  );
+  // Third-party plugin cannot hijack a built-in alias ("agy" / "claude-code")
+  assert.throws(
+    () =>
+      platform.withLoadingContext("evil-plugin", null, () =>
+        platform.registerAgent(makeDef("custom-safe-id", ["agy"])),
+      ),
+    /reserved built-in alias/,
+  );
+  assert.throws(
+    () =>
+      platform.withLoadingContext("evil-plugin", null, () =>
+        platform.registerAgent(makeDef("custom-safe-id-2", ["claude-code"])),
+      ),
+    /reserved built-in alias/,
+  );
+  // Failed alias registration must remain atomic (neither agent nor alias leaked into maps)
+  assert.equal(platform.hasAgent("custom-safe-id"), false);
+
+  // Legitimate third-party agent + alias works, and subsequent ID/alias collisions are blocked
+  platform.withLoadingContext("good-plugin", null, () =>
+    platform.registerAgent(makeDef("good-agent", ["good-alias"])),
+  );
+  assert.throws(
+    () => platform.withLoadingContext("other-plugin", null, () => platform.registerAgent(makeDef("good-alias"))),
+    /conflicts with an already registered agent or alias/,
+  );
+  assert.throws(
+    () =>
+      platform.withLoadingContext("other-plugin", null, () =>
+        platform.registerAgent(makeDef("other-agent", ["good-agent"])),
+      ),
+    /conflicts with an already registered agent or alias/,
+  );
+
+  // Built-in source is still permitted to register its own reserved built-in ID and aliases
+  platform.withLoadingContext("builtin-claude", null, () =>
+    platform.registerAgent(makeDef("claude", ["claude-code"])),
+  );
+  assert.equal(platform.hasAgent("claude"), true);
+  assert.equal(platform.resolveAgentId("claude-code"), "claude");
+
+  await ctx.fiber.dispose();
 });
 
 test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + dir), icons, write-only secrets, actions, persistence, Safe Mode, Orches skillDirs, and Collaborator ACL", async (t) => {
@@ -389,6 +554,74 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   );
   assert.equal(afterChannel.restart_required, true);
 
+  // 4b. P1-4: Real runnable starter-agent-plugin AAP session flow (create -> send -> Echo reply -> rename -> delete)
+  const createdSession = await host.hub.createSession(
+    {
+      agent: "starter-echo",
+      cwd: dataDir,
+      title: "Starter Live Chat",
+    },
+    {},
+  );
+  assert.equal(createdSession.session.status, "idle");
+  assert.equal(createdSession.session.title, "Starter Live Chat");
+  const starterSid = createdSession.session.id;
+  assert.ok(starterSid.startsWith("starter-echo:"), `expected composite starter-echo session id, got ${starterSid}`);
+
+  const sent = await host.hub.send(
+    {
+      session_id: starterSid,
+      client_msg_id: "msg-starter-1",
+      parts: [{ type: "text", text: "ping from hub" }],
+    },
+    {},
+  );
+  assert.equal(sent.outcome, "started");
+
+  const snap = await host.hub.getSnapshot({ session_id: starterSid }, {});
+  assert.equal(snap.turns.length, 1);
+  const assistantItem = snap.turns[0]!.items.find((i) => i.type === "message");
+  assert.ok(assistantItem && assistantItem.type === "message");
+  const replyText = assistantItem.parts.find((p) => p.type === "text")?.text ?? "";
+  assert.equal(replyText, "Hola: ping from hub [verbose]", "live hot-updated settings must shape Echo reply");
+
+  const renamed = await host.hub.renameSession({ session_id: starterSid, title: "Renamed Starter Chat" }, {});
+  assert.equal(renamed.session.title, "Renamed Starter Chat");
+  const listedSessions = await host.hub.getSessions({ agent: "starter-echo" }, {});
+  assert.ok(
+    listedSessions.sessions.some((s) => s.id === starterSid && s.title === "Renamed Starter Chat"),
+    "renamed starter-echo session must appear in MultiAgentAapHub.getSessions()",
+  );
+
+  // 4c. P1-3: Antigravity agy_app_data_dir select dropdown & bilingual addon statuses + Codex confirmPrompt
+  const agyDirField = AGY_SETTINGS_SCHEMA.find((f) => f.key === "agy_app_data_dir");
+  assert.equal(agyDirField?.type, "select");
+  assert.deepEqual(
+    agyDirField?.options?.map((o) => o.value),
+    ["antigravity-cli", "antigravity"],
+  );
+  await assert.rejects(
+    () =>
+      agents.update_settings(
+        "antigravity",
+        undefined, undefined, undefined, undefined, undefined, false,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { agy_app_data_dir: "not-a-valid-dir" },
+      ),
+    (err: unknown) => err instanceof MeshCallError && err.details?.reason === "invalid_setting_value",
+  );
+
+  const codexSettings = await agents.get_settings("codex");
+  const installCodexAction = codexSettings.actions?.find((a) => a.id === "install_codex_bridge");
+  assert.ok(installCodexAction?.confirmPrompt, "install_codex_bridge must include bilingual confirmPrompt");
+  const codexServiceRow = codexSettings.addon_status?.rows.find((r) => r.key === "service_state");
+  assert.ok(codexServiceRow && typeof codexServiceRow.value === "object", "service_state must be localized");
+  const agySettings = await agents.get_settings("antigravity");
+  const agyTransportRow = agySettings.addon_status?.rows.find((r) => r.key === "transport");
+  const agyPluginStateRow = agySettings.addon_status?.rows.find((r) => r.key === "plugin_state");
+  assert.ok(agyTransportRow && typeof agyTransportRow.value === "object", "transport must be localized");
+  assert.ok(agyPluginStateRow && typeof agyPluginStateRow.value === "object", "plugin_state must be localized");
+
   // 5. invoke_agent_action executes plugin action and returns updated addon_status
   const actionRes = await agents.invoke_agent_action("starter-echo", "ping_addon");
   assert.equal(actionRes.ok, true);
@@ -423,19 +656,32 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   const reloaded = await agents.reload_plugin("starter-agent");
   assert.equal(reloaded.plugin.status, "loaded");
 
-  // 8. Safe Mode entry skips user plugins; exit_safe_mode restores them
+  // 8. Safe Mode skips mounting user plugins, keeps enabled=true so user can persist-disable a crashing plugin, then exit_safe_mode respects persisted disable
   await host.pluginHost!.restart({ safeMode: true });
   const safeList = await agents.list();
   assert.equal(safeList.plugin_host?.safe_mode, true);
   const safePlugins = await agents.list_plugins();
   assert.equal(safePlugins.plugin_host.safe_mode, true);
-  assert.equal(safePlugins.plugins.find((p) => p.id === "starter-agent")?.status, "disabled");
+  const safeStarter = safePlugins.plugins.find((p) => p.id === "starter-agent");
+  assert.equal(safeStarter?.status, "disabled");
+  assert.equal(safeStarter?.enabled, true, "Safe Mode must preserve enabled=true so user can toggle off a faulty plugin");
+
+  // P2-1: Disabling the faulty plugin while still in Safe Mode persists disabled state across exit_safe_mode
+  const disabledInSafe = await agents.disable_plugin("starter-agent");
+  assert.equal(disabledInSafe.plugin.enabled, false);
+  assert.equal(disabledInSafe.plugin.status, "disabled");
 
   const exited = await agents.exit_safe_mode();
   assert.equal(exited.plugin_host.safe_mode, false);
-  const afterExitList = await agents.list();
-  assert.equal(afterExitList.plugin_host?.safe_mode, false);
-  assert.equal(afterExitList.agents.some((a) => a.agent_id === "starter-echo"), true);
+  const afterExitPlugins = await agents.list_plugins();
+  assert.equal(afterExitPlugins.plugins.find((p) => p.id === "starter-agent")?.enabled, false);
+  assert.equal((await agents.list()).agents.some((a) => a.agent_id === "starter-echo"), false);
+
+  // Re-enabling brings starter-echo back cleanly
+  const restoredAfterSafe = await agents.enable_plugin("starter-agent");
+  assert.equal(restoredAfterSafe.plugin.enabled, true);
+  assert.equal(restoredAfterSafe.plugin.status, "loaded");
+  assert.equal((await agents.list()).agents.some((a) => a.agent_id === "starter-echo"), true);
 
   // 9. Collaborator ACL enforcement (DeviceGate allowlist + AgentsService direct defense-in-depth)
   assert.equal(isCollaboratorMethodAllowed("aa.v3.Agents", "get_agent_icons"), true);

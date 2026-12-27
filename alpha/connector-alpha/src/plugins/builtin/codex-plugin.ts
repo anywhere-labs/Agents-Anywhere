@@ -18,6 +18,7 @@ import {
   PLUGIN_SDK_API_VERSION,
   type AgentHandle,
   type AgentPluginDefinition,
+  type LocalizedString,
   type PluginActionDescriptor,
   type PluginAddonStatus,
   type PluginPackageManifest,
@@ -34,7 +35,9 @@ import {
   CodexBridgeManager,
   resolveCodexBridgeBinary,
   type CodexBridgeConfigBackup,
+  type CodexBridgeServiceState,
   type CodexDesktopBridgeStatus,
+  type InstallCodexBridgeResult,
 } from "../../runtime/agents/codex-bridge-manager.js";
 import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
@@ -44,7 +47,7 @@ import type { HostRuntimePluginService } from "../support/host-runtime-plugin.js
 import type { PluginKvService } from "../support/plugin-kv-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
-import { CODEX_SETTINGS_SCHEMA } from "./static-skill-targets.js";
+import { BUILTIN_AGENT_ALIASES, CODEX_SETTINGS_SCHEMA } from "./static-skill-targets.js";
 
 export { CODEX_SETTINGS_SCHEMA };
 
@@ -63,6 +66,14 @@ const CODEX_ACTIONS: readonly PluginActionDescriptor[] = [
       },
     },
     destructive: false,
+    confirmPrompt: {
+      default:
+        "Install the Codex Desktop Bridge background service and update ~/.codex/config.toml? A reversible backup of your existing config will be saved first.",
+      i18n: {
+        "zh-CN":
+          "确认安装 Codex 桌面端桥接后台服务并配置 ~/.codex/config.toml 吗？修改前会先保存可恢复的原配置备份。",
+      },
+    },
   },
   {
     id: "uninstall_codex_bridge",
@@ -98,13 +109,45 @@ const CODEX_ACTIONS: readonly PluginActionDescriptor[] = [
   },
 ];
 
+function formatCodexServiceState(state: CodexBridgeServiceState): LocalizedString {
+  switch (state) {
+    case "installed":
+      return { default: "Installed", i18n: { "zh-CN": "已安装" } };
+    case "outdated":
+      return { default: "Update available", i18n: { "zh-CN": "有可用更新" } };
+    case "stopped":
+      return { default: "Stopped", i18n: { "zh-CN": "已停止" } };
+    case "error":
+      return { default: "Error", i18n: { "zh-CN": "异常" } };
+    case "not_installed":
+    default:
+      return { default: "Not installed", i18n: { "zh-CN": "未安装" } };
+  }
+}
+
+function formatCodexInstallOutcome(outcome: InstallCodexBridgeResult["outcome"]): LocalizedString {
+  switch (outcome) {
+    case "installed":
+      return { default: "Codex Desktop Bridge installed", i18n: { "zh-CN": "已安装 Codex 桌面端桥接服务" } };
+    case "updated":
+      return { default: "Codex Desktop Bridge updated", i18n: { "zh-CN": "已更新 Codex 桌面端桥接服务" } };
+    case "started":
+      return { default: "Codex Desktop Bridge started", i18n: { "zh-CN": "已启动 Codex 桌面端桥接服务" } };
+    case "current":
+    default:
+      return { default: "Codex Desktop Bridge is up to date", i18n: { "zh-CN": "Codex 桌面端桥接服务已是最新版本" } };
+  }
+}
+
 function formatCodexBridgeAddonStatus(status: CodexDesktopBridgeStatus): PluginAddonStatus {
+  const effectiveServiceState: CodexBridgeServiceState =
+    status.service_state ?? (status.bridge_running ? "installed" : "not_installed");
   const stateTone: PluginStatusRow["tone"] =
-    status.service_state === "installed" && status.bridge_running
+    effectiveServiceState === "installed" && status.bridge_running
       ? "ok"
-      : status.service_state === "outdated" || status.stale_backup
+      : effectiveServiceState === "outdated" || status.stale_backup
         ? "warn"
-        : status.service_state === "error" || status.last_error
+        : effectiveServiceState === "error" || status.last_error
           ? "error"
           : "neutral";
 
@@ -112,7 +155,7 @@ function formatCodexBridgeAddonStatus(status: CodexDesktopBridgeStatus): PluginA
     {
       key: "service_state",
       label: { default: "Bridge Service", i18n: { "zh-CN": "桥接服务状态" } },
-      value: status.service_state ?? (status.bridge_running ? "installed" : "not_installed"),
+      value: formatCodexServiceState(effectiveServiceState),
       tone: stateTone,
     },
     {
@@ -126,8 +169,10 @@ function formatCodexBridgeAddonStatus(status: CodexDesktopBridgeStatus): PluginA
     {
       key: "service_version",
       label: { default: "Version", i18n: { "zh-CN": "服务版本" } },
-      value: status.service_version ?? status.expected_service_version ?? "unknown",
-      tone: status.service_state === "outdated" ? "warn" : "neutral",
+      value:
+        status.service_version ??
+        status.expected_service_version ?? { default: "Not installed", i18n: { "zh-CN": "未安装" } },
+      tone: effectiveServiceState === "outdated" ? "warn" : "neutral",
     },
     {
       key: "config_patched",
@@ -264,7 +309,7 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           website: catalogEntry.website,
           protocol: "aap",
           platforms: ["macos", "linux", "windows"],
-          aliases: ["codex-cli", "openai-codex"],
+          aliases: BUILTIN_AGENT_ALIASES.codex!,
           icon: mark,
           programs: catalogEntry.programs,
           ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
@@ -406,7 +451,7 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
               const res = await bridgeManager.installService({ enabled, env });
               return {
                 ok: true,
-                message: `Codex Desktop Bridge ${res.outcome}`,
+                message: formatCodexInstallOutcome(res.outcome),
                 status: formatCodexBridgeAddonStatus(res.status),
                 restartRequired: enabled,
                 data: res as unknown as Record<string, unknown>,
@@ -416,7 +461,10 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
               const res = await bridgeManager.uninstallService({ enabled, env });
               return {
                 ok: true,
-                message: "Codex Desktop Bridge uninstalled",
+                message: {
+                  default: "Codex Desktop Bridge uninstalled",
+                  i18n: { "zh-CN": "已卸载 Codex 桌面端桥接服务" },
+                },
                 status: formatCodexBridgeAddonStatus(res.status),
                 restartRequired: enabled,
                 data: res as unknown as Record<string, unknown>,
@@ -427,8 +475,14 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
               return {
                 ok: true,
                 message: res.restored
-                  ? "Restored ~/.codex/config.toml from backup"
-                  : "No managed bridge entry needed restoration",
+                  ? {
+                      default: "Restored ~/.codex/config.toml from backup",
+                      i18n: { "zh-CN": "已从备份恢复 ~/.codex/config.toml" },
+                    }
+                  : {
+                      default: "No managed bridge entry needed restoration",
+                      i18n: { "zh-CN": "当前无需恢复托管桥接配置" },
+                    },
                 status: formatCodexBridgeAddonStatus(res.status),
                 restartRequired: enabled,
                 data: res as unknown as Record<string, unknown>,

@@ -131,17 +131,29 @@ interface ParsedTarEntry {
 }
 
 function parsePaxHeader(payload: Buffer): { path?: string; size?: number } {
-  const text = payload.toString("utf8");
   let pos = 0;
   const out: { path?: string; size?: number } = {};
-  while (pos < text.length) {
-    const spaceIdx = text.indexOf(" ", pos);
-    if (spaceIdx === -1) break;
-    const lenStr = text.slice(pos, spaceIdx);
+  while (pos < payload.length) {
+    const spaceIdx = payload.indexOf(0x20, pos);
+    if (spaceIdx === -1 || spaceIdx === pos) {
+      throw invalidPlugin("Malformed PAX extended header in tar archive", "invalid_archive");
+    }
+    const lenStr = payload.subarray(pos, spaceIdx).toString("ascii");
+    if (!/^\d+$/.test(lenStr)) {
+      throw invalidPlugin("Invalid PAX record length in tar archive", "invalid_archive");
+    }
     const byteLen = Number.parseInt(lenStr, 10);
-    if (!Number.isFinite(byteLen) || byteLen <= 0) break;
-    const record = text.slice(spaceIdx + 1, pos + byteLen).replace(/\n$/, "");
-    pos += byteLen;
+    const recordEnd = pos + byteLen;
+    if (!Number.isFinite(byteLen) || byteLen <= spaceIdx - pos + 1 || recordEnd > payload.length) {
+      throw invalidPlugin("Truncated or invalid PAX record in tar archive", "invalid_archive");
+    }
+    const rawRecord = payload.subarray(spaceIdx + 1, recordEnd);
+    const contentEnd =
+      rawRecord.length > 0 && rawRecord[rawRecord.length - 1] === 0x0a
+        ? rawRecord.length - 1
+        : rawRecord.length;
+    const record = rawRecord.subarray(0, contentEnd).toString("utf8");
+    pos = recordEnd;
     const eqIdx = record.indexOf("=");
     if (eqIdx === -1) continue;
     const key = record.slice(0, eqIdx);
@@ -376,21 +388,26 @@ function extractTarGzToStaging(compressedBuf: Buffer, stagingDir: string): void 
   }
 
   const resolvedRoot = path.resolve(stagingDir);
-  for (const entry of normalizedEntries) {
-    const dest = path.resolve(resolvedRoot, entry.rawPath);
-    if (dest === resolvedRoot || !dest.startsWith(`${resolvedRoot}${path.sep}`)) {
-      throw invalidPlugin(`Archive entry escapes staging directory: "${entry.rawPath}"`, "archive_path_traversal");
-    }
-    if (entry.kind === "dir") {
+  try {
+    for (const entry of normalizedEntries) {
+      const dest = path.resolve(resolvedRoot, entry.rawPath);
+      if (dest === resolvedRoot || !dest.startsWith(`${resolvedRoot}${path.sep}`)) {
+        throw invalidPlugin(`Archive entry escapes staging directory: "${entry.rawPath}"`, "archive_path_traversal");
+      }
+      if (entry.kind === "dir") {
+        assertNoSymlinkChain(resolvedRoot, dest);
+        mkdirSync(dest, { recursive: true });
+        continue;
+      }
+      const parent = path.dirname(dest);
+      assertNoSymlinkChain(resolvedRoot, parent);
+      mkdirSync(parent, { recursive: true });
       assertNoSymlinkChain(resolvedRoot, dest);
-      mkdirSync(dest, { recursive: true });
-      continue;
+      writeFileSync(dest, entry.data, { mode: 0o644 });
     }
-    const parent = path.dirname(dest);
-    assertNoSymlinkChain(resolvedRoot, parent);
-    mkdirSync(parent, { recursive: true });
-    assertNoSymlinkChain(resolvedRoot, dest);
-    writeFileSync(dest, entry.data, { mode: 0o644 });
+  } catch (err) {
+    if (err instanceof MeshCallError) throw err;
+    throw invalidPlugin("Plugin archive contains conflicting file and directory paths", "invalid_archive");
   }
 }
 

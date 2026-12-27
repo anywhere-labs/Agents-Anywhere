@@ -6,8 +6,80 @@
  * resolve automatically to the host's singleton module instances (zero `node_modules` needed).
  */
 
+import { randomUUID } from "node:crypto";
 import { Context } from "cordis";
+import { AapError } from "@anywhere-labs/aap";
 import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
+
+const cap = (supported, reason) => ({
+  supported,
+  available: supported,
+  ...(reason ? { reason } : {}),
+});
+
+const SESSION_CAPABILITIES = {
+  send: cap(true),
+  steer: cap(false, "not_supported"),
+  queue: cap(false, "not_supported"),
+  interrupt: cap(true),
+  rename: cap(true),
+  delete: cap(true),
+  fork: cap(false, "not_supported"),
+  rewind: cap(false, "not_supported"),
+  set_selections: cap(false, "not_supported"),
+  run_command: cap(false, "not_supported"),
+  input_image: cap(false, "not_supported"),
+  input_audio: cap(false, "not_supported"),
+  input_file: cap(false, "not_supported"),
+};
+
+function createAsyncQueue(signal) {
+  const buffer = [];
+  const waiters = [];
+  let closed = false;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    while (waiters.length > 0) {
+      waiters.shift()({ value: undefined, done: true });
+    }
+  };
+
+  if (signal?.aborted) {
+    closed = true;
+  } else {
+    signal?.addEventListener("abort", close, { once: true });
+  }
+
+  return {
+    push(event) {
+      if (closed) return;
+      if (waiters.length > 0) {
+        waiters.shift()({ value: event, done: false });
+      } else {
+        buffer.push(event);
+      }
+    },
+    close,
+    async *[Symbol.asyncIterator]() {
+      try {
+        while (true) {
+          if (buffer.length > 0) {
+            yield buffer.shift();
+            continue;
+          }
+          if (closed) return;
+          const next = await new Promise((resolve) => waiters.push(resolve));
+          if (next.done) return;
+          yield next.value;
+        }
+      } finally {
+        signal?.removeEventListener("abort", close);
+      }
+    },
+  };
+}
 
 function createStarterHandler(state) {
   const descriptor = {
@@ -17,11 +89,119 @@ function createStarterHandler(state) {
     status: "ready",
     auth: { status: "authenticated", methods: [] },
     capabilities: {
-      get_sessions: { supported: true, available: true },
-      watch_sessions: { supported: true, available: true },
-      create_session: { supported: true, available: true },
-      inspect_context: { supported: false, available: false, reason: "not_supported" },
+      get_sessions: cap(true),
+      watch_sessions: cap(true),
+      create_session: cap(true),
+      inspect_context: cap(false, "not_supported"),
     },
+  };
+
+  const sessions = new Map();
+  const sessionsWatchers = new Set();
+  const sessionWatchers = new Map();
+  let seqCounter = 0;
+
+  const broadcastSessions = (event) => {
+    for (const q of sessionsWatchers) q.push(event);
+  };
+
+  const broadcastSession = (sessionId, event) => {
+    const watchers = sessionWatchers.get(sessionId);
+    if (!watchers) return;
+    for (const q of watchers) q.push(event);
+  };
+
+  const toPublicSession = (rec) => ({
+    id: rec.id,
+    agent: { id: "starter-echo", title: "Starter Echo", version: "1.0.0" },
+    title: rec.title,
+    cwd: rec.cwd,
+    status: "idle",
+    turn_count: rec.turns.length,
+    pending_interaction_count: 0,
+    created_at: rec.createdAt,
+    updated_at: rec.updatedAt,
+    capabilities: SESSION_CAPABILITIES,
+    selections: [],
+    commands: [],
+    actions: [],
+  });
+
+  const requireSession = (sessionId) => {
+    const rec = sessions.get(sessionId);
+    if (!rec) {
+      throw new AapError("not_found", `Session not found: ${sessionId}`);
+    }
+    return rec;
+  };
+
+  const extractPromptText = (parts) => {
+    const texts = [];
+    for (const part of Array.isArray(parts) ? parts : []) {
+      if (part && part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+        texts.push(part.text.trim());
+      }
+    }
+    return texts.join("\n").trim();
+  };
+
+  const appendEchoTurn = (rec, parts, clientMsgId) => {
+    const now = new Date().toISOString();
+    const turnSeq = rec.turns.length + 1;
+    const turnId = `turn-${turnSeq}-${randomUUID().slice(0, 8)}`;
+    const userItemId = `item-u-${++seqCounter}`;
+    const assistantItemId = `item-a-${++seqCounter}`;
+    const promptText = extractPromptText(parts);
+    const echoText = promptText
+      ? `${state.prefix}: ${promptText}`
+      : `${state.prefix}: (empty message)`;
+
+    const userItem = {
+      id: userItemId,
+      seq: 1,
+      type: "user",
+      ...(clientMsgId ? { client_msg_id: clientMsgId } : {}),
+      parts: Array.isArray(parts) && parts.length > 0 ? parts : [{ type: "text", text: "" }],
+    };
+    const assistantItem = {
+      id: assistantItemId,
+      seq: 2,
+      type: "message",
+      parts: [{ type: "text", text: state.verbose ? `${echoText} [verbose]` : echoText }],
+    };
+    const turn = {
+      id: turnId,
+      seq: turnSeq,
+      status: "completed",
+      started_at: now,
+      ended_at: now,
+      items: [userItem, assistantItem],
+    };
+
+    rec.turns.push(turn);
+    rec.updatedAt = now;
+
+    const pub = toPublicSession(rec);
+    broadcastSession(rec.id, { type: "turn_upsert", epoch: rec.epoch, turn });
+    broadcastSession(rec.id, { type: "session_upsert", session: pub });
+    broadcastSessions({ type: "session_upsert", session: pub });
+
+    return { outcome: "started", turn_id: turnId, item_id: userItemId };
+  };
+
+  const buildSnapshot = (rec, maxTurns) => {
+    const limit = typeof maxTurns === "number" && maxTurns > 0 ? maxTurns : rec.turns.length;
+    const start = Math.max(0, rec.turns.length - limit);
+    return {
+      session: toPublicSession(rec),
+      load: { state: "ready" },
+      epoch: rec.epoch,
+      turns: rec.turns.slice(start),
+      has_more: start > 0,
+      queued: [],
+      interactions: [],
+      slots: [],
+    };
   };
 
   return {
@@ -35,54 +215,166 @@ function createStarterHandler(state) {
     },
     authenticate: async () => ({ status: "authenticated" }),
     inspectContext: async () => ({ commands: [], selections: [] }),
-    getSessions: async () => ({ sessions: [] }),
+    getSessions: async (params) => {
+      let list = [...sessions.values()].map(toPublicSession);
+      if (params?.cwd) {
+        list = list.filter((s) => s.cwd === params.cwd);
+      }
+      list.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      return { sessions: list };
+    },
     watchSessions: async function* (_params, ctx) {
-      yield { type: "sessions_snapshot", sessions: [] };
-      await new Promise((resolve) => {
-        if (ctx.signal?.aborted) resolve();
-        else ctx.signal?.addEventListener("abort", resolve, { once: true });
-      });
+      const queue = createAsyncQueue(ctx.signal);
+      sessionsWatchers.add(queue);
+      try {
+        yield {
+          type: "sessions_snapshot",
+          sessions: [...sessions.values()].map(toPublicSession),
+        };
+        for await (const ev of queue) {
+          yield ev;
+        }
+      } finally {
+        sessionsWatchers.delete(queue);
+        queue.close();
+      }
     },
-    getSession: async () => {
-      throw new Error("Session not found");
-    },
-    createSession: async () => ({
-      session: {
-        id: "starter-1",
-        title: `${state.prefix}: New Session`,
-        cwd: state.defaultCwd,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
+    getSession: async ({ session_id }) => ({
+      session: toPublicSession(requireSession(session_id)),
     }),
-    renameSession: async () => ({ ok: true }),
-    deleteSession: async () => ({ ok: true }),
+    createSession: async (params = {}) => {
+      const now = new Date().toISOString();
+      const id = `starter-${randomUUID().slice(0, 8)}`;
+      const title =
+        typeof params.title === "string" && params.title.trim()
+          ? params.title.trim()
+          : `${state.prefix}: New Session`;
+      const cwd =
+        typeof params.cwd === "string" && params.cwd.trim()
+          ? params.cwd.trim()
+          : state.defaultCwd;
+      const rec = {
+        id,
+        title,
+        cwd,
+        epoch: "e1",
+        createdAt: now,
+        updatedAt: now,
+        turns: [],
+      };
+      sessions.set(id, rec);
+
+      let sendResult;
+      if (params.initial_prompt && Array.isArray(params.initial_prompt.parts)) {
+        sendResult = appendEchoTurn(
+          rec,
+          params.initial_prompt.parts,
+          params.initial_prompt.client_msg_id,
+        );
+      } else {
+        broadcastSessions({ type: "session_upsert", session: toPublicSession(rec) });
+      }
+
+      return {
+        session: toPublicSession(rec),
+        ...(sendResult ? { send_result: sendResult } : {}),
+      };
+    },
+    renameSession: async ({ session_id, title }) => {
+      const rec = requireSession(session_id);
+      const nextTitle = typeof title === "string" ? title.trim() : "";
+      if (!nextTitle) {
+        throw new AapError("invalid_argument", "Session title must be non-empty");
+      }
+      rec.title = nextTitle;
+      rec.updatedAt = new Date().toISOString();
+      const pub = toPublicSession(rec);
+      broadcastSession(rec.id, { type: "session_upsert", session: pub });
+      broadcastSessions({ type: "session_upsert", session: pub });
+      return { session: pub };
+    },
+    deleteSession: async ({ session_id }) => {
+      const existed = sessions.delete(session_id);
+      if (!existed) {
+        throw new AapError("not_found", `Session not found: ${session_id}`);
+      }
+      broadcastSession(session_id, { type: "session_deleted", session_id });
+      const watchers = sessionWatchers.get(session_id);
+      if (watchers) {
+        for (const q of watchers) q.close();
+        sessionWatchers.delete(session_id);
+      }
+      broadcastSessions({ type: "session_deleted", session_id });
+      return { ok: true };
+    },
     forkSession: async () => {
-      throw new Error("Fork not supported");
+      throw new AapError("unsupported_capability", "Fork not supported");
     },
     rewindSession: async () => {
-      throw new Error("Rewind not supported");
+      throw new AapError("unsupported_capability", "Rewind not supported");
     },
     runSessionAction: async () => ({}),
-    getSnapshot: async () => {
-      throw new Error("Session not found");
+    getSnapshot: async ({ session_id, max_turns }) => {
+      const rec = requireSession(session_id);
+      return buildSnapshot(rec, max_turns);
     },
-    getTimeline: async () => ({ epoch: "e1", turns: [], has_more: false }),
-    watchSession: async function* () {},
-    send: async () => ({ ok: true }),
+    getTimeline: async ({ session_id, before_turn_seq, max_turns }) => {
+      const rec = requireSession(session_id);
+      const filtered =
+        typeof before_turn_seq === "number"
+          ? rec.turns.filter((t) => t.seq < before_turn_seq)
+          : rec.turns;
+      const limit = typeof max_turns === "number" && max_turns > 0 ? max_turns : filtered.length;
+      const start = Math.max(0, filtered.length - limit);
+      return {
+        epoch: rec.epoch,
+        turns: filtered.slice(start),
+        has_more: start > 0,
+      };
+    },
+    watchSession: async function* ({ session_id, max_turns }, ctx) {
+      const rec = requireSession(session_id);
+      const queue = createAsyncQueue(ctx.signal);
+      let bucket = sessionWatchers.get(session_id);
+      if (!bucket) {
+        bucket = new Set();
+        sessionWatchers.set(session_id, bucket);
+      }
+      bucket.add(queue);
+      try {
+        yield { type: "snapshot", snapshot: buildSnapshot(rec, max_turns) };
+        for await (const ev of queue) {
+          yield ev;
+        }
+      } finally {
+        bucket.delete(queue);
+        if (bucket.size === 0) sessionWatchers.delete(session_id);
+        queue.close();
+      }
+    },
+    send: async ({ session_id, parts, client_msg_id }) => {
+      const rec = requireSession(session_id);
+      return appendEchoTurn(rec, parts, client_msg_id);
+    },
     cancelQueued: async () => ({ ok: true }),
-    promoteQueued: async () => ({ ok: true }),
+    promoteQueued: async () => {
+      throw new AapError("unsupported_capability", "Queue promotion not supported");
+    },
     interrupt: async () => ({ ok: true }),
     setSelections: async () => ({ selections: [] }),
     runCommand: async () => ({}),
     interact: async () => ({ resolved: false }),
     getCommands: async () => ({ commands: [] }),
     getSlots: async () => ({ slots: [] }),
-    watchSlots: async function* () {
+    watchSlots: async function* (_params, ctx) {
       yield { type: "slots_snapshot", slots: [] };
+      await new Promise((resolve) => {
+        if (ctx.signal?.aborted) resolve();
+        else ctx.signal?.addEventListener("abort", resolve, { once: true });
+      });
     },
     getSlot: async () => {
-      throw new Error("Slot not found");
+      throw new AapError("not_found", "Slot not found");
     },
     watchSlot: async function* () {},
   };

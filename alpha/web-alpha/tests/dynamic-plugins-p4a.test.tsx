@@ -14,7 +14,10 @@ import { DevicePluginsSection } from "@/components/workbench/device-plugins-sect
 import { DeviceSettingsDialog } from "@/components/workbench/device-settings-dialog"
 import { createWebKernel, WebKernelInstanceProvider } from "@/lib/kernel"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { resolveAgentMarkForNotification } from "@/lib/notifications/notification-icon"
+import {
+  buildNotificationIconCacheKey,
+  resolveAgentMarkForNotification,
+} from "@/lib/notifications/notification-icon"
 import { createMockHostServices, MockHostPlugin } from "@/lib/plugins/mock-host-plugin"
 import {
   agentIconStore,
@@ -104,6 +107,39 @@ describe("Wave P4-A: dynamic agent icon cache & geometry validation", () => {
     const paths = container.querySelectorAll("svg path")
     expect(paths.length).toBe(2)
     expect(paths[0]?.getAttribute("d")).toBe("M12 2L20 7V17L12 22L4 17V7Z")
+  })
+
+  it("includes dynamic iconHash in notification icon cache keys and isolates same-ID private plugin icons across devices", () => {
+    const markA = { viewBox: "0 0 24 24", shapes: ["M2 2H22V22H2Z"] }
+    const markB = { viewBox: "0 0 24 24", shapes: ["M12 2L22 22H2Z"] }
+
+    // P2-2: Before dynamic icon loads -> fallback cache key
+    expect(
+      buildNotificationIconCacheKey({ agent: "priv-agent", deviceId: "dev-a", deviceColor: "blue" })
+    ).toBe("priv-agent|blue|fallback")
+
+    // After dynamic icon loads -> cache key updates to hashA (invalidating stale initial PNG)
+    agentIconStore.putMark("hash-v1", markA, "priv-agent", "dev-a")
+    expect(
+      buildNotificationIconCacheKey({ agent: "priv-agent", deviceId: "dev-a", deviceColor: "blue" })
+    ).toBe("priv-agent|blue|hash-v1")
+
+    // After hot-update on dev-a -> cache key updates to hash-v2
+    agentIconStore.putMark("hash-v2", markB, "priv-agent", "dev-a")
+    expect(
+      buildNotificationIconCacheKey({ agent: "priv-agent", deviceId: "dev-a", deviceColor: "blue" })
+    ).toBe("priv-agent|blue|hash-v2")
+
+    // P2-4: Same agent ID on two devices with distinct versions renders isolated marks without cross-device bleed
+    agentIconStore.putMark("hash-dev-a", markA, "shared-priv", "dev-a")
+    agentIconStore.putMark("hash-dev-b", markB, "shared-priv", "dev-b")
+
+    const viewA = render(<AgentIcon agent="shared-priv" iconHash="hash-dev-a" deviceId="dev-a" />)
+    expect(viewA.container.querySelector("svg path")?.getAttribute("d")).toBe("M2 2H22V22H2Z")
+    viewA.unmount()
+
+    const viewB = render(<AgentIcon agent="shared-priv" iconHash="hash-dev-b" deviceId="dev-b" />)
+    expect(viewB.container.querySelector("svg path")?.getAttribute("d")).toBe("M12 2L22 22H2Z")
   })
 })
 

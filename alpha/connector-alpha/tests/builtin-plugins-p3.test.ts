@@ -293,8 +293,16 @@ test(
     });
     assert.ok(addonStatus, "expected non-null addon status for antigravity");
     const rowByKey = new Map(addonStatus.rows.map((r) => [r.key, r.value]));
-    assert.equal(rowByKey.get("transport"), "native");
-    assert.equal(rowByKey.get("plugin_state"), "installed");
+    assert.deepEqual(rowByKey.get("transport"), {
+      default: "Native Connect RPC",
+      i18n: { "zh-CN": "原生 Connect RPC" },
+    });
+    assert.deepEqual(rowByKey.get("plugin_state"), {
+      default: "Installed",
+      i18n: { "zh-CN": "已安装" },
+    });
+    assert.equal(addonStatus.raw?.transport, "native");
+    assert.equal(addonStatus.raw?.plugin_state, "installed");
 
     // 7. prepareAgentUpdate marks stopRunning: true (for stagedBinary swap)
     const beforeUpd = await client.prepareAgentUpdate("antigravity", { platform: "macos" });

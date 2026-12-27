@@ -36,6 +36,7 @@ import {
   AcpRuntimePluginService,
   ConfigUtilsPluginService,
   createDefaultBuiltinPlugins,
+  getReservedBuiltinAgentIds,
   HostRuntimePluginService,
   PluginKvService,
   UpdateUtilsPluginService,
@@ -290,6 +291,7 @@ export interface InProcessPluginBridgeOptions {
   readonly loadDefaultBuiltins?: boolean;
   readonly userPluginDirs?: readonly string[];
   readonly disabledPluginIds?: readonly string[];
+  readonly allowBuiltinOverride?: boolean;
 }
 
 function defaultHostPlatform(): AgentPlatform {
@@ -344,7 +346,10 @@ export function createInProcessPluginBridge(
   };
 
   const ready = (async () => {
-    const ap = await rootCtx.use(AgentPlatformService);
+    const ap = await rootCtx.use(AgentPlatformService, {
+      reservedBuiltinIds: getReservedBuiltinAgentIds(),
+      allowBuiltinOverride: options.allowBuiltinOverride === true,
+    });
     ap.onAgentExit((ev) => {
       for (const cb of [...exitListeners]) {
         try {

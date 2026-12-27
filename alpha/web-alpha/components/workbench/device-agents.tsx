@@ -19,6 +19,7 @@ import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/age
 import { InstallProgressBar, installStageLabelKey } from "@/components/workbench/install-progress-bar"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
@@ -235,7 +236,7 @@ export function DeviceAgents({
         toast.success(t("agent.restarted"))
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(inspectRpcError(err).message)
     } finally {
       setRestarting(null)
     }
@@ -250,7 +251,7 @@ export function DeviceAgents({
       await state.load()
       onRefresh()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(inspectRpcError(err).message)
     } finally {
       setExitingSafeMode(false)
     }
@@ -351,6 +352,7 @@ export function DeviceAgents({
           {usable.map((a) => (
             <UsableAgent
               key={a.id}
+              deviceId={device?.id}
               agent={a}
               online={online}
               restarting={restarting === a.id}
@@ -405,7 +407,14 @@ export function DeviceAgents({
             {!open && (
               <span className="ml-auto flex h-4 min-w-0 flex-wrap items-center justify-end gap-x-3 overflow-hidden">
                 {more.slice(0, PREVIEW_ICONS).map((a) => (
-                  <AgentIcon key={a.id} agent={a.id} name={a.name} className="size-4" />
+                  <AgentIcon
+                    key={a.id}
+                    agent={a.id}
+                    name={a.name}
+                    iconHash={a.entry?.icon_hash}
+                    deviceId={device?.id}
+                    className="size-4"
+                  />
                 ))}
               </span>
             )}
@@ -518,6 +527,7 @@ function AgentListSkeleton() {
 
 /** An agent that is there: its state, auth badge, update pill, settings, restart and switch. */
 function UsableAgent({
+  deviceId,
   agent: a,
   online,
   restarting,
@@ -532,6 +542,7 @@ function UsableAgent({
   onUpdate,
   onToggle,
 }: {
+  deviceId?: string
   agent: ListedAgent
   online: boolean
   restarting: boolean
@@ -639,7 +650,7 @@ function UsableAgent({
             (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
-          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <AgentIcon agent={a.id} name={a.name} iconHash={entry?.icon_hash} deviceId={deviceId} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
             {meta && (
@@ -664,7 +675,7 @@ function UsableAgent({
             (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
-          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <AgentIcon agent={a.id} name={a.name} iconHash={entry?.icon_hash} deviceId={deviceId} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{a.name}</span>
@@ -817,7 +828,13 @@ function InstallableAgent({
       className="flex h-full min-h-12 w-full min-w-0 flex-col justify-center gap-2 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
     >
       <span className="flex w-full min-w-0 items-center gap-3">
-        <AgentIcon agent={a.id} name={a.name} className="size-5 shrink-0 text-foreground" />
+        <AgentIcon
+          agent={a.id}
+          name={a.name}
+          iconHash={a.entry?.icon_hash}
+          deviceId={deviceId}
+          className="size-5 shrink-0 text-foreground"
+        />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm text-foreground">{a.name}</span>
           {meta && <span className="block truncate text-xs text-muted-foreground">{meta}</span>}

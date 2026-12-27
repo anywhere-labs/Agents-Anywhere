@@ -163,10 +163,21 @@ export interface AgentStartResult {
   readonly runtimeEpoch: number;
 }
 
+const AGENT_ID_STRICT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export interface AgentPlatformServiceConfig {
+  /** Reserved built-in agent IDs and aliases that third-party plugins may not register. */
+  readonly reservedBuiltinIds?: ReadonlySet<string>;
+  /** Test-only opt-in matching `PluginLoaderConfig.allowBuiltinOverride`. */
+  readonly allowBuiltinOverride?: boolean;
+}
+
 export class AgentPlatformService extends Service {
   static readonly name = "agentPlatform";
   static readonly inject = [] as const;
 
+  private readonly _reservedBuiltinIds: ReadonlySet<string>;
+  private readonly _allowBuiltinOverride: boolean;
   private readonly _agents = new Map<string, RegisteredAgentEntry>();
   private readonly _aliases = new Map<string, string>();
   private readonly _live = new Map<string, LiveRuntimeEntry>();
@@ -180,8 +191,15 @@ export class AgentPlatformService extends Service {
   private readonly _onStderrListeners = new Set<(agentId: string, line: string) => void>();
   private readonly _onAgentExitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: AgentPlatformServiceConfig = {}) {
     super(ctx, "agentPlatform");
+    const reserved = new Set<string>();
+    for (const raw of config.reservedBuiltinIds ?? []) {
+      const norm = raw.trim().toLowerCase();
+      if (norm) reserved.add(norm);
+    }
+    this._reservedBuiltinIds = reserved;
+    this._allowBuiltinOverride = config.allowBuiltinOverride === true;
   }
 
   [Service.init](): Disposable<Promise<void>> {
@@ -218,14 +236,49 @@ export class AgentPlatformService extends Service {
   registerAgent(definition: AgentPluginDefinition): () => Promise<void> {
     const rawManifest = definition.manifest;
     const id = rawManifest.id.trim().toLowerCase();
-    if (!id) {
-      throw new Error("Agent plugin manifest.id must be non-empty");
-    }
-    if (this._agents.has(id)) {
-      throw new Error(`Agent "${id}" is already registered`);
+    if (!id || !AGENT_ID_STRICT_PATTERN.test(id)) {
+      throw new Error(
+        `Invalid agent plugin manifest.id "${rawManifest.id}": must match /^[a-z0-9][a-z0-9._-]{0,63}$/`,
+      );
     }
 
     const ambient = this._loadingContext.getStore();
+    const pluginId = ambient?.pluginId ?? "builtin";
+    const isBuiltinSource = pluginId === "builtin" || pluginId.startsWith("builtin-");
+    if (!isBuiltinSource && !this._allowBuiltinOverride && this._reservedBuiltinIds.has(id)) {
+      throw new Error(
+        `Third-party plugin "${pluginId}" cannot register reserved built-in agent id "${id}"`,
+      );
+    }
+    if (this._agents.has(id) || this._aliases.has(id)) {
+      throw new Error(`Agent "${id}" conflicts with an already registered agent or alias`);
+    }
+
+    // Validate all aliases atomically before mutating `_agents` or `_aliases`.
+    const validatedAliases: string[] = [];
+    const seenAliases = new Set<string>();
+    for (const rawAlias of rawManifest.aliases ?? []) {
+      const alias = rawAlias.trim().toLowerCase();
+      if (!alias || !AGENT_ID_STRICT_PATTERN.test(alias)) {
+        throw new Error(
+          `Invalid alias "${rawAlias}" for agent "${id}": must match /^[a-z0-9][a-z0-9._-]{0,63}$/`,
+        );
+      }
+      if (alias === id || seenAliases.has(alias)) continue;
+      if (!isBuiltinSource && !this._allowBuiltinOverride && this._reservedBuiltinIds.has(alias)) {
+        throw new Error(
+          `Third-party plugin "${pluginId}" cannot register reserved built-in alias "${alias}"`,
+        );
+      }
+      if (this._agents.has(alias) || this._aliases.has(alias)) {
+        throw new Error(
+          `Agent alias "${alias}" for "${id}" conflicts with an already registered agent or alias`,
+        );
+      }
+      seenAliases.add(alias);
+      validatedAliases.push(alias);
+    }
+
     let compiledIcon: CompiledAgentMark | null = ambient?.defaultIcon ?? null;
     if (rawManifest.icon) {
       compiledIcon = validateAgentMark(rawManifest.icon);
@@ -313,7 +366,6 @@ export class AgentPlatformService extends Service {
       },
     };
 
-    const pluginId = ambient?.pluginId ?? "builtin";
     const entry: RegisteredAgentEntry = {
       pluginId,
       definition,
@@ -321,20 +373,15 @@ export class AgentPlatformService extends Service {
     };
     this._agents.set(id, entry);
 
-    const registeredAliases: string[] = [];
-    for (const rawAlias of rawManifest.aliases ?? []) {
-      const alias = rawAlias.trim().toLowerCase();
-      if (alias && alias !== id && !this._aliases.has(alias)) {
-        this._aliases.set(alias, id);
-        registeredAliases.push(alias);
-      }
+    for (const alias of validatedAliases) {
+      this._aliases.set(alias, id);
     }
 
     return () => {
       if (this._agents.get(id) === entry) {
         this._agents.delete(id);
       }
-      for (const alias of registeredAliases) {
+      for (const alias of validatedAliases) {
         if (this._aliases.get(alias) === id) {
           this._aliases.delete(alias);
         }

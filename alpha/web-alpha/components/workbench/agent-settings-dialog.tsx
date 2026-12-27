@@ -636,7 +636,13 @@ function AgentSettingsBody({
         title={name}
         heading={
           <span className="flex min-w-0 items-center gap-3">
-            <AgentIcon agent={agent.id} name={name} className="size-6 shrink-0" />
+            <AgentIcon
+              agent={agent.id}
+              name={name}
+              iconHash={entry?.icon_hash}
+              deviceId={device?.id}
+              className="size-6 shrink-0"
+            />
             <span className="min-w-0">
               <span className="block truncate">{name}</span>
               {subtitleParts.length > 0 && (

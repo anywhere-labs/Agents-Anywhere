@@ -282,15 +282,15 @@ export class PluginLoaderService extends Service {
 
       const rec: LoadedPluginRecord = {
         discovered: item,
-        enabled: !blockedBySafeMode && !explicitlyDisabled,
+        enabled: !explicitlyDisabled,
         status: "disabled",
-        error: blockedBySafeMode ? "Skipped in Safe Mode" : null,
+        error: blockedBySafeMode && !explicitlyDisabled ? "Skipped in Safe Mode" : null,
         fiber: null,
         reloadCounter: 0,
       };
       this._records.set(id, rec);
 
-      if (rec.enabled) {
+      if (rec.enabled && !blockedBySafeMode) {
         await this._mountRecord(rec);
       }
     }
@@ -515,14 +515,14 @@ export class PluginLoaderService extends Service {
 
       const rec: LoadedPluginRecord = {
         discovered: item,
-        enabled: !blockedBySafeMode && !explicitlyDisabled,
+        enabled: !explicitlyDisabled,
         status: "disabled",
-        error: blockedBySafeMode ? "Skipped in Safe Mode" : null,
+        error: blockedBySafeMode && !explicitlyDisabled ? "Skipped in Safe Mode" : null,
         fiber: null,
         reloadCounter: nextCounter,
       };
       this._records.set(id, rec);
-      if (rec.enabled) {
+      if (rec.enabled && !blockedBySafeMode) {
         await this._mountRecord(rec);
       }
     }
