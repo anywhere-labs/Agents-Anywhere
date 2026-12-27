@@ -37,6 +37,7 @@ RUN --mount=type=cache,target=/root/.yarn/berry/cache \
 
 WORKDIR /repo
 COPY changelog ./changelog
+COPY alpha/contracts ./alpha/contracts
 COPY alpha/web-alpha ./alpha/web-alpha
 WORKDIR /repo/alpha/web-alpha
 RUN yarn build
