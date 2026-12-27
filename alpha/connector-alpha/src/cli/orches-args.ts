@@ -69,6 +69,16 @@ export const VALUE_FLAGS = new Set([
   "text",
   "delivery",
   "client-msg-id",
+  "client-artifact-id",
+  "kind",
+  "summary",
+  "url",
+  "repo",
+  "number",
+  "branch",
+  "commit-sha",
+  "drive-file",
+  "cursor",
   "idempotency-key",
   "action",
   "decision",
@@ -111,6 +121,7 @@ export const BOOLEAN_FLAGS = new Set([
   "non-interactive",
   "help",
   "version",
+  "no-message",
   "no-probe",
   "no-browser",
   "probe",
@@ -178,12 +189,12 @@ export const LIST_INDEX_RE = /^[1-9][0-9]*$/u;
 export const COMPOSITE_SESSION_ID_RE = /^[a-zA-Z0-9._-]+:[^\s]+$/u;
 export const BARE_ID_PREFIX_RE = /^[0-9a-fA-F-]{6,}$/u;
 
-export function resolveIdempotencyKeyFlags(parsed: ParsedOrchesArgs, prefix: string): string {
-  const msgId = lastVal(parsed, "client-msg-id");
+export function resolveIdempotencyKeyFlags(parsed: ParsedOrchesArgs, prefix: string, flag = "client-msg-id"): string {
+  const msgId = lastVal(parsed, flag);
   const idemKey = lastVal(parsed, "idempotency-key");
   try {
     const resolved = resolveAliasedIdempotencyKey([
-      ["--client-msg-id", msgId],
+      [`--${flag}`, msgId],
       ["--idempotency-key", idemKey],
     ]);
     return resolved ?? `${prefix}${randomUUID()}`;
@@ -370,7 +381,7 @@ export function mainHelpText(channel?: AppChannel): string {
     "  agents [device]          List enabled coding agents on a device",
     "  projects [device]        List registered project directories on a device",
     "  sessions [ls|read|wait|create|send|stop|approve]   Manage & drive agent sessions",
-    "  group [ls|status|members|read|post]                Collaborate in cloud human+AI groups",
+    "  group [ls|status|members|read|post|artifact]                Collaborate in cloud human+AI groups",
     "  files <ls|search|read|write>                       Browse, search, read & write files",
     "  drive <ls|save>                                    List Cloud Drive or export files to Drive",
     "  exec [device] -- <cmd>   Run a one-shot shell command (propagates stdout/stderr/exit code)",
@@ -429,6 +440,10 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "  members [group] [--json]                            List @handles, roles, devices, agents, cwds & activities",
         "  read [group] [--after-seq N] [--before-seq N] [-n LIMIT] [--json]",
         "                                                      Read uncollapsed atomic events (messages, private_chat notices, approvals, system)",
+        "  artifact push <group> --kind drive_file|github_pr|github_issue|git_branch|link [--as HANDLE] [--title T] [--summary TEXT]",
+        "    [--url URL] [--repo OWNER/REPO] [--number N] [--state STATE] [--branch NAME] [--commit-sha SHA] [--drive-file ID]",
+        "    [--client-artifact-id KEY] [--no-message] [--json]   Publish to all members. --no-message skips the timeline.",
+        "  artifact list <group> [--kind KIND] [--cursor ID] [-n LIMIT] [--json]",
         "  post [group] [text | -] [--text TEXT | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--reply-to-delivery-id ID] [--client-msg-id KEY] [--json]",
         "                                                      Post a message as yourself or as an authorized Agent @handle",
         "",
@@ -442,6 +457,7 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "",
         "Examples:",
         "  orches group ls",
+        "  orches group artifact push g1 --kind github_pr --url https://github.com/org/repo/pull/42 --as coder",
         "  orches group read g1 --after-seq 40 -n 50",
         "  orches group post g1 - --as coder <<'EOF'",
         "  @reviewer PR is ready for review.",

@@ -14,7 +14,7 @@ By default, `orches` outputs **compact Natural Language** designed for both codi
 2. **Local mode (`--local` or automatic fallback when offline / `device`-only)**:
    - Reads `<dataDir>/local-mcp.json` (`http://127.0.0.1:<port>/mcp`) from a running local Connector (requires local MCP enabled; also works on an encrypted-mode machine if the owner explicitly enabled local loopback MCP, while Cloud `/mcp` stays disabled).
    - `device_id` is optional in local mode and automatically targets this machine.
-   - Cloud Drive tools (`drive ls` / `drive save`) and Group tools (`group ls|status|members|read|post`) require Cloud mode.
+   - Cloud Drive tools (`drive ls` / `drive save`) and Group tools (`group ls|status|members|read|post|artifact`) require Cloud mode.
 3. **Direct override**:
    - Pass `--endpoint <url> --token <bearer>` or set `ORCHES_MCP_URL` / `ORCHES_MCP_TOKEN`.
 
@@ -129,6 +129,16 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 - **CLI**: `orches group post [group] [text | -] [--text T | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--reply-to-delivery-id ID] [--client-msg-id KEY] [--json]`
 - **Inputs**: `room_id`, `content`, `as_handle?` (omit to post as authenticated human; falls back to `AA_GROUP_HANDLE` in CLI — pass `--as ""`, `--as human`, or `--as self` to override), `mentions?`, `delivery?` (`"queue" | "defer" | "interrupt"`; omit / `--delivery auto` for room default), `client_msg_id?`, `reply_to_seq?`, `in_reply_to_delivery_ids?` (repeat `--reply-to-delivery-id`), `mention_participant_ids?`. Use the channel named in the prompt, including `orches-alpha` for Alpha.
 - **Returns**: `{ event, deliveries, deduplicated }`.
+
+### `publish_group_artifact` (`sessions:write`, Cloud MCP)
+- Run `orches group artifact push <group> --kind <kind> [--title T] [--summary TEXT] [--as HANDLE] [--client-artifact-id KEY] [--no-message] [--json]`. Use `orches-alpha` on Alpha.
+- Pass `room_id`, `kind`, and `client_artifact_id` to MCP. Optional fields are `title`, `summary`, `as_handle`, and `post_message` (defaults to true). Reuse the key for retries. Returns `{ artifact, event?, deduplicated }`.
+- For `github_pr` and `github_issue`, use `--url` to infer `repo` and `number`, or pass `--repo org/repo --number 42`. Add `--state` if known. For `git_branch`, provide `--repo` and `--branch`, optionally `--commit-sha` and `--url`. For `link`, provide an HTTP(S) URL.
+- For `drive_file`, use `--drive-file` with the `file.id` from `save_to_drive` (MCP field `drive_file_id`). Only share your own unencrypted transfers intended for every current and future member.
+
+### `list_group_artifacts` (`sessions:read`, Cloud MCP)
+- Run `orches group artifact list <group> [--kind KIND] [--cursor ID] [--limit N] [--json]`.
+- Pass `room_id`, optional `kind`, `cursor`, and `limit` (1–100). Returns active `artifacts` newest first, `archivable_artifact_ids`, and `next_cursor` for the same filter.
 
 ### `list_files` (`devices:read`, read-only)
 - **CLI**: `orches files ls <device_id> <path> [--hidden] [--query Q] [--limit N] [--offset N]`

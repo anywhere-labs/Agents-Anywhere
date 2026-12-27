@@ -30,6 +30,12 @@ class Device(Protocol):
     async def interact(self, did, uid, sid, iid, option, reason) -> None: ...
 
 
+class ArtifactFiles(Protocol):
+    async def read_range(
+        self, object_key: str, offset: int, length: int, total: int, etag: str | None
+    ) -> bytes: ...
+
+
 class Accounts(Protocol):
     async def get_assistant_key_envelope(self, user_id): ...
     async def get_user_by_id(self, user_id): ...
@@ -54,6 +60,7 @@ class Context:
     push: Push
     command: str
     origin: str
+    files: ArtifactFiles | None = None
 
     async def allowed(self, uid):
         if await self.accounts.get_assistant_key_envelope(uid) is not None:

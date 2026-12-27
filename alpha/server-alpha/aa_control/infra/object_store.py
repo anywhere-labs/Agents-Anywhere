@@ -46,6 +46,8 @@ class ObjectStorePort(Protocol):
 
     async def head_object(self, object_key: str) -> StoredObjectMeta | None: ...
 
+    async def read_range(self, object_key: str, offset: int, length: int, total: int, etag: str | None) -> bytes: ...
+
     async def delete_object(self, object_key: str) -> bool: ...
 
     async def close(self) -> None: ...
@@ -216,6 +218,40 @@ class S3ObjectStore:
             etag=etag,
             content_type=resp.headers.get("content-type"),
         )
+
+    async def read_range(
+        self, object_key: str, offset: int, length: int, total: int, etag: str | None
+    ) -> bytes:
+        """Internal signed GET. Refuse a full response when the upstream ignores Range."""
+        end = offset + length - 1
+        extra = {"Range": f"bytes={offset}-{end}"}
+        if etag:
+            extra["If-Match"] = f'"{etag}"'
+        url, headers = sign_s3_request_headers(
+            method="GET",
+            endpoint=self._config.endpoint,
+            bucket=self._config.bucket,
+            object_key=object_key,
+            access_key_id=self._config.access_key_id,
+            secret_access_key=self._config.secret_access_key,
+            region=self._config.region,
+            path_style=self._config.path_style,
+            extra_headers=extra,
+        )
+        try:
+            async with self._http.stream(
+                "GET", url, headers=headers, follow_redirects=False
+            ) as resp:
+                if (
+                    resp.status_code != 206
+                    or resp.headers.get("content-range") != f"bytes {offset}-{end}/{total}"
+                    or resp.headers.get("content-length") != str(length)
+                    or resp.headers.get("content-encoding", "identity") != "identity"
+                ):
+                    raise UpstreamUnavailableError("Drive range unavailable")
+                return await resp.aread()
+        except httpx.HTTPError as exc:
+            raise UpstreamUnavailableError("Drive read failed") from exc
 
     async def delete_object(self, object_key: str) -> bool:
         url, headers = sign_s3_request_headers(

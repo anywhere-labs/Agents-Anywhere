@@ -2,6 +2,7 @@
 
 from aa_control.core.chat_rules import Change
 
+from .artifacts import Artifacts
 from .delivery import DeliveryWorker
 from .messages import Messages
 from .ports import Context
@@ -13,6 +14,7 @@ class ChatService:
     def __init__(self, ctx: Context):
         self.ctx = ctx
         self.views = Views(ctx)
+        self.artifacts = Artifacts(ctx)
         self.rooms = Rooms(ctx, self.views)
         self.delivery = DeliveryWorker(ctx)
         self.messages = Messages(ctx, self.delivery)

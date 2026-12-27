@@ -74,6 +74,11 @@ class FakeObjectStore:
             expires_at=exp,
         )
 
+    async def read_range(self, object_key, offset, length, total, etag):
+        raw = self.objects[object_key]
+        assert len(raw) == total and etag == self._etag
+        return raw[offset:offset + length]
+
     async def head_object(self, object_key: str) -> StoredObjectMeta | None:
         raw = self.objects.get(object_key)
         if raw is None:

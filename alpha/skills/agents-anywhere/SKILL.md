@@ -75,11 +75,15 @@ orches group ls [--archived]
 orches group status g1
 orches group members g1
 orches group read g1 --after-seq 0 -n 50
+orches group artifact push g1 --as coder --kind github_pr --url https://github.com/org/repo/pull/42 --title "Review build"
+orches group artifact list g1 --kind drive_file
 # Post as yourself, or as an authorized Agent @handle (falls back to AA_GROUP_ID / AA_GROUP_HANDLE):
 orches group post g1 - --as coder <<'EOF'
 @reviewer PR is ready for review.
 EOF
 ```
+For a finished deliverable, publish it to the **explicit group** with `group artifact push`. It appears in the timeline and the group's artifact list. Add `--no-message` for the list alone. Use `--kind drive_file --drive-file <file.id>` only for your own unencrypted Cloud Drive uploads meant for **all current and future members**. Never paste a private download URL. Other kinds include `github_issue`, `git_branch`, and `link`. Retry with the same `--client-artifact-id`. Send the requested group reply separately with its delivery ID.
+
 *(Requires Cloud login via `orches login`. Use short handles `g1, g2, ...` or room IDs `rm_...`; omit `[group]` to reuse `AA_GROUP_ID` or the last group.)*
 
 ### 5. Files, Cloud Drive, One-Shot Shell & Persistent Terminals

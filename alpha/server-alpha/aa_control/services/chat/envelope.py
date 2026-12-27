@@ -11,6 +11,9 @@ def instructions(command, p, d):
         f"--reply-to-seq {d.event_seq} --reply-to-delivery-id {d.id} --text '…' "
         f"or MCP post_group_message(room_id={p.room_id}, as_handle={p.handle}, "
         f"in_reply_to_delivery_ids=['{d.id}'], content=…). "
+        f"For a deliverable, also use {command} group artifact push {p.room_id} --as {p.handle} "
+        "--kind github_pr --url <PR-URL> (or github_issue, git_branch, link, drive_file). "
+        "Only publish files explicitly intended for all current and future members. "
         "Share only information appropriate for everyone in this group. Never disclose private conversations, secrets or local paths."
     )
 

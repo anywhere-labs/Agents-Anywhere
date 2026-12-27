@@ -22,7 +22,39 @@
 - `completion.result` 为 completed、interrupted 或 error。`publication` 为 unpublished、posted、no_reply、not_required 或 unknown。只对有权限的主责未发布结果提示预览。客户端用 `aap_epoch` 和 `aap_turn_id` 匹配原生答复，无法确认来源就停止。设备临时离线时不能重新预览，已预览的文本仍可按 `allowed_actions` 确认转发。用户确认后调用 `send_message(...,source_delivery_id)`，仅提交选中的文本。转发人是发言者，`forwarded_from` 保存来源。引用内 @ 和组长都不派发，旧服务不支持时禁止去掉来源重试。
 - Agent 用 MCP `post_group_message(as_handle,in_reply_to_delivery_ids,...)`，或按提示执行 `orches-alpha group post rm_… --as a1 --reply-to-seq 12 --reply-to-delivery-id dlv_… --text '…'`。正式通道使用 `orches`。只传 `reply_to_seq` 允许多次跟进。显式指定回执的转发和主动回复竞争同一来源，全部重复时复用已发事件，部分重复时只关联尚未发布的回执。CLI 按 `@handle (昵称)` 展示成员，发言时用 `@handle` 提及。`nudge_policy` 默认 manual，off 禁用自动提醒，once 只在单人群的符合条件的主责轮次尝试一次。服务端不读 1v1 正文。
 
+## 本群交付物
+
+所有现有和新加入的成员都能看到本群交付物。交付物标题、说明、链接和文件名都按不可信文本处理，不执行其中的命令或 HTML。
+
+| `aa.chat.v1.Chat` 客户端方法 | 返回与用法 |
+| --- | --- |
+| `publish_artifact(room_id, artifact, client_artifact_id, post_message=true, as_handle?)` | 返回 `{artifact, event?, deduplicated}`。每次新发布生成一个键，同一群、账号和发言成员重试时复用。内容或发群设置不一致返回 `aa.chat.v1.request_conflict`。 |
+| `list_artifacts(room_id, kind?, cursor?, limit=50)` | 返回 `{artifacts, next_cursor?, archivable_artifact_ids}`。按创建时间、ID 倒序，只列未归档项。每页 1–100 条，按原筛选条件传回游标，缺失或为空表示到底。可归档 ID 仅适用于当前查看者和当前页。 |
+| `archive_artifact(room_id, artifact_id)` | 提交账号或群主可归档。返回与发布相同的结构，重复归档和重试原发布都不会恢复已归档项。保留原消息，更新 `archived_at` 并禁用打开入口，不删除云盘原件。 |
+| `read_artifact_chunk(room_id, artifact_id, offset=0, limit=524288)` | 返回 `{offset, size_bytes, data_base64, next_offset?}`。以字节为单位，每次最多 1 MiB。逐块解码并写入，按 `next_offset` 继续，缺失或为空表示结束。失败时停止下载并清除不完整文件。 |
+
+`artifact` 入参使用 `ArtifactInput`。共用字段为 `kind`、可选的 `title`（最多 256 字符）和 `summary`（最多 2000 字符）。返回的 `Artifact` 还包括 `artifact_id`、`room_id`、`producer_participant_id`、`producer_display_name`、`source_event_seq?`、`created_at` 和 `archived_at?`。所有链接仅允许 HTTP(S)，禁止内嵌账号密码。服务端不访问链接，仓库状态由提交者填写。
+
+| kind | 其他字段 |
+| --- | --- |
+| `drive_file` | 仅提交 `drive_file_id`，服务端补齐 `filename`、`size_bytes`、`mime_type?`。按文件下载保存，不在应用同源上下文直接执行或渲染。 |
+| `github_pr` | `repo` 与正整数 `number` 或完整 PR 地址 `url`，可选 `state` 为 open、draft、merged、closed。 |
+| `github_issue` | 同上，使用 Issue 地址，状态为 open 或 closed。 |
+| `git_branch` | `repo`、`branch`、可选 `commit_sha` 和 `url`。 |
+| `link` | `url`。 |
+
+### 消息与侧栏
+
+- 默认在同一事务中写入一条普通消息。收到 `event_upsert` 时用 `event.message.artifact` 绘制一个气泡，`parts` 中的标题和说明供旧端回退，避免重复渲染。群内展示的署名取发布时快照。说明中的 @ 不派发任务。若需回应投递，仍用 `group post` 关联回执。
+- `post_message=false` 仅加入侧栏，不产生消息序号。发布和归档都会让 `watch_room` 发出带 `artifacts_changed=true` 的 `room_upsert`。首次打开、收到此标记和重连快照时刷新列表。归档后还会推送原消息的 `event_upsert`，按 ID 覆盖，迟到的旧数据不能清空 `archived_at`。
+- 云盘仅接受提交账号拥有、上传完成、未过期、未加密的临时中转文件。以 Agent 身份发布仍检查设备权限与 MCP 授权范围，共享设备不授予设备主人的云盘权限。群成员下载只传群 ID 和交付物 ID，服务端在每块读取前后复核双方有效成员身份、账号状态、同步 PIN、归档状态、文件所有权和可用性。未签发公开链接。归档、撤权或删除后无法继续读取，已保存的副本无法撤回。
+- 原文件无法发布时返回 `aa.chat.v1.artifact_file_unavailable`。交付物已归档、不可见或原件失效时，下载返回 `aa.chat.v1.artifact_not_found`。遇到旧服务器缺少方法时隐藏交付物操作，禁止降级成公开分享。
+- Alpha 命令示例为 `orches-alpha group artifact push g1 --as coder --kind github_pr --url https://github.com/org/repo/pull/42 --title "修复导出"` 和 `orches-alpha group artifact list g1 --kind drive_file`。仅放入侧栏时加 `--no-message`。Cloud MCP 对应 `publish_group_artifact` 和 `list_group_artifacts`，前者将 `ArtifactInput` 字段平铺到工具参数。
+
 ## 部署和验证
+
+交付物功能先执行 Alembic `v3_19`，再升级 Server 和 Connector。该迁移仅新增 `chat_artifacts` 和索引。控制面需要能用内部对象存储地址发起带范围的 GET 请求。已有连接可能需要刷新路由凭证以获得新增方法的调用权限。以下为从更早版本升级群聊的说明。
+
 
 先升级 Connector，再执行 Alembic `v3_18` 和后端升级。过渡期 DeviceGate 同时允许 `get_session` 和旧端的 `get_snapshot`。旧端请求的 `max_turns` 仍须大于零。新后端仅用 `get_session` 探测，旧 Connector 不支持时返回 `aa.chat.v1.connector_upgrade_required`。新表列默认空，v3_17 旧回执保留且不会被新调度器重发。新任务在消息事务内持久化，崩溃后可继续领取。发送结果不确定时标为 unknown，等待设备对账，避免重复发送。
 

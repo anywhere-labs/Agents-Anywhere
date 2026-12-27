@@ -532,7 +532,7 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
     async def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return (await _call_tool_raw(name, arguments))["result"]
 
-    # 1. tools/list exposes all 5 group tools.
+    # 1. tools/list exposes group tools.
     tl = (
         await http_client.post(
             "/mcp",
@@ -547,6 +547,8 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
         "read_group_messages",
         "list_group_members",
         "post_group_message",
+        "list_group_artifacts",
+        "publish_group_artifact",
     } <= names
 
     # 2. list_groups / get_group_status / list_group_members
@@ -559,6 +561,17 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
 
     mem = await _call_tool("list_group_members", {"room_id": room_id})
     assert {m["handle"] for m in mem["structuredContent"]["members"]} >= {"bot-d1", "bot-d2"}
+
+    params = dict(room_id=room_id, as_handle="bot-d1", client_artifact_id="test",
+                  kind="github_pr", url="https://github.com/org/repo/pull/42")
+    posted = (await _call_tool("publish_group_artifact", params))["structuredContent"]
+    assert posted["event"]["message"]["sender_kind"] == "agent"
+    assert posted["artifact"]["number"] == 42
+    assert (await _call_tool("publish_group_artifact", params))["structuredContent"]["deduplicated"]
+    result = await _call_tool("list_group_artifacts", {"room_id": room_id, "kind": "github_pr"})
+    assert result["structuredContent"]["artifacts"] == [posted["artifact"]]
+    denied = await _call_tool_raw("publish_group_artifact", dict(params, as_handle="bot-d2"))
+    assert "error" in denied or denied["result"]["isError"]
 
     # 3. post_group_message as bot-d1 (on authorized dev1) succeeds & updates wake/delivery!
     p1 = await _call_tool(

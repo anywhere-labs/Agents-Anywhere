@@ -17,6 +17,7 @@ from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema as db
 
+from .chat_artifacts import Artifacts
 from .chat_deliveries import Deliveries
 from .chat_events import Events
 
@@ -41,6 +42,7 @@ class Rooms:
     def __init__(self, c: AsyncConnection, *, lock=False):
         self.c = c
         self.lock = lock
+        self.artifacts = Artifacts(c)
         self.events = Events(c)
         self.deliveries = Deliveries(c)
 

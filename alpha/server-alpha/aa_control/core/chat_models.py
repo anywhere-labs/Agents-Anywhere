@@ -33,6 +33,10 @@ CLIENT_CHAT_METHODS: tuple[str, ...] = (
     "remove_participant",
     "leave_room",
     "send_message",
+    "publish_artifact",
+    "list_artifacts",
+    "archive_artifact",
+    "read_artifact_chunk",
     "retry_delivery",
     "cancel_delivery",
     "answer_interaction",
@@ -57,6 +61,8 @@ CHAT_MSG_CLIENT_ID_PREFIX = "chat_msg_"
 CHAT_NUDGE_CLIENT_ID_PREFIX = "chat_nudge_"
 
 # Namespaced aa.chat.v1 domain error codes (never mapped to standard `unavailable`).
+ERR_ARTIFACT_NOT_FOUND = "aa.chat.v1.artifact_not_found"
+ERR_ARTIFACT_FILE_UNAVAILABLE = "aa.chat.v1.artifact_file_unavailable"
 ERR_ROOM_NOT_FOUND = "aa.chat.v1.room_not_found"
 ERR_PARTICIPANT_NOT_FOUND = "aa.chat.v1.participant_not_found"
 ERR_DEVICE_E2EE_UNSUPPORTED = "aa.chat.v1.device_e2ee_unsupported"
@@ -354,6 +360,39 @@ class MessagePart(BaseModel):
         return self
 
 
+ArtifactKind = Literal["drive_file", "github_pr", "github_issue", "git_branch", "link"]
+
+
+class ArtifactInput(BaseModel):
+    """Only kind-specific references are accepted. Drive metadata is server-controlled."""
+
+    kind: ArtifactKind
+    title: str | None = None
+    summary: str | None = None
+    drive_file_id: str | None = None
+    url: str | None = None
+    repo: str | None = None
+    number: int | None = None
+    state: str | None = None
+    branch: str | None = None
+    commit_sha: str | None = None
+
+
+class Artifact(ArtifactInput):
+    """A group deliverable. The Drive reference is not a download credential."""
+
+    artifact_id: str
+    room_id: str
+    producer_participant_id: str
+    producer_display_name: str
+    filename: str | None = None
+    size_bytes: int | None = None
+    mime_type: str | None = None
+    source_event_seq: int | None = None
+    created_at: str
+    archived_at: str | None = None
+
+
 class MessagePayload(BaseModel):
     """Structured chat message payload."""
 
@@ -365,6 +404,7 @@ class MessagePayload(BaseModel):
     in_reply_to_delivery_ids: list[str] | None = None
     parts: list[MessagePart] = Field(default_factory=list)
     preview_text: str
+    artifact: Artifact | None = None
     reply_to_seq: int | None = None
 
 
@@ -560,6 +600,25 @@ class ParticipantResponse(BaseModel):
     room: Room
 
 
+class ArtifactResponse(BaseModel):
+    artifact: Artifact
+    event: ChatEvent | None = None
+    deduplicated: bool = False
+
+
+class ListArtifactsResponse(BaseModel):
+    artifacts: list[Artifact] = Field(default_factory=list)
+    next_cursor: str | None = None
+    archivable_artifact_ids: list[str] = Field(default_factory=list)
+
+
+class ArtifactChunk(BaseModel):
+    offset: int
+    data_base64: str
+    size_bytes: int
+    next_offset: int | None = None
+
+
 class SendMessageResponse(BaseModel):
     """Response for ``send_message`` including created/deduplicated event and initial deliveries."""
 
@@ -657,6 +716,7 @@ class RoomWatchFrame(BaseModel):
     """Tagged Envelope stream frame yielded by ``aa.chat.v1.Chat/watch_room``."""
 
     type: RoomWatchFrameType
+    artifacts_changed: bool = False
     snapshot: RoomSnapshotPayload | None = None
     room: Room | None = None
     participant: Participant | None = None

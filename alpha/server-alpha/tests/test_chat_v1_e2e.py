@@ -36,8 +36,12 @@ from aa_control.app import create_app
 from aa_control.core.chat_models import (
     CHAT_SERVICE_NAME,
     AgentSessionRef,
+    ArtifactChunk,
+    ArtifactInput,
+    ArtifactResponse,
     ChatOkResponse,
     CreateRoomInviteResponse,
+    ListArtifactsResponse,
     MentionPartPayload,
     MessagePart,
     ReadCursorResponse,
@@ -54,6 +58,8 @@ from aa_control.core.config import ControlSettings, RouterEndpoint
 from aa_control.core.models import EmptyRequest, OpenTunnelResponse, PresenceReport
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.router_pool import MeshCallRouterPool
+from tests.fakes import FakeObjectStore
+from tests.test_drive_share_links import _upload_file
 
 
 class _GenericOut(BaseModel):
@@ -101,6 +107,15 @@ class _ReportPrivateReq(BaseModel):
 
 class _RoomIdReq(BaseModel):
     room_id: str
+
+
+class _PublishReq(_RoomIdReq):
+    artifact: ArtifactInput
+    client_artifact_id: str
+
+
+class _ArtifactReq(_RoomIdReq):
+    artifact_id: str
 
 
 class _TokenReq(BaseModel):
@@ -257,7 +272,9 @@ async def test_aa_chat_v1_real_local_router_e2e(
             ),
         )
         pool = MeshCallRouterPool(cfg.routers)
+        files = FakeObjectStore()
         app = create_app(
+            object_store=files,
             settings=cfg,
             engine=db_engine,
             redis_client=redis_client,
@@ -605,6 +622,34 @@ async def test_aa_chat_v1_real_local_router_e2e(
                         ReadCursorResponse,
                     )
                     assert cur.read_cursor.last_read_seq == 3
+
+                    # A group transfer goes through the client-scoped Mesh, even for a guest.
+                    file = await _upload_file(http, files, alice_hdr, content=b"hello")
+                    publish = _PublishReq(
+                        room_id=room_id, client_artifact_id="e2e",
+                        artifact=ArtifactInput(kind="drive_file", drive_file_id=file["id"]),
+                    )
+                    created = await alice_mesh.call_unary(
+                        CHAT_SERVICE_NAME, "publish_artifact", publish, ArtifactResponse
+                    )
+                    page = await bob_mesh.call_unary(
+                        CHAT_SERVICE_NAME, "list_artifacts", _RoomIdReq(room_id=room_id), ListArtifactsResponse
+                    )
+                    assert page.artifacts == [created.event.message.artifact]
+                    ref = _ArtifactReq(room_id=room_id, artifact_id=created.artifact.artifact_id)
+                    chunk = await bob_mesh.call_unary(
+                        CHAT_SERVICE_NAME, "read_artifact_chunk", ref, ArtifactChunk
+                    )
+                    assert chunk.data_base64 == "aGVsbG8=" and chunk.next_offset is None
+                    with pytest.raises(PermissionDeniedError):
+                        await dev_caller.call_unary(CHAT_SERVICE_NAME, "read_artifact_chunk", ref, ArtifactChunk)
+                    result = await alice_mesh.call_unary(
+                        CHAT_SERVICE_NAME, "archive_artifact", ref, ArtifactResponse
+                    )
+                    assert result.artifact.archived_at and result.event.id == created.event.id
+                    with pytest.raises(MeshCallError) as rejected:
+                        await bob_mesh.call_unary(CHAT_SERVICE_NAME, "read_artifact_chunk", ref, ArtifactChunk)
+                    assert rejected.value.code == "aa.chat.v1.artifact_not_found"
 
                     left = await bob_mesh.call_unary(
                         CHAT_SERVICE_NAME,
