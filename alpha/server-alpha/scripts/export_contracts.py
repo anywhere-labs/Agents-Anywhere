@@ -21,6 +21,7 @@ from meshcall import get_service_contract, get_service_warnings, render_contract
 
 from aa_control.app import create_app  # noqa: E402
 from aa_control.core.config import ControlSettings  # noqa: E402
+from aa_control.rpc.chat_service import ChatRpcService  # noqa: E402
 from aa_control.rpc.control_service import ControlRpcService  # noqa: E402
 
 
@@ -28,9 +29,14 @@ def build_artifacts() -> dict[Path, str]:
     warnings = get_service_warnings(ControlRpcService)
     if warnings:
         raise RuntimeError(f"MESHCALL_STRICT warnings on ControlRpcService: {warnings}")
+    chat_warnings = get_service_warnings(ChatRpcService)
+    if chat_warnings:
+        raise RuntimeError(f"MESHCALL_STRICT warnings on ChatRpcService: {chat_warnings}")
 
     contract = get_service_contract(ControlRpcService)
     meshcall_json = render_contract([contract]).rstrip() + "\n"
+    chat_contract = get_service_contract(ChatRpcService)
+    chat_meshcall_json = render_contract([chat_contract]).rstrip() + "\n"
 
     cfg = ControlSettings(
         database_url="sqlite+aiosqlite:///:memory:",
@@ -49,6 +55,7 @@ def build_artifacts() -> dict[Path, str]:
     out_dir = ROOT / "generated"
     return {
         out_dir / "aa-v3-control.meshcall.json": meshcall_json,
+        out_dir / "aa-chat-v1.meshcall.json": chat_meshcall_json,
         out_dir / "openapi.json": openapi_json,
     }
 

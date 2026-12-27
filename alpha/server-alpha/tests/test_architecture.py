@@ -5,6 +5,7 @@ from pathlib import Path
 
 from meshcall import get_service_warnings
 
+from aa_control.rpc.chat_service import ChatRpcService
 from aa_control.rpc.control_service import ControlRpcService
 from scripts.export_contracts import build_artifacts
 
@@ -64,6 +65,10 @@ def test_services_do_not_depend_on_fastapi_or_api() -> None:
 
 def test_meshcall_control_service_has_zero_strict_warnings() -> None:
     assert list(get_service_warnings(ControlRpcService)) == []
+
+
+def test_meshcall_chat_service_has_zero_strict_warnings() -> None:
+    assert list(get_service_warnings(ChatRpcService)) == []
 
 
 def test_committed_contracts_match_code() -> None:

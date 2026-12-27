@@ -58,8 +58,14 @@ from aa_control.infra.router_pool import (
     TERMINALS_SERVICE_NAME,
     RouterPoolPort,
 )
+from aa_control.services.chat_service import ChatService
 from aa_control.services.drive_service import DriveCaller, DriveService
 from aa_control.services.fanout_service import FanoutService
+from aa_control.services.mcp_group_tools import (
+    MCP_GROUP_TOOL_NAMES,
+    MCP_GROUP_TOOLS_CATALOG,
+    execute_mcp_group_tool,
+)
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset({"2025-06-18", "2025-03-26", "2024-11-05"})
@@ -559,6 +565,7 @@ MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    *MCP_GROUP_TOOLS_CATALOG,
 ]
 
 
@@ -574,6 +581,7 @@ class McpService:
         router_pool: RouterPoolPort,
         fanout_service: FanoutService,
         drive_service: DriveService | None = None,
+        chat_service: ChatService | None = None,
     ) -> None:
         self._settings = settings
         self._repo = repo
@@ -581,6 +589,7 @@ class McpService:
         self._routers = router_pool
         self._fanout = fanout_service
         self._drive = drive_service
+        self._chat = chat_service
         self._inflight_idempotency: dict[str, _InFlightIdempotencyEntry] = {}
 
     # ------------------------------------------------------------------
@@ -1157,6 +1166,16 @@ class McpService:
             if has_more:
                 out_drive["next_offset"] = offset + len(files_page)
             return out_drive
+
+        if tool_name in MCP_GROUP_TOOL_NAMES:
+            return await execute_mcp_group_tool(
+                chat_service=self._chat,
+                repo=self._repo,
+                grant=grant,
+                actor=actor,
+                tool_name=tool_name,
+                arguments=arguments,
+            )
 
         # Single-device tools: enforce ownership, grant device scope, normal mode, online state.
         device_id = str(arguments.get("device_id") or "")

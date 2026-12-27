@@ -199,7 +199,7 @@ class FakeRouterPool:
         timeout: float = 5.0,
     ) -> dict[str, Any]:
         meta = {"aa-on-behalf-of": on_behalf_of, "aa-via": via}
-        if via == "mcp":
+        if via in ("mcp", "chat"):
             meta["aa-caller"] = "mcp"
         if mcp_client:
             meta["aa-mcp-client"] = mcp_client

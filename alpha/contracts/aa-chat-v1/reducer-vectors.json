@@ -1,0 +1,655 @@
+{
+  "schema_version": 1,
+  "protocol": "aa.chat.v1",
+  "description": "Deterministic golden vectors for pure room reducer reduceRoomState(state, frame) and viewer-derived capability projection.",
+  "vectors": [
+    {
+      "id": "snapshot_resets_and_sorts_ascending_seq",
+      "description": "Snapshot frame replaces all prior state, sorts events strictly by ascending seq, indexes participants/deliveries, and stores viewer_capabilities.",
+      "initial_state": {
+        "room": {
+          "id": "rm_stale",
+          "kind": "group",
+          "title": "Stale Room",
+          "encryption": "none",
+          "owner_user_id": "u_old",
+          "has_external_humans": false,
+          "epoch": 1,
+          "roster_version": 1,
+          "next_seq": 2,
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-01T00:00:00Z",
+          "archived_at": null,
+          "orchestration": null,
+          "ext": null
+        },
+        "participants": [
+          {
+            "id": "pt_stale",
+            "room_id": "rm_stale",
+            "kind": "human",
+            "handle": "old",
+            "display_name": "Old",
+            "role": "owner",
+            "subject": {
+              "type": "user",
+              "user": { "user_id": "u_old", "email": null, "avatar_url": null },
+              "aap_session": null
+            },
+            "activity": "idle",
+            "activity_updated_at": null,
+            "joined_at": "2026-01-01T00:00:00Z",
+            "removed_at": null
+          }
+        ],
+        "events": [],
+        "deliveries": [],
+        "read_cursor": null,
+        "viewer_capabilities": null,
+        "has_more_before": true
+      },
+      "frames": [
+        {
+          "type": "snapshot",
+          "snapshot": {
+            "room": {
+              "id": "rm_01",
+              "kind": "group",
+              "title": "AA Core",
+              "encryption": "none",
+              "owner_user_id": "u_alice",
+              "has_external_humans": true,
+              "epoch": 1,
+              "roster_version": 2,
+              "next_seq": 3,
+              "created_at": "2026-12-27T10:00:00Z",
+              "updated_at": "2026-12-27T10:02:00Z",
+              "archived_at": null,
+              "orchestration": {
+                "leader_participant_id": "pt_agent_1",
+                "busy_delivery_policy": "queue",
+                "paused": false,
+                "pause_reason": null,
+                "max_auto_hops": 20,
+                "current_auto_hops": 0
+              },
+              "ext": null
+            },
+            "participants": [
+              {
+                "id": "pt_alice",
+                "room_id": "rm_01",
+                "kind": "human",
+                "handle": "alice",
+                "display_name": "Alice",
+                "role": "owner",
+                "subject": {
+                  "type": "user",
+                  "user": { "user_id": "u_alice", "email": "alice@example.com", "avatar_url": null },
+                  "aap_session": null
+                },
+                "activity": "idle",
+                "activity_updated_at": null,
+                "joined_at": "2026-12-27T10:00:00Z",
+                "removed_at": null
+              },
+              {
+                "id": "pt_agent_1",
+                "room_id": "rm_01",
+                "kind": "agent",
+                "handle": "aa-fullstack",
+                "display_name": "aa 全站",
+                "role": "member",
+                "subject": {
+                  "type": "aap_session",
+                  "user": null,
+                  "aap_session": {
+                    "device_id": "dev_mac",
+                    "device_name": "Mac",
+                    "device_color": "blue",
+                    "session_id": "agy:s1",
+                    "agent_id": "antigravity",
+                    "agent_name": "Antigravity",
+                    "cwd": "/repo/app",
+                    "owner_user_id": "u_alice"
+                  }
+                },
+                "activity": "idle",
+                "activity_updated_at": "2026-12-27T10:01:00Z",
+                "joined_at": "2026-12-27T10:00:00Z",
+                "removed_at": null
+              }
+            ],
+            "events": [
+              {
+                "id": "ev_02",
+                "room_id": "rm_01",
+                "epoch": 1,
+                "seq": 2,
+                "kind": "message",
+                "created_at": "2026-12-27T10:02:00Z",
+                "client_msg_id": "c_2",
+                "message": {
+                  "sender_participant_id": "pt_alice",
+                  "sender_kind": "human",
+                  "parts": [{ "type": "text", "text": { "text": "hello" }, "mention": null, "resource_ref": null, "attachment": null }],
+                  "preview_text": "hello",
+                  "reply_to_seq": null
+                },
+                "notice": null,
+                "interaction": null,
+                "system": null
+              },
+              {
+                "id": "ev_01",
+                "room_id": "rm_01",
+                "epoch": 1,
+                "seq": 1,
+                "kind": "system",
+                "created_at": "2026-12-27T10:00:00Z",
+                "client_msg_id": null,
+                "message": null,
+                "notice": null,
+                "interaction": null,
+                "system": { "system_type": "room_created", "text": "Room created", "meta": null }
+              }
+            ],
+            "deliveries": [
+              {
+                "id": "dlv_01",
+                "room_id": "rm_01",
+                "event_id": "ev_02",
+                "event_seq": 2,
+                "target_participant_id": "pt_agent_1",
+                "role": "primary",
+                "requested_policy": "queue",
+                "status": "pending",
+                "error_code": null,
+                "error_message": null,
+                "updated_at": "2026-12-27T10:02:00Z"
+              }
+            ],
+            "read_cursor": {
+              "room_id": "rm_01",
+              "user_id": "u_alice",
+              "last_read_seq": 1,
+              "updated_at": "2026-12-27T10:01:00Z"
+            },
+            "viewer_capabilities": {
+              "room_id": "rm_01",
+              "user_id": "u_alice",
+              "can_manage_room": true,
+              "can_toggle_pause": true,
+              "accessible_device_ids": ["dev_mac"],
+              "removable_participant_ids": ["pt_agent_1"]
+            },
+            "has_more_before": false
+          }
+        }
+      ],
+      "expected": {
+        "room_id": "rm_01",
+        "participant_ids": ["pt_alice", "pt_agent_1"],
+        "event_seqs": [1, 2],
+        "event_ids": ["ev_01", "ev_02"],
+        "delivery_statuses": { "dlv_01": "pending" },
+        "read_cursor_seq": 1,
+        "accessible_device_ids": ["dev_mac"],
+        "has_more_before": false
+      }
+    },
+    {
+      "id": "event_upsert_idempotent_overwrite_and_seq_order",
+      "description": "event_upsert inserts out-of-order seq in sorted position and replaces an existing event idempotently without duplication.",
+      "initial_state": {
+        "room": {
+          "id": "rm_01",
+          "kind": "group",
+          "title": "AA Core",
+          "encryption": "none",
+          "owner_user_id": "u_alice",
+          "has_external_humans": false,
+          "epoch": 1,
+          "roster_version": 1,
+          "next_seq": 4,
+          "created_at": "2026-12-27T10:00:00Z",
+          "updated_at": "2026-12-27T10:00:00Z",
+          "archived_at": null,
+          "orchestration": null,
+          "ext": null
+        },
+        "participants": [],
+        "events": [
+          {
+            "id": "ev_01",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 1,
+            "kind": "system",
+            "created_at": "2026-12-27T10:00:00Z",
+            "client_msg_id": null,
+            "message": null,
+            "notice": null,
+            "interaction": null,
+            "system": { "system_type": "room_created", "text": "Room created", "meta": null }
+          },
+          {
+            "id": "ev_03",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 3,
+            "kind": "interaction",
+            "created_at": "2026-12-27T10:03:00Z",
+            "client_msg_id": null,
+            "message": null,
+            "notice": null,
+            "interaction": {
+              "source_participant_id": "pt_agent_1",
+              "device_id": "dev_mac",
+              "session_id": "agy:s1",
+              "interaction_id": "int_1",
+              "role": "approval",
+              "blocking": true,
+              "title": "Run tests",
+              "summary": "pytest -q",
+              "can_answer_inline": true,
+              "options": [
+                { "id": "allow", "label": "Allow", "style": "primary" },
+                { "id": "deny", "label": "Deny", "style": "danger" }
+              ],
+              "status": "pending",
+              "resolved_by_user_id": null,
+              "resolved_by_display_name": null,
+              "resolved_option_label": null,
+              "resolved_at": null
+            },
+            "system": null
+          }
+        ],
+        "deliveries": [],
+        "read_cursor": null,
+        "viewer_capabilities": null,
+        "has_more_before": false
+      },
+      "frames": [
+        {
+          "type": "event_upsert",
+          "event": {
+            "id": "ev_02",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 2,
+            "kind": "message",
+            "created_at": "2026-12-27T10:02:00Z",
+            "client_msg_id": "c_2",
+            "message": {
+              "sender_participant_id": "pt_alice",
+              "sender_kind": "human",
+              "parts": [{ "type": "text", "text": { "text": "run suite" }, "mention": null, "resource_ref": null, "attachment": null }],
+              "preview_text": "run suite",
+              "reply_to_seq": null
+            },
+            "notice": null,
+            "interaction": null,
+            "system": null
+          }
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "id": "ev_03",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 3,
+            "kind": "interaction",
+            "created_at": "2026-12-27T10:03:00Z",
+            "client_msg_id": null,
+            "message": null,
+            "notice": null,
+            "interaction": {
+              "source_participant_id": "pt_agent_1",
+              "device_id": "dev_mac",
+              "session_id": "agy:s1",
+              "interaction_id": "int_1",
+              "role": "approval",
+              "blocking": true,
+              "title": "Run tests",
+              "summary": "pytest -q",
+              "can_answer_inline": true,
+              "options": [
+                { "id": "allow", "label": "Allow", "style": "primary" },
+                { "id": "deny", "label": "Deny", "style": "danger" }
+              ],
+              "status": "resolved",
+              "resolved_by_user_id": "u_alice",
+              "resolved_by_display_name": "Alice",
+              "resolved_option_label": "Allow",
+              "resolved_at": "2026-12-27T10:03:10Z"
+            },
+            "system": null
+          }
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "id": "ev_02",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 2,
+            "kind": "message",
+            "created_at": "2026-12-27T10:02:00Z",
+            "client_msg_id": "c_2",
+            "message": {
+              "sender_participant_id": "pt_alice",
+              "sender_kind": "human",
+              "parts": [{ "type": "text", "text": { "text": "run suite" }, "mention": null, "resource_ref": null, "attachment": null }],
+              "preview_text": "run suite",
+              "reply_to_seq": null
+            },
+            "notice": null,
+            "interaction": null,
+            "system": null
+          }
+        }
+      ],
+      "expected": {
+        "event_seqs": [1, 2, 3],
+        "event_ids": ["ev_01", "ev_02", "ev_03"],
+        "interaction_statuses": { "ev_03": "resolved" }
+      }
+    },
+    {
+      "id": "delivery_and_participant_lifecycle_transitions",
+      "description": "delivery_upsert advances pending -> steered -> replied; participant_upsert updates activity and participant_removed removes member; heartbeat is a no-op.",
+      "initial_state": {
+        "room": {
+          "id": "rm_01",
+          "kind": "group",
+          "title": "AA Core",
+          "encryption": "none",
+          "owner_user_id": "u_alice",
+          "has_external_humans": false,
+          "epoch": 1,
+          "roster_version": 1,
+          "next_seq": 3,
+          "created_at": "2026-12-27T10:00:00Z",
+          "updated_at": "2026-12-27T10:00:00Z",
+          "archived_at": null,
+          "orchestration": null,
+          "ext": null
+        },
+        "participants": [
+          {
+            "id": "pt_agent_1",
+            "room_id": "rm_01",
+            "kind": "agent",
+            "handle": "codex-be",
+            "display_name": "Codex BE",
+            "role": "member",
+            "subject": {
+              "type": "aap_session",
+              "user": null,
+              "aap_session": {
+                "device_id": "dev_linux",
+                "device_name": "Linux",
+                "device_color": null,
+                "session_id": "codex:s9",
+                "agent_id": "codex",
+                "agent_name": "Codex",
+                "cwd": "/srv/api",
+                "owner_user_id": "u_alice"
+              }
+            },
+            "activity": "idle",
+            "activity_updated_at": null,
+            "joined_at": "2026-12-27T10:00:00Z",
+            "removed_at": null
+          }
+        ],
+        "events": [],
+        "deliveries": [
+          {
+            "id": "dlv_10",
+            "room_id": "rm_01",
+            "event_id": "ev_02",
+            "event_seq": 2,
+            "target_participant_id": "pt_agent_1",
+            "role": "primary",
+            "requested_policy": "queue",
+            "status": "pending",
+            "error_code": null,
+            "error_message": null,
+            "updated_at": "2026-12-27T10:01:00Z"
+          }
+        ],
+        "read_cursor": {
+          "room_id": "rm_01",
+          "user_id": "u_alice",
+          "last_read_seq": 1,
+          "updated_at": "2026-12-27T10:00:00Z"
+        },
+        "viewer_capabilities": null,
+        "has_more_before": false
+      },
+      "frames": [
+        {
+          "type": "delivery_upsert",
+          "delivery": {
+            "id": "dlv_10",
+            "room_id": "rm_01",
+            "event_id": "ev_02",
+            "event_seq": 2,
+            "target_participant_id": "pt_agent_1",
+            "role": "primary",
+            "requested_policy": "queue",
+            "status": "steered",
+            "error_code": null,
+            "error_message": null,
+            "updated_at": "2026-12-27T10:01:05Z"
+          }
+        },
+        {
+          "type": "participant_upsert",
+          "participant": {
+            "id": "pt_agent_1",
+            "room_id": "rm_01",
+            "kind": "agent",
+            "handle": "codex-be",
+            "display_name": "Codex BE",
+            "role": "member",
+            "subject": {
+              "type": "aap_session",
+              "user": null,
+              "aap_session": {
+                "device_id": "dev_linux",
+                "device_name": "Linux",
+                "device_color": null,
+                "session_id": "codex:s9",
+                "agent_id": "codex",
+                "agent_name": "Codex",
+                "cwd": "/srv/api",
+                "owner_user_id": "u_alice"
+              }
+            },
+            "activity": "running",
+            "activity_updated_at": "2026-12-27T10:01:05Z",
+            "joined_at": "2026-12-27T10:00:00Z",
+            "removed_at": null
+          }
+        },
+        {
+          "type": "participant_upsert",
+          "participant": {
+            "id": "pt_bob",
+            "room_id": "rm_01",
+            "kind": "human",
+            "handle": "bob",
+            "display_name": "Bob",
+            "role": "member",
+            "subject": {
+              "type": "user",
+              "user": { "user_id": "u_bob", "email": "bob@example.com", "avatar_url": null },
+              "aap_session": null
+            },
+            "activity": "idle",
+            "activity_updated_at": null,
+            "joined_at": "2026-12-27T10:01:10Z",
+            "removed_at": null
+          }
+        },
+        {
+          "type": "delivery_upsert",
+          "delivery": {
+            "id": "dlv_10",
+            "room_id": "rm_01",
+            "event_id": "ev_02",
+            "event_seq": 2,
+            "target_participant_id": "pt_agent_1",
+            "role": "primary",
+            "requested_policy": "queue",
+            "status": "replied",
+            "error_code": null,
+            "error_message": null,
+            "updated_at": "2026-12-27T10:01:30Z"
+          }
+        },
+        {
+          "type": "participant_removed",
+          "participant_id": "pt_bob"
+        },
+        {
+          "type": "cursor_upsert",
+          "read_cursor": {
+            "room_id": "rm_01",
+            "user_id": "u_alice",
+            "last_read_seq": 2,
+            "updated_at": "2026-12-27T10:01:35Z"
+          }
+        },
+        {
+          "type": "heartbeat",
+          "server_time": "2026-12-27T10:02:00Z"
+        }
+      ],
+      "expected": {
+        "participant_ids": ["pt_agent_1"],
+        "participant_activities": { "pt_agent_1": "running" },
+        "delivery_statuses": { "dlv_10": "replied" },
+        "read_cursor_seq": 2
+      }
+    },
+    {
+      "id": "viewer_capabilities_hot_revoke_invalidates_historical_approval_card",
+      "description": "When device share is revoked, viewer_capabilities_upsert removes device_id from accessible_device_ids so historical pending approval cards immediately become non-actionable for this viewer.",
+      "initial_state": {
+        "room": {
+          "id": "rm_02",
+          "kind": "group",
+          "title": "Shared Review",
+          "encryption": "none",
+          "owner_user_id": "u_alice",
+          "has_external_humans": true,
+          "epoch": 1,
+          "roster_version": 2,
+          "next_seq": 3,
+          "created_at": "2026-12-27T10:00:00Z",
+          "updated_at": "2026-12-27T10:05:00Z",
+          "archived_at": null,
+          "orchestration": null,
+          "ext": null
+        },
+        "participants": [
+          {
+            "id": "pt_agent_shared",
+            "room_id": "rm_02",
+            "kind": "agent",
+            "handle": "review-bot",
+            "display_name": "Review Bot",
+            "role": "member",
+            "subject": {
+              "type": "aap_session",
+              "user": null,
+              "aap_session": {
+                "device_id": "dev_alice_mac",
+                "device_name": "Alice Mac",
+                "device_color": null,
+                "session_id": "claude:s1",
+                "agent_id": "claude",
+                "agent_name": "Claude Code",
+                "cwd": "/work/repo",
+                "owner_user_id": "u_alice"
+              }
+            },
+            "activity": "waiting",
+            "activity_updated_at": "2026-12-27T10:05:00Z",
+            "joined_at": "2026-12-27T10:00:00Z",
+            "removed_at": null
+          }
+        ],
+        "events": [
+          {
+            "id": "ev_approval_1",
+            "room_id": "rm_02",
+            "epoch": 1,
+            "seq": 2,
+            "kind": "interaction",
+            "created_at": "2026-12-27T10:05:00Z",
+            "client_msg_id": null,
+            "message": null,
+            "notice": null,
+            "interaction": {
+              "source_participant_id": "pt_agent_shared",
+              "device_id": "dev_alice_mac",
+              "session_id": "claude:s1",
+              "interaction_id": "int_shell_9",
+              "role": "approval",
+              "blocking": true,
+              "title": "Run rm -rf dist",
+              "summary": null,
+              "can_answer_inline": true,
+              "options": [
+                { "id": "allow", "label": "Allow", "style": "primary" },
+                { "id": "deny", "label": "Deny", "style": "danger" }
+              ],
+              "status": "pending",
+              "resolved_by_user_id": null,
+              "resolved_by_display_name": null,
+              "resolved_option_label": null,
+              "resolved_at": null
+            },
+            "system": null
+          }
+        ],
+        "deliveries": [],
+        "read_cursor": null,
+        "viewer_capabilities": {
+          "room_id": "rm_02",
+          "user_id": "u_bob",
+          "can_manage_room": false,
+          "can_toggle_pause": true,
+          "accessible_device_ids": ["dev_alice_mac"],
+          "removable_participant_ids": []
+        },
+        "has_more_before": false
+      },
+      "frames": [
+        {
+          "type": "viewer_capabilities_upsert",
+          "viewer_capabilities": {
+            "room_id": "rm_02",
+            "user_id": "u_bob",
+            "can_manage_room": false,
+            "can_toggle_pause": true,
+            "accessible_device_ids": [],
+            "removable_participant_ids": []
+          }
+        }
+      ],
+      "expected": {
+        "accessible_device_ids": [],
+        "derived_viewer_can_answer_inline": { "ev_approval_1": false },
+        "derived_viewer_can_open_native": { "pt_agent_shared": false }
+      }
+    }
+  ]
+}

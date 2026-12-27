@@ -42,6 +42,7 @@ from aa_control.core.models import (
     WatchDevicesEvent,
 )
 from aa_control.core.push import live_activity_session_hash
+from aa_control.infra.redis_chat_store import RedisChatStoreMixin
 from aa_control.infra.redis_push_store import RedisPushStoreMixin
 
 PRESENCE_PREFIX = "aa:v3:presence:"
@@ -510,6 +511,7 @@ return 1
 """
 
 _PUBSUB_CLOSE_SENTINEL = object()
+_PUBSUB_RESYNC_SENTINEL = object()
 _DEFAULT_SUBSCRIBER_QUEUE_SIZE = 128
 
 
@@ -526,20 +528,23 @@ class _HubSubscription:
     def closed(self) -> bool:
         return self._closed
 
-    async def next_raw(self, *, timeout: float | None = None) -> str | None:
+    async def next_event(self, *, timeout: float | None = None) -> tuple[str, str | None]:
         if self._closed:
-            return None
+            return "closed", None
         try:
-            if timeout is None:
-                item = await self._queue.get()
-            else:
-                item = await asyncio.wait_for(self._queue.get(), timeout=max(0.0, timeout))
+            item = await (self._queue.get() if timeout is None else asyncio.wait_for(self._queue.get(), timeout=max(0.0, timeout)))
         except TimeoutError:
-            return None
+            return "timeout", None
         if item is _PUBSUB_CLOSE_SENTINEL:
             self._closed = True
-            return None
-        return item if isinstance(item, str) else None
+            return "closed", None
+        if item is _PUBSUB_RESYNC_SENTINEL:
+            return "resync", None
+        return ("item", item) if isinstance(item, str) else ("timeout", None)
+
+    async def next_raw(self, *, timeout: float | None = None) -> str | None:
+        kind, payload = await self.next_event(timeout=timeout)
+        return payload if kind == "item" else None
 
     async def close(self) -> None:
         if self._closed:
@@ -571,6 +576,7 @@ class RedisPubSubHub:
         self._lock = asyncio.Lock()
         self._has_subscribers = asyncio.Event()
         self._subscribers: dict[str, list[asyncio.Queue[str | object]]] = {}
+        self._resync_queues: set[asyncio.Queue[str | object]] = set()
         self._cmd_queue: asyncio.Queue[tuple[str, str, asyncio.Future[None] | None]] = asyncio.Queue()
         self._pubsub: Any | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -586,8 +592,11 @@ class RedisPubSubHub:
         channel: str,
         *,
         max_per_channel: int | None = None,
+        on_overflow: str = "drop_oldest",
     ) -> _HubSubscription:
         queue: asyncio.Queue[str | object] = asyncio.Queue(maxsize=self._queue_size)
+        if on_overflow == "resync":
+            self._resync_queues.add(queue)
         ack: asyncio.Future[None] | None = None
         async with self._lock:
             if self._closed:
@@ -617,6 +626,7 @@ class RedisPubSubHub:
             except Exception:
                 # Roll back registration if initial subscribe timed out or failed.
                 async with self._lock:
+                    self._resync_queues.discard(queue)
                     queues = self._subscribers.get(channel)
                     if queues is not None:
                         with contextlib.suppress(ValueError):
@@ -630,6 +640,7 @@ class RedisPubSubHub:
     async def _unsubscribe(self, channel: str, queue: asyncio.Queue[str | object]) -> None:
         self._signal_close(queue)
         async with self._lock:
+            self._resync_queues.discard(queue)
             queues = self._subscribers.get(channel)
             if queues is not None:
                 with contextlib.suppress(ValueError):
@@ -656,12 +667,23 @@ class RedisPubSubHub:
         with contextlib.suppress(asyncio.QueueFull):
             queue.put_nowait(payload)
 
+    @staticmethod
+    def _signal_resync(queue: asyncio.Queue[str | object]) -> None:
+        while not queue.empty():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(_PUBSUB_RESYNC_SENTINEL)
+
     def _dispatch(self, channel: str, payload: str) -> None:
         queues = self._subscribers.get(channel)
         if not queues:
             return
         for q in list(queues):
-            self._enqueue_drop_oldest(q, payload)
+            if q in self._resync_queues and q.full():
+                self._signal_resync(q)
+            else:
+                self._enqueue_drop_oldest(q, payload)
 
     async def _reset_pubsub(self) -> None:
         ps = self._pubsub
@@ -701,10 +723,12 @@ class RedisPubSubHub:
 
     async def _reader_loop(self) -> None:
         backoff = 0.5
+        needs_resync_on_connect = False
         while not self._closed:
             if not self._subscribers:
                 # Close idle PubSub completely so stale channels are never retained on reconnect.
                 await self._reset_pubsub()
+                needs_resync_on_connect = False
                 while True:
                     try:
                         _op, _ch, ack = self._cmd_queue.get_nowait()
@@ -727,12 +751,17 @@ class RedisPubSubHub:
                     await asyncio.wait_for(ps.subscribe(*channels), timeout=5.0)
                     # Resolve any queued sub/unsub commands covered by this fresh subscription.
                     await self._drain_cmds(ps)
+                    if needs_resync_on_connect:
+                        for q in list(self._resync_queues):
+                            self._signal_resync(q)
+                        needs_resync_on_connect = False
                     backoff = 0.5
                 except asyncio.CancelledError:
                     await self._reset_pubsub()
                     raise
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("RedisPubSubHub reconnect failed (retry in {}s): {}", backoff, exc)
+                    needs_resync_on_connect = True
                     self._fail_pending_cmds(exc)
                     await self._reset_pubsub()
                     await asyncio.sleep(backoff)
@@ -751,6 +780,7 @@ class RedisPubSubHub:
                 if self._closed:
                     break
                 logger.warning("RedisPubSubHub reader error (reconnecting in {}s): {}", backoff, exc)
+                needs_resync_on_connect = True
                 self._fail_pending_cmds(exc)
                 await self._reset_pubsub()
                 await asyncio.sleep(backoff)
@@ -785,6 +815,7 @@ class RedisPubSubHub:
                 for q in queues:
                     self._signal_close(q)
             self._subscribers.clear()
+            self._resync_queues.clear()
             ps = self._pubsub
             self._pubsub = None
             if ps is not None:
@@ -925,7 +956,7 @@ class MobileLoginRecord:
     approved_at_iso: str | None = None
 
 
-class RedisControlStore(RedisPushStoreMixin):
+class RedisControlStore(RedisPushStoreMixin, RedisChatStoreMixin):
     """Single Redis backing store for presence TTL, normal-device digest cache, device flow, Pub/Sub, rate limiting, and push retries."""
 
     def __init__(

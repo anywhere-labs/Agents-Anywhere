@@ -1,0 +1,416 @@
+{
+  "schema_version": 1,
+  "protocol": "aa.chat.v1",
+  "description": "Deterministic golden vectors for human-facing timeline projector projectHumanTimeline(events, viewerUserId): unbounded consecutive private_chat notice collapsing and IM message bubble groupPosition.",
+  "vectors": [
+    {
+      "id": "unbounded_single_actor_single_target_self_label",
+      "description": "Consecutive private_chat notices spanning hours by the viewer collapse into a single row with actor_label '你' and deduplicated target.",
+      "viewer_user_id": "u_alice",
+      "events": [
+        {
+          "id": "ev_1",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 1,
+          "kind": "notice",
+          "created_at": "2026-12-27T09:00:00Z",
+          "client_msg_id": "p_1",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        },
+        {
+          "id": "ev_2",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 2,
+          "kind": "notice",
+          "created_at": "2026-12-27T14:30:00Z",
+          "client_msg_id": "p_2",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        }
+      ],
+      "expected_rows": [
+        {
+          "kind": "collapsed_private_chat_notice",
+          "event_ids": ["ev_1", "ev_2"],
+          "first_seq": 1,
+          "last_seq": 2,
+          "count": 2,
+          "actor_groups": [
+            {
+              "actor_user_id": "u_alice",
+              "actor_label": "你",
+              "is_self": true,
+              "targets": [
+                {
+                  "participant_id": "pt_fullstack",
+                  "handle": "aa-fullstack",
+                  "display_name": "aa 全站"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "single_actor_multi_target_deduplicated_in_order",
+      "description": "Single non-self actor messaging multiple agents consecutively collapses into one row with deduplicated targets preserving first-seen order.",
+      "viewer_user_id": "u_bob",
+      "events": [
+        {
+          "id": "ev_10",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 10,
+          "kind": "notice",
+          "created_at": "2026-12-27T10:00:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        },
+        {
+          "id": "ev_11",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 11,
+          "kind": "notice",
+          "created_at": "2026-12-27T10:05:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_review",
+            "target_handle": "aa-review",
+            "target_display_name": "aa 交叉评审"
+          }
+        },
+        {
+          "id": "ev_12",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 12,
+          "kind": "notice",
+          "created_at": "2026-12-27T10:09:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        }
+      ],
+      "expected_rows": [
+        {
+          "kind": "collapsed_private_chat_notice",
+          "event_ids": ["ev_10", "ev_11", "ev_12"],
+          "first_seq": 10,
+          "last_seq": 12,
+          "count": 3,
+          "actor_groups": [
+            {
+              "actor_user_id": "u_alice",
+              "actor_label": "Alice",
+              "is_self": false,
+              "targets": [
+                {
+                  "participant_id": "pt_fullstack",
+                  "handle": "aa-fullstack",
+                  "display_name": "aa 全站"
+                },
+                {
+                  "participant_id": "pt_review",
+                  "handle": "aa-review",
+                  "display_name": "aa 交叉评审"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "interleaved_multi_actor_and_segmented_by_formal_events",
+      "description": "Interleaved notices from multiple humans collapse into one row ordered by first-seen actor, and formal message/interaction events split notice runs cleanly.",
+      "viewer_user_id": "u_bob",
+      "events": [
+        {
+          "id": "ev_20",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 20,
+          "kind": "notice",
+          "created_at": "2026-12-27T11:00:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        },
+        {
+          "id": "ev_21",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 21,
+          "kind": "notice",
+          "created_at": "2026-12-27T11:01:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_bob",
+            "actor_display_name": "Bob",
+            "actor_participant_id": "pt_bob",
+            "target_participant_id": "pt_review",
+            "target_handle": "aa-review",
+            "target_display_name": "aa 交叉评审"
+          }
+        },
+        {
+          "id": "ev_22",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 22,
+          "kind": "notice",
+          "created_at": "2026-12-27T11:02:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_alice",
+            "actor_display_name": "Alice",
+            "actor_participant_id": "pt_alice",
+            "target_participant_id": "pt_review",
+            "target_handle": "aa-review",
+            "target_display_name": "aa 交叉评审"
+          }
+        },
+        {
+          "id": "ev_23",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 23,
+          "kind": "interaction",
+          "created_at": "2026-12-27T11:03:00Z",
+          "interaction": {
+            "source_participant_id": "pt_fullstack",
+            "device_id": "dev_mac",
+            "session_id": "agy:s1",
+            "interaction_id": "int_1",
+            "role": "approval",
+            "blocking": true,
+            "title": "Run build",
+            "can_answer_inline": true,
+            "options": [{ "id": "allow", "label": "Allow", "style": "primary" }],
+            "status": "pending"
+          }
+        },
+        {
+          "id": "ev_24",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 24,
+          "kind": "notice",
+          "created_at": "2026-12-27T11:04:00Z",
+          "notice": {
+            "notice_type": "private_chat",
+            "actor_user_id": "u_bob",
+            "actor_display_name": "Bob",
+            "actor_participant_id": "pt_bob",
+            "target_participant_id": "pt_fullstack",
+            "target_handle": "aa-fullstack",
+            "target_display_name": "aa 全站"
+          }
+        }
+      ],
+      "expected_rows": [
+        {
+          "kind": "collapsed_private_chat_notice",
+          "event_ids": ["ev_20", "ev_21", "ev_22"],
+          "first_seq": 20,
+          "last_seq": 22,
+          "count": 3,
+          "actor_groups": [
+            {
+              "actor_user_id": "u_alice",
+              "actor_label": "Alice",
+              "is_self": false,
+              "targets": [
+                { "participant_id": "pt_fullstack", "handle": "aa-fullstack", "display_name": "aa 全站" },
+                { "participant_id": "pt_review", "handle": "aa-review", "display_name": "aa 交叉评审" }
+              ]
+            },
+            {
+              "actor_user_id": "u_bob",
+              "actor_label": "你",
+              "is_self": true,
+              "targets": [
+                { "participant_id": "pt_review", "handle": "aa-review", "display_name": "aa 交叉评审" }
+              ]
+            }
+          ]
+        },
+        {
+          "kind": "interaction",
+          "event_id": "ev_23",
+          "seq": 23
+        },
+        {
+          "kind": "collapsed_private_chat_notice",
+          "event_ids": ["ev_24"],
+          "first_seq": 24,
+          "last_seq": 24,
+          "count": 1,
+          "actor_groups": [
+            {
+              "actor_user_id": "u_bob",
+              "actor_label": "你",
+              "is_self": true,
+              "targets": [
+                { "participant_id": "pt_fullstack", "handle": "aa-fullstack", "display_name": "aa 全站" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "message_bubble_group_positions",
+      "description": "Consecutive messages from the same sender get first/middle/last; isolated messages get single; notices or system events break message grouping.",
+      "viewer_user_id": "u_alice",
+      "events": [
+        {
+          "id": "ev_30",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 30,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:00Z",
+          "message": {
+            "sender_participant_id": "pt_fullstack",
+            "sender_kind": "agent",
+            "parts": [{ "type": "text", "text": { "text": "msg 1" } }],
+            "preview_text": "msg 1"
+          }
+        },
+        {
+          "id": "ev_31",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 31,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:05Z",
+          "message": {
+            "sender_participant_id": "pt_fullstack",
+            "sender_kind": "agent",
+            "parts": [{ "type": "text", "text": { "text": "msg 2" } }],
+            "preview_text": "msg 2"
+          }
+        },
+        {
+          "id": "ev_32",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 32,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:10Z",
+          "message": {
+            "sender_participant_id": "pt_fullstack",
+            "sender_kind": "agent",
+            "parts": [{ "type": "text", "text": { "text": "msg 3" } }],
+            "preview_text": "msg 3"
+          }
+        },
+        {
+          "id": "ev_33",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 33,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:20Z",
+          "message": {
+            "sender_participant_id": "pt_alice",
+            "sender_kind": "human",
+            "parts": [{ "type": "text", "text": { "text": "ok" } }],
+            "preview_text": "ok"
+          }
+        },
+        {
+          "id": "ev_34",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 34,
+          "kind": "system",
+          "created_at": "2026-12-27T12:00:25Z",
+          "system": {
+            "system_type": "orchestration_paused",
+            "text": "Paused"
+          }
+        },
+        {
+          "id": "ev_35",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 35,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:30Z",
+          "message": {
+            "sender_participant_id": "pt_alice",
+            "sender_kind": "human",
+            "parts": [{ "type": "text", "text": { "text": "after pause 1" } }],
+            "preview_text": "after pause 1"
+          }
+        },
+        {
+          "id": "ev_36",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 36,
+          "kind": "message",
+          "created_at": "2026-12-27T12:00:35Z",
+          "message": {
+            "sender_participant_id": "pt_alice",
+            "sender_kind": "human",
+            "parts": [{ "type": "text", "text": { "text": "after pause 2" } }],
+            "preview_text": "after pause 2"
+          }
+        }
+      ],
+      "expected_rows": [
+        { "kind": "message", "event_id": "ev_30", "seq": 30, "group_position": "first" },
+        { "kind": "message", "event_id": "ev_31", "seq": 31, "group_position": "middle" },
+        { "kind": "message", "event_id": "ev_32", "seq": 32, "group_position": "last" },
+        { "kind": "message", "event_id": "ev_33", "seq": 33, "group_position": "single" },
+        { "kind": "system", "event_id": "ev_34", "seq": 34 },
+        { "kind": "message", "event_id": "ev_35", "seq": 35, "group_position": "first" },
+        { "kind": "message", "event_id": "ev_36", "seq": 36, "group_position": "last" }
+      ]
+    }
+  ]
+}

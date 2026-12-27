@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlencode
 
 from loguru import logger
@@ -89,11 +90,19 @@ class ShareService:
         repo: ControlRepository,
         redis_store: RedisControlStore,
         router_pool: RouterPoolPort,
+        on_device_access_changed: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
         self._repo = repo
         self._redis = redis_store
         self._routers = router_pool
+        self._on_device_access_changed = on_device_access_changed
+
+    def set_on_device_access_changed(
+        self,
+        callback: Callable[[str, str], Awaitable[None]] | None,
+    ) -> None:
+        self._on_device_access_changed = callback
 
     async def list_shares(
         self,
@@ -311,6 +320,11 @@ class ShareService:
                 user.id,
                 WatchDevicesEvent(type="upsert", device=record),
             )
+            if self._on_device_access_changed is not None:
+                try:
+                    await self._on_device_access_changed(user.id, device.id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("chat capability notify failed on share accept user={} err={}", user.id, exc)
             await self._repo.record_audit(
                 user_id=device.user_id,
                 actor=actor,
@@ -448,6 +462,11 @@ class ShareService:
             share.guest_user_id,
             WatchDevicesEvent(type="remove", device_id=share.device_id),
         )
+        if self._on_device_access_changed is not None:
+            try:
+                await self._on_device_access_changed(share.guest_user_id, share.device_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat capability notify failed on share revoke user={} err={}", share.guest_user_id, exc)
         await self._repo.record_audit(
             user_id=share.owner_user_id,
             actor=revoked_by,

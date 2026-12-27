@@ -5,6 +5,8 @@ import secrets
 import time
 from typing import Any
 
+from loguru import logger
+
 from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.live_activity_merge import (
     event_type_to_phase,
@@ -380,6 +382,7 @@ class PushService:
         android_route: AndroidPushRoute = "disabled",
         apns_live_activity_enabled: bool = False,
         dedup_window_seconds: int = 5,
+        chat_lifecycle_hook: Any | None = None,
     ) -> None:
         self._repo = repo
         self._redis = redis_store
@@ -388,6 +391,31 @@ class PushService:
         self._android_route: AndroidPushRoute = android_route
         self._apns_live_activity_enabled = apns_live_activity_enabled
         self._dedup_window_seconds = max(0, dedup_window_seconds)
+        self._chat_lifecycle_hook = chat_lifecycle_hook
+
+    def set_chat_lifecycle_hook(self, hook: Any | None) -> None:
+        self._chat_lifecycle_hook = hook
+
+    async def notify_chat_mention(
+        self, *, user_id: str, room_id: str, room_title: str,
+        sender_display_name: str, preview_text: str, event_id: str,
+    ) -> int:
+        if not await self._redis.claim_push_event_dedup(user_id=user_id, event_id=f"chat:{event_id}"):
+            return 0
+        queued = 0
+        for client in await self._repo.list_push_clients_for_user(user_id):
+            if not client.push_token:
+                continue
+            await self._redis.enqueue_push_job({
+                "job_id": f"push_chat_{secrets.token_hex(10)}", "user_id": user_id, "client_id": client.id,
+                "platform": client.platform, "push_token": client.push_token, "device_id": room_id,
+                "event_type": "activity", "encrypted_device": False, "room_id": room_id,
+                "deep_link": f"aa://groups/{room_id}", "title": f"{sender_display_name} · {room_title}",
+                "body": preview_text or f"{sender_display_name} 提到了你", "event_id": event_id,
+                "attempt": 0, "created_at": utc_now_iso(),
+            })
+            queued += 1
+        return queued
 
     @property
     def vapid_public_key(self) -> str | None:
@@ -888,6 +916,15 @@ class PushService:
         presence = await self._redis.get_presence(device.id)
         effective_mode = presence.mode_hint if presence is not None else device.mode_hint
         is_encrypted = effective_mode == "encrypted"
+        if self._chat_lifecycle_hook is not None and not is_encrypted and req.session_id:
+            try:
+                await self._chat_lifecycle_hook.on_device_session_event(
+                    device_id=device.id, session_id=req.session_id, event_type=req.event_type,
+                    interaction_id=req.interaction_id, interaction_role=req.interaction_role,
+                    blocking=req.blocking, title=req.title, detail=req.detail,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat lifecycle hook failed device={} err={}", device.id, exc)
         user_prefs = await self._get_user_prefs_safe(device.user_id)
 
         # Suppress collaborator-triggered pushes to the device owner unless explicitly opted in.
