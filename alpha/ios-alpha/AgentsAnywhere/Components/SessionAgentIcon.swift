@@ -1,21 +1,63 @@
+import AAClientCore
+import Observation
 import SwiftUI
+
+/// Lightweight `@MainActor` bridge surfacing `DynamicAgentMarkRegistry.shared` updates to SwiftUI views.
+@MainActor
+@Observable
+final class DynamicAgentMarkObserver {
+    static let shared = DynamicAgentMarkObserver()
+
+    private(set) var revision: UInt64 = DynamicAgentMarkRegistry.shared.revision
+    private var unsubscribe: (@Sendable () -> Void)?
+
+    private init() {
+        unsubscribe = DynamicAgentMarkRegistry.shared.addObserver { [weak self] nextRev in
+            Task { @MainActor [weak self] in
+                self?.revision = nextRev
+            }
+        }
+    }
+}
 
 /// Mirrors V2's `SessionAgentIcon` + `web-v3`'s `AgentIcon`: uses V2's existing Agent marks
 /// (`aa-AgentClaudeCode`, `aa-AgentCodex`, `aa-AgentDeepSeek`, `aa-AgentPi`) verbatim, adds the new v3 marks,
+/// renders dynamic third-party plugin marks via `SVGPathParser` when present in `DynamicAgentMarkRegistry`,
 /// and falls back to `aa-Bot` for runtimes without a dedicated mark.
 struct SessionAgentIcon: View {
     let agent: String
     var name: String? = nil
+    var iconHash: String? = nil
+    var deviceID: String? = nil
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 18
 
-    init(agent: String, name: String? = nil, size: CGFloat = 18) {
+    init(
+        agent: String,
+        name: String? = nil,
+        size: CGFloat = 18,
+        iconHash: String? = nil,
+        deviceID: String? = nil
+    ) {
         self.agent = agent
         self.name = name
+        self.iconHash = iconHash
+        self.deviceID = deviceID
         _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
     }
 
     private var resolvedAsset: String {
         Self.assetName(for: agent)
+    }
+
+    private var dynamicMark: NotificationAgentMark? {
+        if let explicitHash = iconHash?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitHash.isEmpty,
+           let byHash = DynamicAgentMarkRegistry.shared.mark(forHash: explicitHash)
+        {
+            return byHash
+        }
+        guard resolvedAsset == "aa-Bot" else { return nil }
+        return DynamicAgentMarkRegistry.shared.resolveMark(for: agent, iconHash: nil, deviceID: deviceID)
     }
 
     static func assetName(for agent: String) -> String {
@@ -50,12 +92,28 @@ struct SessionAgentIcon: View {
         return "aa-Bot"
     }
 
+    private var shouldObserveDynamicRegistry: Bool {
+        if let explicitHash = iconHash?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitHash.isEmpty
+        {
+            return true
+        }
+        return resolvedAsset == "aa-Bot"
+    }
+
     var body: some View {
-        Image(resolvedAsset)
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .accessibilityLabel(Text(verbatim: Self.displayName(for: agent, fallback: name)))
+        let _ = shouldObserveDynamicRegistry ? DynamicAgentMarkObserver.shared.revision : 0
+        Group {
+            if let mark = dynamicMark {
+                DynamicSessionAgentVectorView(mark: mark)
+            } else {
+                Image(resolvedAsset)
+                    .resizable()
+                    .scaledToFit()
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel(Text(verbatim: Self.displayName(for: agent, fallback: name)))
     }
 
     static func displayName(for agent: String, fallback: String? = nil) -> String {
@@ -90,7 +148,58 @@ struct SessionAgentIcon: View {
         case "vibe": return "Mistral Vibe"
         case "vtcode": return "VT Code"
         case "workbuddy", "wb": return "WorkBuddy"
-        default: return agent.isEmpty ? "Agent" : agent
+        default:
+            if let dynamicName = DynamicAgentMarkRegistry.shared.displayName(for: agent) {
+                return dynamicName
+            }
+            return agent.isEmpty ? "Agent" : agent
+        }
+    }
+}
+
+private nonisolated struct DynamicSessionAgentVectorShape: Shape {
+    let d: String
+    let viewBox: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        guard viewBox.width > 0, viewBox.height > 0 else { return Path() }
+        let scale = min(rect.width / viewBox.width, rect.height / viewBox.height)
+        let dx = (rect.width - viewBox.width * scale) * 0.5 - viewBox.minX * scale
+        let dy = (rect.height - viewBox.height * scale) * 0.5 - viewBox.minY * scale
+        var transform = CGAffineTransform(translationX: dx, y: dy)
+        transform = transform.scaledBy(x: scale, y: scale)
+        return Path(SVGPathParser.parse(d)).applying(transform)
+    }
+}
+
+private struct DynamicSessionAgentVectorView: View {
+    let mark: NotificationAgentMark
+
+    var body: some View {
+        ZStack {
+            ForEach(Array(mark.shapes.enumerated()), id: \.offset) { _, shape in
+                if let stroke = shape.stroke {
+                    GeometryReader { geo in
+                        let vb = mark.viewBox
+                        let scale = (vb.width > 0 && vb.height > 0)
+                            ? min(geo.size.width / vb.width, geo.size.height / vb.height)
+                            : 1.0
+                        DynamicSessionAgentVectorShape(d: shape.d, viewBox: vb)
+                            .stroke(
+                                style: StrokeStyle(
+                                    lineWidth: max(0.8, stroke * scale),
+                                    lineCap: .round,
+                                    lineJoin: .round
+                                )
+                            )
+                            .opacity(shape.opacity)
+                    }
+                } else {
+                    DynamicSessionAgentVectorShape(d: shape.d, viewBox: mark.viewBox)
+                        .fill(style: FillStyle(eoFill: shape.evenOdd))
+                        .opacity(shape.opacity)
+                }
+            }
         }
     }
 }

@@ -50,6 +50,7 @@ import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.ConversationSyncDomain
 import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
 import dev.agentsanywhere.v3.core.services.DomainKeys
+import dev.agentsanywhere.v3.core.services.DynamicAgentMarkStore
 import dev.agentsanywhere.v3.core.services.FakeAppRuntimeService
 import dev.agentsanywhere.v3.core.services.FakeNotificationService
 import dev.agentsanywhere.v3.core.services.HttpService
@@ -199,6 +200,9 @@ public class AppKernel(
     /** Unified, scope-aware, versioned local configuration service (hydrated synchronously on boot). */
     public val localConfig: LocalConfigService
 
+    /** Dynamic third-party plugin AgentMark icon cache backed by Layer 2 [CacheStorageService]. */
+    public val agentMarkStore: DynamicAgentMarkStore
+
     /** Composer draft persistence backed by [localConfig]. */
     public val draftStore: ComposerDraftStore
 
@@ -300,6 +304,13 @@ public class AppKernel(
             ioDispatcher = drivers.ioDispatcher,
             onError = drivers.onConfigError,
         ).also { it.hydrateSync() }
+        agentMarkStore = DynamicAgentMarkStore(
+            cacheStorage = peripherals.cacheStorage,
+            ioDispatcher = drivers.ioDispatcher,
+        ).also {
+            it.hydrateSync()
+            DynamicAgentMarkStore.installShared(it)
+        }
         draftStore = ComposerDraftStore(localConfig)
 
         accountSession = AccountSessionService(appScope, auth, peripherals.clock)
@@ -376,6 +387,7 @@ public class AppKernel(
             clock = peripherals.clock,
             transport = syncTransport,
             ioDispatcher = drivers.ioDispatcher,
+            agentMarkStore = agentMarkStore,
             cacheFactory = { key -> accountCache(key) },
             onCacheBound = { next -> activeWorkspaceCache = next },
             onError = drivers.onScopeError,

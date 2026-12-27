@@ -232,7 +232,18 @@ public enum NotificationIconRenderer {
         let agentToken = spec.isOrches
             ? "orches"
             : (spec.agent ?? spec.agentName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let cacheKey = "\(agentToken)|\(color?.rawValue ?? "")|\(shape.rawValue)|\(Int(clampedScale * 100))"
+        let markVariant: String = {
+            if spec.isOrches { return "orches" }
+            if NotificationAgentMarks.resolveStatic(for: spec.agent) != nil { return "builtin" }
+            if let dynHash = DynamicAgentMarkRegistry.shared.resolveLoadedIconHash(
+                for: spec.agent,
+                deviceID: spec.deviceID
+            ) {
+                return dynHash
+            }
+            return "fallback"
+        }()
+        let cacheKey = "\(agentToken)|\(color?.rawValue ?? "")|\(markVariant)|\(shape.rawValue)|\(Int(clampedScale * 100))"
         if let hit = cache.get(cacheKey) {
             return hit
         }
@@ -352,7 +363,7 @@ public enum NotificationIconRenderer {
             return
         }
 
-        if let mark = NotificationAgentMarks.resolve(for: spec.agent) {
+        if let mark = NotificationAgentMarks.resolve(for: spec.agent, deviceID: spec.deviceID) {
             drawAgentMark(in: ctx, mark: mark, box: CGRect(x: 30, y: 30, width: 68, height: 68), colorSpace: colorSpace)
             return
         }

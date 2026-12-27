@@ -39,6 +39,7 @@ import dev.agentsanywhere.v3.core.security.PairingException
 import dev.agentsanywhere.v3.core.services.AppRuntimeService
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.DeviceTrustDomain
+import dev.agentsanywhere.v3.core.services.DynamicAgentMarkStore
 import dev.agentsanywhere.v3.core.services.WorkspaceSyncDomain
 import dev.agentsanywhere.v3.core.topology.DeviceTopologyService
 import dev.agentsanywhere.v3.core.topology.LanTopologyEngine
@@ -63,6 +64,7 @@ public class WorkspaceSyncEngine(
     internal val clock: ClockService,
     internal val transport: WorkspaceSyncTransport,
     internal val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    internal val agentMarkStore: DynamicAgentMarkStore = DynamicAgentMarkStore.shared,
     private val cacheFactory: ((String) -> LocalCache)? = null,
     private val onCacheBound: ((LocalCache) -> Unit)? = null,
     private val slicePersistDebounceMs: Long = SLICE_PERSIST_DEBOUNCE_MS,
@@ -442,6 +444,7 @@ public class WorkspaceSyncEngine(
                 deviceAgentMetadataLoadedInternal = deviceAgentMetadataLoadedInternal + deviceId
             }
         }
+        syncDynamicAgentIcons(deviceId, agents)
     }
 
     public fun recordAgentUsageSupport(deviceId: String, agentId: String, supported: Boolean) {

@@ -42,6 +42,7 @@ public enum SVGPathParser {
         while true {
             scanner.skipSeparators()
             if scanner.isAtEnd { break }
+            let startOffset = scanner.offset
 
             let cmd: Character
             if let ch = scanner.readCommand() {
@@ -200,9 +201,13 @@ public enum SVGPathParser {
                 current = subpathStart
                 lastCubicControl = nil
                 lastQuadControl = nil
-                lastCommand = cmd
+                lastCommand = nil
 
             default:
+                return path
+            }
+
+            if scanner.offset <= startOffset {
                 return path
             }
         }
@@ -277,6 +282,11 @@ public enum SVGPathParser {
             dTheta += 2.0 * .pi
         }
 
+        guard dTheta.isFinite, abs(dTheta) <= 1_000,
+              cx.isFinite, cy.isFinite, rx.isFinite, ry.isFinite
+        else {
+            return
+        }
         let segments = max(1, Int(ceil(abs(dTheta) / (.pi / 2.0))))
         let delta = dTheta / CGFloat(segments)
         let alpha = (4.0 / 3.0) * tan(delta / 4.0)
@@ -330,6 +340,7 @@ private struct PathScanner {
         self.utf8 = Array(text.utf8)
     }
 
+    var offset: Int { idx }
     var isAtEnd: Bool { idx >= utf8.count }
 
     mutating func skipSeparators() {
@@ -413,7 +424,7 @@ private struct PathScanner {
         }
 
         let slice = String(decoding: utf8[start..<idx], as: UTF8.self)
-        guard let val = Double(slice) else {
+        guard let val = Double(slice), val.isFinite, abs(val) <= 1_000_000 else {
             idx = start
             return nil
         }

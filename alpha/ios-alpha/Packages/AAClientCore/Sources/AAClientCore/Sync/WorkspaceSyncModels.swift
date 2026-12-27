@@ -119,6 +119,7 @@ public protocol WorkspaceSyncTransport: Sendable {
     ) async throws -> (info: DeviceInfo?, projects: [ProjectsListResponseProjectRecord], agents: [AgentsListResponseAgentInfo]?)
     func listDeviceProjects(deviceID: String) async throws -> [ProjectsListResponseProjectRecord]
     func listDeviceAgents(deviceID: String) async throws -> [AgentsListResponseAgentInfo]
+    func getAgentIcons(deviceID: String, agentIDs: [String]) async throws -> [String: AgentIconEntry]
     func getDeviceSessions(deviceID: String) async throws -> [AAPSession]
 
     func updateDeviceSettingsName(deviceID: String, name: String) async throws
@@ -151,6 +152,12 @@ public protocol WorkspaceSyncTransport: Sendable {
     func loadCachedDevices() async -> [ListDevicesResponseDeviceRecord]
     func loadCachedSessionSlices(deviceIDs: [String]) async -> [String: DeviceSessionSlice]
     func clearConversationSnapshots() async
+}
+
+public extension WorkspaceSyncTransport {
+    func getAgentIcons(deviceID: String, agentIDs: [String]) async throws -> [String: AgentIconEntry] {
+        [:]
+    }
 }
 
 /// Default production `WorkspaceSyncTransport` wired directly to `AppKernel` Core services.
@@ -327,6 +334,11 @@ internal final class KernelWorkspaceSyncTransport: WorkspaceSyncTransport, @unch
         try await tunnels.withAgentsClient(for: deviceID) { client in
             try await client.list().agents
         }
+    }
+
+    func getAgentIcons(deviceID: String, agentIDs: [String]) async throws -> [String: AgentIconEntry] {
+        guard !agentIDs.isEmpty else { return [:] }
+        return try await scopedAgentsClient(for: deviceID).getAgentIcons(agentIds: agentIDs).icons
     }
 
     func getDeviceSessions(deviceID: String) async throws -> [AAPSession] {

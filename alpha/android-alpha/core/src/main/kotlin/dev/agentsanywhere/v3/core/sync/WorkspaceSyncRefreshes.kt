@@ -4,6 +4,7 @@
  */
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
 import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
@@ -14,6 +15,7 @@ import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.SessionMerge
 import dev.agentsanywhere.v3.core.merge.SessionSortMode
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
+import dev.agentsanywhere.v3.core.services.DynamicAgentRegistration
 import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
@@ -316,5 +318,32 @@ public suspend fun WorkspaceSyncEngine.refreshDeviceProjects(deviceId: String) {
                 (prev ?: CachedDeviceInfoState()).patchFromDeviceInfo(info, fallbackMode = dev?.modeHint)
             }
         }
+        if (!boundAccount.isDisposed && projectsStore.isCurrentDeviceLifecycle(refreshToken)) {
+            ensureAgentUsageCapabilities(deviceId)
+        }
     }
+}
+
+public fun WorkspaceSyncEngine.syncDynamicAgentIcons(
+    deviceId: String,
+    agents: List<AgentsListResponseAgentInfo>,
+) {
+    val registrations = agents.map {
+        DynamicAgentRegistration(
+            agentId = it.agentId,
+            name = it.name,
+            iconHash = it.iconHash,
+        )
+    }
+    val boundAccount = activeAccountScope()
+    if (boundAccount.isDisposed) {
+        agentMarkStore.registerAgents(deviceId, registrations)
+        return
+    }
+    agentMarkStore.registerAgents(
+        deviceId = deviceId,
+        items = registrations,
+        scope = boundAccount,
+        fetcher = { ids -> transport.getAgentIcons(deviceId, ids) },
+    )
 }

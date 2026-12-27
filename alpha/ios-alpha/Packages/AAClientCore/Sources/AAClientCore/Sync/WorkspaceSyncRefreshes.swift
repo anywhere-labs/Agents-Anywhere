@@ -540,6 +540,54 @@ public extension WorkspaceSyncEngine {
         return updated
     }
 
+    func syncDynamicAgentIcons(deviceID: String, agents: [AgentsListResponseAgentInfo]) {
+        let registrations = agents.map {
+            DynamicAgentRegistration(
+                agentID: $0.agentID,
+                name: $0.name,
+                iconHash: $0.iconHash
+            )
+        }
+        let missingIDs = DynamicAgentMarkRegistry.shared.registerAgents(
+            deviceID: deviceID,
+            items: registrations
+        )
+        guard !missingIDs.isEmpty else { return }
+        let boundAccount = activeAccountScope()
+        guard !boundAccount.isDisposed else {
+            DynamicAgentMarkRegistry.shared.failFetch(deviceID: deviceID, requestedIDs: missingIDs)
+            return
+        }
+        let maxBatch = DynamicAgentMarkRegistry.maxBatchIDs
+        launchOn(boundAccount) { [weak self] in
+            guard let self else {
+                DynamicAgentMarkRegistry.shared.failFetch(deviceID: deviceID, requestedIDs: missingIDs)
+                return
+            }
+            var offset = 0
+            while offset < missingIDs.count {
+                let end = min(offset + maxBatch, missingIDs.count)
+                let chunk = Array(missingIDs[offset..<end])
+                offset = end
+                if Task.isCancelled || boundAccount.isDisposed {
+                    DynamicAgentMarkRegistry.shared.failFetch(deviceID: deviceID, requestedIDs: chunk)
+                    continue
+                }
+                do {
+                    let fetched = try await self.transport.getAgentIcons(deviceID: deviceID, agentIDs: chunk)
+                    DynamicAgentMarkRegistry.shared.completeFetch(
+                        deviceID: deviceID,
+                        requestedIDs: chunk,
+                        fetched: fetched
+                    )
+                } catch {
+                    // Older Connectors without `get_agent_icons` or transient offline drops degrade cleanly.
+                    DynamicAgentMarkRegistry.shared.failFetch(deviceID: deviceID, requestedIDs: chunk)
+                }
+            }
+        }
+    }
+
     func refreshNow() async {
         setDevicesError(nil)
         if accountSession.isSignedIn {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.R
+import dev.agentsanywhere.v3.core.services.DynamicAgentMarkStore
 import dev.anywherelabs.uikit.DefaultUiFontFamilyResolver
 import dev.anywherelabs.uikit.LocalContentColor
 import dev.anywherelabs.uikit.SymbolResolver
@@ -283,13 +286,49 @@ fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
         "vibe" -> "Mistral Vibe"
         "vtcode" -> "VT Code"
         "workbuddy", "wb" -> "WorkBuddy"
-        else -> agent.ifBlank { "Agent" }
+        else -> DynamicAgentMarkStore.shared.displayName(agent) ?: agent.ifBlank { "Agent" }
     }
 }
 
 @Composable
-fun AgentIcon(agent: String, size: Dp = AABrandMetrics.sidebarAgentIcon, tint: Color = LocalContentColor.current) {
-    UIKitSymbol(resolveAgentIconName(agent), size = size, tint = tint)
+fun AgentIcon(
+    agent: String,
+    size: Dp = AABrandMetrics.sidebarAgentIcon,
+    tint: Color = LocalContentColor.current,
+    iconHash: String? = null,
+    deviceId: String? = null,
+) {
+    val staticName = resolveAgentIconName(agent)
+    val normalizedHash = iconHash?.trim()?.takeIf { it.isNotEmpty() }
+    val shouldCheckDynamic = staticName == "Bot" || normalizedHash != null
+    val dynamicVector = if (shouldCheckDynamic) {
+        val rev by DynamicAgentMarkStore.shared.revision.collectAsState()
+        remember(agent, normalizedHash, deviceId, rev) {
+            val mark = DynamicAgentMarkStore.shared.resolveMark(
+                agentId = agent,
+                iconHash = normalizedHash,
+                deviceId = deviceId,
+            )
+            val loadedHash = DynamicAgentMarkStore.shared.resolveLoadedIconHash(
+                agentId = agent,
+                iconHash = normalizedHash,
+                deviceId = deviceId,
+            )
+            mark?.let { DynamicAgentIcons.resolveImageVector(it, cacheKey = loadedHash) }
+        }
+    } else {
+        null
+    }
+    if (dynamicVector != null) {
+        Image(
+            imageVector = dynamicVector,
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(tint),
+            modifier = Modifier.size(size),
+        )
+    } else {
+        UIKitSymbol(staticName, size = size, tint = tint)
+    }
 }
 
 @Composable

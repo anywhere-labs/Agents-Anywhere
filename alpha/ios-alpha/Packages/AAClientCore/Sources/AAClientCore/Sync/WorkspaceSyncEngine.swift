@@ -420,6 +420,7 @@ public final class WorkspaceSyncEngine: @unchecked Sendable {
             }
             deviceAgentMetadataLoadedState.insert(deviceID)
         }
+        syncDynamicAgentIcons(deviceID: deviceID, agents: agents)
     }
 
     public func recordAgentUsageSupport(deviceID: String, agentID: String, supported: Bool) {

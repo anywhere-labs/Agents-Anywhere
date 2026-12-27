@@ -7,6 +7,7 @@ package dev.agentsanywhere.v3.core.sync
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.cache.LocalCache
+import dev.agentsanywhere.v3.core.generated.AgentIconEntry
 import dev.agentsanywhere.v3.core.generated.AgentsEvent
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceClient
@@ -122,6 +123,7 @@ public interface WorkspaceSyncTransport {
     public suspend fun updateDeviceTelemetrySetting(deviceId: String, enabled: Boolean): DeviceSettings
     public suspend fun listDeviceProjects(deviceId: String): ProjectsListResponse
     public suspend fun listDeviceAgents(deviceId: String): List<AgentsListResponseAgentInfo>
+    public suspend fun getAgentIcons(deviceId: String, agentIds: List<String>): Map<String, AgentIconEntry> = emptyMap()
     public suspend fun getDeviceSessions(deviceId: String): List<AapSession>
 
     public suspend fun ensureProject(deviceId: String, cwd: String, name: String?): ProjectRecord
@@ -220,6 +222,9 @@ internal class KernelWorkspaceSyncTransport(
 
     override suspend fun listDeviceAgents(deviceId: String): List<AgentsListResponseAgentInfo> =
         requireTunnels().withAgentsClient(deviceId) { it.list() }.agents
+
+    override suspend fun getAgentIcons(deviceId: String, agentIds: List<String>): Map<String, AgentIconEntry> =
+        requireTunnels().withAgentsClient(deviceId) { it.getAgentIcons(agentIds) }.icons
 
     override suspend fun getDeviceSessions(deviceId: String): List<AapSession> =
         requireTunnels().withAapSessions(deviceId) { it.getSessions(summaryOnly = true).sessions }

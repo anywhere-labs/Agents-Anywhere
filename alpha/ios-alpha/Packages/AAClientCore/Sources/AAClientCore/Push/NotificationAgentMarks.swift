@@ -15,6 +15,13 @@ public struct NotificationMarkShape: Sendable, Hashable {
         self.stroke = stroke
         self.opacity = opacity
     }
+
+    public init(d: String, evenOdd: Bool = false, strokeWidth: Double?, opacityDouble: Double = 1.0) {
+        self.d = d
+        self.evenOdd = evenOdd
+        self.stroke = strokeWidth.map { CGFloat($0) }
+        self.opacity = CGFloat(opacityDouble)
+    }
 }
 
 public struct NotificationAgentMark: Sendable, Hashable {
@@ -23,6 +30,17 @@ public struct NotificationAgentMark: Sendable, Hashable {
 
     public init(viewBox: CGRect, shapes: [NotificationMarkShape]) {
         self.viewBox = viewBox
+        self.shapes = shapes
+    }
+
+    public init(
+        viewBoxX: Double,
+        viewBoxY: Double,
+        viewBoxWidth: Double,
+        viewBoxHeight: Double,
+        shapes: [NotificationMarkShape]
+    ) {
+        self.viewBox = CGRect(x: viewBoxX, y: viewBoxY, width: viewBoxWidth, height: viewBoxHeight)
         self.shapes = shapes
     }
 }
@@ -209,8 +227,8 @@ public enum NotificationAgentMarks {
         ),
     ]
 
-    /// 1:1 port of `resolveAgentMarkForNotification` in `web-v3/lib/notifications/notification-icon.ts`.
-    public static func resolve(for agent: String?) -> NotificationAgentMark? {
+    /// Resolves a built-in static vector mark without consulting the dynamic plugin registry.
+    public static func resolveStatic(for agent: String?) -> NotificationAgentMark? {
         guard let raw = agent?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty
         else {
@@ -228,5 +246,25 @@ public enum NotificationAgentMarks {
         if raw.hasPrefix("workbuddy") || raw == "wb" { return all["workbuddy"] }
         if raw.hasPrefix("pi-") { return all["pi"] }
         return nil
+    }
+
+    /// 1:1 port of `resolveAgentMarkForNotification` in `web-v3/lib/notifications/notification-icon.ts`:
+    /// prefers an explicit dynamic `iconHash` match if provided, then built-in static marks, and finally
+    /// falls back to `DynamicAgentMarkRegistry.shared` for third-party plugin icons.
+    public static func resolve(
+        for agent: String?,
+        iconHash: String? = nil,
+        deviceID: String? = nil
+    ) -> NotificationAgentMark? {
+        if let explicitHash = iconHash?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitHash.isEmpty,
+           let dynamicByHash = DynamicAgentMarkRegistry.shared.mark(forHash: explicitHash)
+        {
+            return dynamicByHash
+        }
+        if let builtIn = resolveStatic(for: agent) {
+            return builtIn
+        }
+        return DynamicAgentMarkRegistry.shared.resolveMark(for: agent, iconHash: nil, deviceID: deviceID)
     }
 }
