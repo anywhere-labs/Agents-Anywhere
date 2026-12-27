@@ -9,6 +9,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { isImeComposing } from "@/lib/ui/ime"
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -25,7 +26,9 @@ export function hasEnvChanges(draft: EnvDraft): boolean {
 
 export function EnvEditor({ saved, draft, onDraft }: { saved: readonly string[]; draft: EnvDraft; onDraft: (draft: EnvDraft) => void }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [added, setAdded] = useState({ key: "", value: "" })
+  if (hideModelCredentials) return null
   const keys = [...new Set([...saved, ...Object.keys(draft.set)])].filter((key) => !draft.removed.includes(key))
 
   const add = () => {

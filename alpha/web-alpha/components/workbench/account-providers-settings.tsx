@@ -58,6 +58,7 @@ import {
 } from "@/lib/providers/tokens"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import {
   activeEndpoints,
@@ -94,6 +95,7 @@ export function AccountProvidersSettings({
   editorActionRef?: MutableRefObject<ModelProfileEditorActionHandle | null>
 } = {}) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const { hasAccount, devices, localDeviceId } = useHostMirror(
     (s) => ({
       hasAccount: s.accountId !== null,
@@ -154,7 +156,7 @@ export function AccountProvidersSettings({
   const deviceConfigs = useDeviceAgentConfigs({
     devices,
     tunnelManager,
-    enabled: providersHydrated,
+    enabled: !hideModelCredentials && providersHydrated,
     preferredDeviceId: localMachineId,
   })
 
@@ -164,7 +166,7 @@ export function AccountProvidersSettings({
       devices,
       tunnelManager,
       profiles: modelProfiles,
-      enabled: providersHydrated && deviceConfigs.allOnlineAreLegacy,
+      enabled: !hideModelCredentials && providersHydrated && deviceConfigs.allOnlineAreLegacy,
     })
 
   // Synthesize unified ProfileBindingOverview from native agent-config inspections (plus any legacy fallback).
@@ -226,7 +228,7 @@ export function AccountProvidersSettings({
 
   // Lazily fetch Tokens Anywhere balance once when Model Gateway opens with an active connection.
   useEffect(() => {
-    if (!tokensProfile) {
+    if (hideModelCredentials || !tokensProfile) {
       balanceFetchedKeyRef.current = null
       return
     }
@@ -234,7 +236,7 @@ export function AccountProvidersSettings({
     if (balanceFetchedKeyRef.current === key) return
     balanceFetchedKeyRef.current = key
     void refreshTokensBalance()
-  }, [refreshTokensBalance, tokensProfile])
+  }, [hideModelCredentials, refreshTokensBalance, tokensProfile])
 
   const openExternalUrl = useCallback((url: string) => {
     const bridge = getDesktopBridge()
@@ -392,6 +394,22 @@ export function AccountProvidersSettings({
     deviceConfigs.refresh()
     refreshLegacyBindings()
   }, [deviceConfigs, refreshLegacyBindings, refreshTokens, refreshTokensBalance, syncProvidersNow, tokensProfile])
+
+  if (hideModelCredentials) {
+    return (
+      <div
+        data-slot="providers-restricted-notice"
+        className="space-y-1.5 rounded-2xl bg-card px-5 py-6"
+      >
+        <h2 className="text-base font-semibold text-foreground">
+          {t("providers.unavailableTitle")}
+        </h2>
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {t("providers.unavailableDesc")}
+        </p>
+      </div>
+    )
+  }
 
   // In-panel Subpage Editor (`← Model Gateway / {Profile Name}`)
   if (editorMode !== null && (editorMode.kind === "new-custom" || editingProfile !== null)) {

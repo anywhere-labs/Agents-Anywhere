@@ -23,6 +23,11 @@ import type { FormField } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, SignInResult } from "@/lib/mesh/device-tunnel"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import {
+  filterAllowedSignInMethods,
+  isSignInMethodAllowed,
+  useModelCredentialsRestricted,
+} from "@/lib/mobile-embed/policy"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { applyProfileToDeviceAgent } from "@/lib/providers/gateway"
 import {
@@ -109,6 +114,8 @@ function SignInBody({
 }) {
   const { t } = useI18n()
   const { openSettings } = useWorkbenchUi()
+  const hideModelCredentials = useModelCredentialsRestricted()
+  const effectiveSupportsCredentials = Boolean(target.supportsCredentials) && !hideModelCredentials
   const assistant = useOptionalAccountProviders()
   const tokensStatus = assistant?.tokensStatus ?? null
   const tokensProfile = assistant?.tokensProfile ?? null
@@ -197,7 +204,7 @@ function SignInBody({
         }
       })
       .catch((err) => {
-        if (alive && target.methods.length === 0 && !target.supportsCredentials) {
+        if (alive && target.methods.length === 0 && !effectiveSupportsCredentials) {
           setFailure(inspectRpcError(err).message)
         }
       })
@@ -207,7 +214,7 @@ function SignInBody({
     return () => {
       alive = false
     }
-  }, [device, target.id, target.methods, target.supportsCredentials, tunnelManager])
+  }, [device, effectiveSupportsCredentials, target.id, target.methods, tunnelManager])
 
   const openExternalUrl = (url: string) => {
     const bridge = getDesktopBridge()
@@ -296,6 +303,9 @@ function SignInBody({
 
   const startMethod = (method: SignInMethod) => {
     setFailure(null)
+    if (!isSignInMethodAllowed(method, hideModelCredentials)) {
+      return
+    }
     if (method.kind === "terminal") {
       void openTerminal(method)
       return
@@ -436,9 +446,15 @@ function SignInBody({
     )
   }
 
+  const visibleMethods = useMemo(
+    () => filterAllowedSignInMethods(methods, hideModelCredentials),
+    [hideModelCredentials, methods]
+  )
+
   const tokensReady = Boolean(tokensStatus?.connected && tokensProfile)
 
   const handleTokensAction = () => {
+    if (hideModelCredentials) return
     if (tokensReady) {
       void applyTokensProfileNow()
       return
@@ -448,11 +464,12 @@ function SignInBody({
   }
 
   const handleOpenCredentialsManager = () => {
+    if (hideModelCredentials) return
     onClose()
     openSettings("providers")
   }
 
-  const dialogHeading = target.supportsCredentials
+  const dialogHeading = effectiveSupportsCredentials
     ? t("agentSignIn.dialogTitle", { agent: target.name })
     : t("agentSignIn.title", { agent: target.name })
 
@@ -524,22 +541,22 @@ function SignInBody({
             <LoaderCircleIcon className="size-4 shrink-0 animate-spin text-muted-foreground" />
             <p className="min-w-0 flex-1 text-sm text-foreground">{t("agentSignIn.waiting")}</p>
           </div>
-        ) : loadingMethods && methods.length === 0 && !target.supportsCredentials ? (
+        ) : loadingMethods && visibleMethods.length === 0 && !effectiveSupportsCredentials ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <LoaderCircleIcon className="size-4 animate-spin" />
             {t("common.loading")}
           </p>
-        ) : methods.length === 0 && !target.supportsCredentials ? (
+        ) : visibleMethods.length === 0 && !effectiveSupportsCredentials ? (
           <Card>
             <p className="py-3 text-sm text-muted-foreground">{t("agentSignIn.empty")}</p>
           </Card>
         ) : (
           <div className="space-y-5">
             {/* Section 1: Command-line / official sign-in */}
-            {methods.length > 0 && (
+            {visibleMethods.length > 0 && (
               <Group title={t("agentSignIn.sectionCli")}>
                 <Card>
-                  {methods.map((method) => {
+                  {visibleMethods.map((method) => {
                     const isTerminal = method.kind === "terminal"
                     const cmdText = isTerminal ? formatTerminalLoginCommand(target, method) : null
                     const rowLabel = isTerminal ? t("agentSignIn.cliRowTitle") : method.name
@@ -582,7 +599,7 @@ function SignInBody({
             )}
 
             {/* Section 2: Model credentials (Tokens Anywhere + Manage credentials) */}
-            {target.supportsCredentials && (
+            {effectiveSupportsCredentials && (
               <Group title={t("agentSignIn.sectionCredentials")}>
                 <Card>
                   <Row
@@ -610,15 +627,17 @@ function SignInBody({
         )}
       </div>
 
-      <TokensConnectDialog
-        open={tokensConnectOpen}
-        onOpenChange={(next) => {
-          setTokensConnectOpen(next)
-          if (!next && !tokensStatus?.connected) {
-            setPendingTokensApply(false)
-          }
-        }}
-      />
+      {!hideModelCredentials && (
+        <TokensConnectDialog
+          open={tokensConnectOpen}
+          onOpenChange={(next) => {
+            setTokensConnectOpen(next)
+            if (!next && !tokensStatus?.connected) {
+              setPendingTokensApply(false)
+            }
+          }}
+        />
+      )}
     </>
   )
 }

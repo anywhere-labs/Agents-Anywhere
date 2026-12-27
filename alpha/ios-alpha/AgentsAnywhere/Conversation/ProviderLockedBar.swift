@@ -33,16 +33,16 @@ struct ProviderLockedBar: View {
 
     private var titleText: String {
         if let provider = lock.threadProvider, !provider.isEmpty {
-            return "原供应商「\(provider)」当前未在 \(agentLabel) 中配置"
+            return "原模型配置「\(provider)」当前不可用"
         }
-        return "原供应商当前未在 \(agentLabel) 中配置"
+        return "原模型配置当前不可用"
     }
 
     private var descriptionText: String {
         if !lock.availableProviders.isEmpty {
-            return "原对话已锁定输入，仅可查看。可基于当前历史，改用 \(agentLabel) 中已启用的供应商创建续聊。"
+            return "原对话已锁定输入，仅可查看。可基于当前历史，改用 \(agentLabel) 中当前可用的模型配置创建续聊。"
         }
-        return "原对话已锁定输入，仅可查看。请在 \(agentLabel) 中恢复原供应商或启用新供应商后再继续。"
+        return "原对话已锁定输入，仅可查看。请在该电脑的 \(agentLabel) 环境中恢复对应模型配置后再继续。"
     }
 
     var body: some View {

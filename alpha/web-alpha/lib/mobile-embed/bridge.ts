@@ -117,6 +117,20 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_route",
 ] as const
 
+export const HOST_CAPABILITY_HIDE_MODEL_CREDENTIALS = "policy.hide_model_credentials" as const
+
+/**
+ * True when the active native host restricts Model Gateway / Tokens Anywhere / API key entry UI
+ * (currently iOS App Store Guideline 3.1.1 compliance). Always `false` on SSR, Web, Desktop, and Android.
+ */
+export function isModelCredentialsRestricted(): boolean {
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.aaHideModelCredentials === "true") {
+    return true
+  }
+  if (!isNativeMobileBridgeActive()) return false
+  return getMobileBridge().hasHostCapability(HOST_CAPABILITY_HIDE_MODEL_CREDENTIALS)
+}
+
 export function isMobileEmbedBuild(): boolean {
   return process.env.NEXT_PUBLIC_AA_MOBILE_EMBED === "1"
 }
