@@ -5,14 +5,16 @@ from typing import Any
 
 import fakeredis.aioredis
 import pytest
+from meshcall import PermissionDeniedError as MeshPermissionDeniedError
 
-from aa_control.core.errors import DeviceOfflineError, UpstreamUnavailableError
+from aa_control.core.errors import DeviceOfflineError, ForbiddenError, UpstreamUnavailableError
 from aa_control.core.models import AssistantStreamEvent, PresenceReport
 from aa_control.infra.db.engine import create_engine
 from aa_control.infra.db.repositories import ControlRepository
 from aa_control.infra.db.schema import metadata
 from aa_control.infra.push.worker import PushRetryWorker
 from aa_control.infra.redis_store import RedisControlStore
+from aa_control.rpc.chat_service import _translate_chat_error
 from aa_control.rpc.control_service import _translate_error
 from aa_control.services.device_service import DeviceService
 from tests.conftest import FakeRouterPool
@@ -176,6 +178,22 @@ def test_device_offline_error_uses_application_code_not_breaker_tripping_unavail
 
     upstream_rpc = _translate_error(UpstreamUnavailableError("router unreachable"))
     assert getattr(upstream_rpc, "code", None) == "unavailable"
+
+
+def test_forbidden_error_rpc_translation_tags_server_source_details() -> None:
+    """P1-2: server-side ForbiddenError MUST tag `details['source'] == 'server'` so clients
+    never mistake application-level 403s for missing Router token scopes and tear down live WS."""
+    control_err = _translate_error(ForbiddenError("device belongs to another account"))
+    assert isinstance(control_err, MeshPermissionDeniedError)
+    assert isinstance(control_err.details, dict)
+    assert control_err.details.get("source") == "server"
+    assert control_err.details.get("reason") == "permission_denied"
+
+    chat_err = _translate_chat_error(ForbiddenError("forbidden room action"))
+    assert isinstance(chat_err, MeshPermissionDeniedError)
+    assert isinstance(chat_err.details, dict)
+    assert chat_err.details.get("source") == "server"
+    assert chat_err.details.get("reason") == "permission_denied"
 
 
 @pytest.mark.asyncio

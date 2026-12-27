@@ -1307,6 +1307,44 @@ test("DeviceGate normal-mode allowMcp=false allows control summaries and blocks 
       ),
     (err: unknown) => err instanceof MeshCallError && err.reason === "mcp_forbidden",
   );
+
+  // `aa-via: "chat"` requires `tokenPrincipal === null`: non-null scoped principals MUST NOT bypass allowCloudMcp.
+  for (const [principal, expectedReason] of [
+    ["mcp:client-1", "mcp_disabled"],
+    ["scoped:partner-1", "mcp_forbidden"],
+    ["control:server-v3", "mcp_forbidden"],
+  ] as const) {
+    await assert.rejects(
+      () =>
+        remoteInterceptor(
+          makeMockCtx({
+            service: AAP_MESHCALL_SESSIONS_SERVICE,
+            method: "send",
+            tokenPrincipal: principal,
+            metadata: { "aa-via": "chat" },
+          }),
+          {},
+          okNext,
+        ),
+      (err: unknown) =>
+        err instanceof MeshCallError &&
+        err.code === "permission_denied" &&
+        err.reason === expectedReason,
+    );
+  }
+  assert.equal(
+    await remoteInterceptor(
+      makeMockCtx({
+        service: AAP_MESHCALL_SESSIONS_SERVICE,
+        method: "send",
+        tokenPrincipal: null,
+        metadata: { "aa-via": "chat" },
+      }),
+      {},
+      okNext,
+    ),
+    "ok",
+  );
 });
 
 test("DeviceGate normal-mode allowMcp=true permits scoped MCP tools while keeping admin/stream/control boundaries", async (t) => {

@@ -97,6 +97,20 @@ export function deviceNavLink(deviceId: string): string | null {
   return `aa://devices/${devEnc}`;
 }
 
+/** Canonical clickable `aa://groups/<room_id>` URL, or null when roomId is missing/unsafe. */
+export function groupNavLink(roomId: string): string | null {
+  const trimmed = roomId.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F\s/\\]/u.test(trimmed) || trimmed === "." || trimmed === "..") {
+    return null;
+  }
+  // Canonical room IDs (`rm_<hex>`) contain a single underscore and are safe & readable unencoded.
+  if (/^[a-zA-Z0-9-]+(?:_[a-zA-Z0-9-]+)?$/u.test(trimmed) && trimmed.length <= 256) {
+    return `aa://groups/${trimmed}`;
+  }
+  const enc = encodeNavSegment(trimmed);
+  return enc ? `aa://groups/${enc}` : null;
+}
+
 export function shortId(id: string): string {
   return id.length <= 12 ? id : id.slice(0, 8);
 }
@@ -636,6 +650,7 @@ const TOP_COMMANDS = [
   "agents",
   "projects",
   "sessions",
+  "group",
   "files",
   "drive",
   "exec",
@@ -650,7 +665,7 @@ export function renderCompletionScript(shell: string): string {
   if (shell === "zsh") {
     return `#compdef orches
 _orches() {
-  local -a commands sessions_cmds files_cmds drive_cmds term_cmds skill_cmds
+  local -a commands sessions_cmds group_cmds files_cmds drive_cmds term_cmds skill_cmds
   commands=(
     'status:Show active mode, credentials and MCP reachability'
     'login:Sign in with full access (shared with Connector)'
@@ -660,6 +675,7 @@ _orches() {
     'agents:List coding agents on a device'
     'projects:List registered project directories on a device'
     'sessions:List, read, create, send, wait, stop, or approve sessions'
+    'group:List, inspect, read, or post in cloud collaboration groups'
     'files:List, search, read, or write files on a device'
     'drive:List Cloud Drive files or export device files to Drive'
     'exec:Run a one-shot shell command on a device'
@@ -670,6 +686,7 @@ _orches() {
     'completion:Generate shell completion script (zsh|bash|fish)'
   )
   sessions_cmds=(list ls read wait create send stop approve)
+  group_cmds=(ls list status members read post)
   files_cmds=(ls list search read write)
   drive_cmds=(ls list save)
   term_cmds=(ls list open read write close)
@@ -681,6 +698,7 @@ _orches() {
   fi
   case "$words[2]" in
     sessions) _describe 'subcommand' sessions_cmds ;;
+    group|groups) _describe 'subcommand' group_cmds ;;
     files) _describe 'subcommand' files_cmds ;;
     drive) _describe 'subcommand' drive_cmds ;;
     term) _describe 'subcommand' term_cmds ;;
@@ -702,6 +720,7 @@ compdef _orches orches
   fi
   case "$cmd" in
     sessions) COMPREPLY=( $(compgen -W "list ls read wait create send stop approve" -- "$cur") ) ;;
+    group|groups) COMPREPLY=( $(compgen -W "ls list status members read post" -- "$cur") ) ;;
     files) COMPREPLY=( $(compgen -W "ls list search read write" -- "$cur") ) ;;
     drive) COMPREPLY=( $(compgen -W "ls list save" -- "$cur") ) ;;
     term) COMPREPLY=( $(compgen -W "ls list open read write close" -- "$cur") ) ;;
@@ -717,6 +736,7 @@ complete -F _orches_completions orches
       `complete -c orches -f`,
       ...TOP_COMMANDS.map((c) => `complete -c orches -n "__fish_use_subcommand" -a "${c}"`),
       `complete -c orches -n "__fish_seen_subcommand_from sessions" -a "list ls read wait create send stop approve"`,
+      `complete -c orches -n "__fish_seen_subcommand_from group groups" -a "ls list status members read post"`,
       `complete -c orches -n "__fish_seen_subcommand_from files" -a "ls list search read write"`,
       `complete -c orches -n "__fish_seen_subcommand_from drive" -a "ls list save"`,
       `complete -c orches -n "__fish_seen_subcommand_from term" -a "ls list open read write close"`,

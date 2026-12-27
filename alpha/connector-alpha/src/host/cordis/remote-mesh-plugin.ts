@@ -23,6 +23,10 @@ import type { ProfileRecord, StateDb } from "../../storage/state-db.js";
 
 export type ActiveProfileBinding = NonNullable<ProfileRecord["binding"]>;
 import {
+  ChatActivityReporter,
+  DEFAULT_CHAT_TRACKED_REFRESH_INTERVAL_MS,
+} from "../chat-activity-reporter.js";
+import {
   CONTROL_SERVICE,
   PresenceLoop,
   type CloudClient,
@@ -60,6 +64,7 @@ export class RemoteMeshService extends Service {
   private readonly config: RemoteMeshServiceConfig;
   private _mesh: Mesh | null = null;
   private _serving: RunningServer | null = null;
+  private _currentToken: string | null = null;
 
   constructor(ctx: Context, config: RemoteMeshServiceConfig) {
     super(ctx, "remoteMesh");
@@ -67,6 +72,7 @@ export class RemoteMeshService extends Service {
     this.profile = config.profile;
     this.binding = config.binding;
     this.initialTokens = config.initialTokens;
+    this._currentToken = config.initialTokens[0]?.token ?? null;
   }
 
   get mesh(): Mesh | null {
@@ -75,6 +81,10 @@ export class RemoteMeshService extends Service {
 
   get serving(): RunningServer | null {
     return this._serving;
+  }
+
+  get currentToken(): string | null {
+    return this._currentToken;
   }
 
   get isRouterConnected(): boolean {
@@ -99,6 +109,7 @@ export class RemoteMeshService extends Service {
           initialTokenPending = false;
           const cached = cfg.getCachedRouterToken();
           if (cached && cached.expiresAtMs - Date.now() > 30_000) {
+            this._currentToken = cached.token;
             return cached.token;
           }
         }
@@ -107,6 +118,7 @@ export class RemoteMeshService extends Service {
           if (!this.ctx.fiber.signal.aborted) {
             this.ctx.hostBus.emit("remote:tokens_refreshed", fresh);
           }
+          this._currentToken = fresh[0]!.token;
           return fresh[0]!.token;
         } catch (err) {
           if (!this.ctx.fiber.signal.aborted && cfg.isRevokedCredentialsError(err)) {
@@ -311,6 +323,67 @@ export const PushDispatcherPlugin = {
         dispatcher.resetConnectionState();
       };
     });
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Dependent plugin 2b: ChatActivityReporterPlugin (tracks room-bound sessions
+// in normal mode and reports content-free AA 1v1 private-chat notices)
+// ---------------------------------------------------------------------------
+
+export interface ChatActivityReporterPluginConfig {
+  readonly refreshIntervalMs?: number;
+  readonly timeoutMs?: number;
+  readonly onPermissionDeniedRefresh?: (failedToken: string) => Promise<boolean>;
+  readonly log: (level: "debug" | "info" | "warn", message: string) => void;
+}
+
+export const ChatActivityReporterPlugin = {
+  name: "remote-chat-activity-reporter",
+  inject: ["hostBus"] as const,
+  apply(ctx: Context, config: ChatActivityReporterPluginConfig) {
+    let activeRemote: RemoteMeshService | null = null;
+
+    const reporter = new ChatActivityReporter({
+      getContext: () => {
+        const remote = activeRemote;
+        if (!remote || !remote.mesh || !remote.isRouterConnected) return null;
+        return {
+          deviceId: remote.binding.deviceId,
+          mode: remote.binding.mode,
+          mesh: remote.mesh,
+          routerToken: remote.currentToken,
+        };
+      },
+      ...(config.onPermissionDeniedRefresh
+        ? { onPermissionDeniedRefresh: config.onPermissionDeniedRefresh }
+        : {}),
+      refreshIntervalMs: config.refreshIntervalMs ?? DEFAULT_CHAT_TRACKED_REFRESH_INTERVAL_MS,
+      ...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+      log: config.log,
+    });
+
+    ctx.hostBus.on("session:send_accepted", (event) => {
+      reporter.handleSessionSendAccepted(event);
+    });
+    ctx.hostBus.on("remote:link_restored", () => {
+      void reporter.refreshTrackedSessions();
+    });
+
+    ctx.inject(["remoteMesh"], (remoteCtx) => {
+      activeRemote = remoteCtx.remoteMesh;
+      reporter.onConnected();
+      return () => {
+        activeRemote = null;
+        reporter.onDisconnected();
+      };
+    });
+
+    return async () => {
+      activeRemote = null;
+      reporter.onDisconnected();
+      await reporter.drain().catch(() => undefined);
+    };
   },
 };
 

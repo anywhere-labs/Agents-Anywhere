@@ -14,6 +14,7 @@ import { Context, EventEmitter, Service } from "cordis";
 import type { PluginAgentExitedEvent } from "../../plugin-host/protocol.js";
 import type { PluginHostSnapshot } from "../../plugin-host/supervisor.js";
 import type { SessionNotificationEvent } from "../../runtime/agents/multi-agent-aap-hub.js";
+import type { SessionSendAcceptedEvent } from "../chat-activity-reporter.js";
 import type { RouterTokenEntry } from "../cloud-client.js";
 
 export interface HostSettingsChangedEvent {
@@ -36,6 +37,7 @@ export interface ConnectorHostBusEvents {
   "projects:changed"(): void;
   "hub:runtime_changed"(): void;
   "session:notification"(event: SessionNotificationEvent): void;
+  "session:send_accepted"(event: SessionSendAcceptedEvent): void;
   "attention"(): void;
   "status:changed"(): void;
   "remote:tokens_refreshed"(tokens: RouterTokenEntry[]): void;
