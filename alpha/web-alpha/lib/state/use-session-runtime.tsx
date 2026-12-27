@@ -103,6 +103,8 @@ export interface UseSessionRuntimeParams {
   ) => void
   readonly refreshSessions: (deviceId: string) => Promise<void>
   readonly onPanelOpenRequested: (open: boolean) => void
+  /** Embedded threads delegate tool navigation before mutating the shared 1:1 layout. */
+  readonly onOpenFullSession?: () => void
   readonly onLockedSessionUnlocked?: () => void
   /** Optional custom ports factory or override for unit/integration tests. */
   readonly portsOverride?: SessionRuntimePorts | ((deviceId: string, sessionId: string) => SessionRuntimePorts)
@@ -414,6 +416,13 @@ export function useSessionRuntime(params: UseSessionRuntimeParams): SessionRunti
     rt.syncWatch({ transportReady, offline: effectiveOffline, paired, deviceKey })
   }, [canSync, deviceKey, effectiveOffline, mountKey, paired, scopeKey, transportReady])
 
+  const panelForOpen = useCallback(() => {
+    const openFullSession = latestRef.current.onOpenFullSession
+    if (!openFullSession) return activeRecordRef.current?.runtime?.panel
+    openFullSession()
+    return undefined
+  }, [])
+
   const actions = useMemo<SessionRuntimeContextActions>(
     () => ({
       retryWatch: () => activeRecordRef.current?.runtime?.retryWatch(),
@@ -434,22 +443,22 @@ export function useSessionRuntime(params: UseSessionRuntimeParams): SessionRunti
         activeRecordRef.current?.runtime?.scheduleBlobRevoke(url, delayMs),
       setLocalPanelFocus: (nextActive, opts) =>
         activeRecordRef.current?.runtime?.panel.setLocalFocus(nextActive, opts),
-      openPanelView: (kind) => activeRecordRef.current?.runtime?.panel.openView(kind),
-      addBlankPanelTab: () => activeRecordRef.current?.runtime?.panel.addBlankTab(),
+      openPanelView: (kind) => panelForOpen()?.openView(kind),
+      addBlankPanelTab: () => panelForOpen()?.addBlankTab(),
       closePanelTab: (id) => activeRecordRef.current?.runtime?.panel.closeTab(id),
       closePanelTabs: (ids) => activeRecordRef.current?.runtime?.panel.closeTabs(ids),
       reorderPanelTabs: (ids) => activeRecordRef.current?.runtime?.panel.reorderTabs(ids),
-      openBrowserUrl: (url) => activeRecordRef.current?.runtime?.panel.openBrowserUrl(url),
+      openBrowserUrl: (url) => panelForOpen()?.openBrowserUrl(url),
       setBrowserMeta: (tabId, patch) =>
         activeRecordRef.current?.runtime?.panel.setBrowserMeta(tabId, patch),
       setTerminalId: (tabId, terminalId) =>
         activeRecordRef.current?.runtime?.panel.setTerminalId(tabId, terminalId),
       openPathInPanel: (path, line, cwd) =>
-        activeRecordRef.current?.runtime?.panel.openPath(path, line, cwd),
+        panelForOpen()?.openPath(path, line, cwd),
       openSubagentInPanel: (subagentId, title) =>
-        activeRecordRef.current?.runtime?.panel.openSubagent(subagentId, title),
+        panelForOpen()?.openSubagent(subagentId, title),
     }),
-    [],
+    [panelForOpen],
   )
 
   return {

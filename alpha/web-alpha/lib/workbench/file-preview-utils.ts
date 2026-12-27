@@ -186,8 +186,8 @@ export function appendCacheBustQuery(
 }
 
 /** Decode base64 to bytes, preferring native `Uint8Array.fromBase64` when available. */
-export function base64ToBytes(b64: string): Uint8Array {
-  const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const fromB64 = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64
   if (typeof fromB64 === "function") {
     try {
       return fromB64(b64)

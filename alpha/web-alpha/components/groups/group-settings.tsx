@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react"
 import {
   BotIcon,
   CheckIcon,
@@ -160,7 +160,7 @@ function ManageMember({ member, room, actions }: Props & { member: Member }) {
 }
 
 export function GroupSettings({ room, actions, invite }: Props & { invite: boolean }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { capabilities: caps, orchestration: config } = room
   const manage = caps.can_manage_room
   const owner = room.members.find((m) => m.owner)
@@ -188,12 +188,34 @@ export function GroupSettings({ room, actions, invite }: Props & { invite: boole
       () => toast.success(t("group.copied")),
       () => toast.error(t("group.failed"))
     )
-  const loadLinks = async () =>
-    setLinks(
-      (await actions.listInvites()).filter(
-        (link) => !link.accepted_at && !link.revoked_at && Date.parse(link.expires_at) > Date.now()
-      )
+  // Creating or revoking a link can overtake the initial request.
+  const request = useRef<Promise<RoomInviteView[]> | null>(null)
+  const loadLinks = () => {
+    const pending = actions.listInvites()
+    request.current = pending
+    return pending.then(
+      (result) => {
+        if (request.current !== pending) return
+        setLinks(
+          result.filter(
+            (link) => !link.accepted_at && !link.revoked_at && Date.parse(link.expires_at) > Date.now()
+          )
+        )
+      },
+      (error) => {
+        if (request.current === pending) toast.error(t(groupError(error)))
+      }
     )
+  }
+  const refreshLinks = useEffectEvent(loadLinks)
+  const showLinks = manage && (sharing || managing)
+  useEffect(() => {
+    if (!showLinks) return
+    void refreshLinks()
+    return () => {
+      request.current = null
+    }
+  }, [showLinks, room.id])
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 px-4 pt-4 pb-6 overflow-y-auto overscroll-contain text-sm">
       <Section title={t("group.profile")}>
@@ -280,14 +302,7 @@ export function GroupSettings({ room, actions, invite }: Props & { invite: boole
             )}
           </div>
         )}
-        <button
-          className={line}
-          aria-expanded={managing}
-          onClick={() => {
-            showMembers(!managing)
-            if (!managing && manage) void run(loadLinks)
-          }}
-        >
+        <button className={line} aria-expanded={managing} onClick={() => showMembers(!managing)}>
           <UserRoundCogIcon className="size-4" />
           {t("group.manage")}
           <span className="ml-auto text-muted-foreground">
@@ -299,11 +314,11 @@ export function GroupSettings({ room, actions, invite }: Props & { invite: boole
           room.members.map((member) => (
             <ManageMember key={member.id} room={room} member={member} actions={actions} />
           ))}
-        {(managing || sharing) &&
+        {showLinks &&
           links?.map((link) => (
             <div className={line} key={link.invite_id}>
               <span className="truncate">
-                {link.invitee_email || new Date(link.expires_at).toLocaleDateString()}
+                {link.invitee_email || new Date(link.expires_at).toLocaleDateString(locale)}
               </span>
               <Button
                 className="ml-auto"
@@ -385,12 +400,14 @@ export function GroupSettings({ room, actions, invite }: Props & { invite: boole
         ) : (
           <div className="space-y-3 py-3">
             <p>{t(manage ? "group.confirmDelete" : "group.confirmExit")}</p>
-            <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-              {t("group.cancel")}
-            </Button>
-            <Button size="sm" disabled={busy} onClick={() => run(actions.leave)}>
-              {t(manage ? "group.disband" : "group.exit")}
-            </Button>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
+                {t("group.cancel")}
+              </Button>
+              <Button size="sm" variant="destructive" disabled={busy} onClick={() => run(actions.leave)}>
+                {t(manage ? "group.disband" : "group.exit")}
+              </Button>
+            </div>
           </div>
         )}
       </Section>

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -16,7 +16,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useDevice } from "@/lib/workbench/device-info"
-import { groupError } from "@/lib/groups/membership"
+import { availableSessions, groupError } from "@/lib/groups/membership"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import type { AgentDraft, GroupDirectory, JoinChoice, RoomView } from "@/lib/groups/model"
 import { commonGroupDevice } from "@/lib/groups/projects"
@@ -69,7 +69,8 @@ export function CreateGroupDialog({
     pick
   )
   const cwd = pick === undefined ? projects.defaultCwd : (pick ?? undefined)
-  const choices = directory.sessions.filter((s) =>
+  const sessions = useMemo(() => availableSessions(directory, addingTo?.members), [directory, addingTo?.members])
+  const choices = sessions.filter((s) =>
     [s.agent, s.title, s.device].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   )
   const [limit, setLimit] = useState(30)

@@ -43,7 +43,10 @@ export function GroupComposer({
   const [sending, setSending] = useState(false)
   const [menu, setMenu] = useState(false)
   const id = useId()
-  const choices = members.filter((m) => m.display_name.toLowerCase().includes(query?.toLowerCase() ?? ""))
+  const search = query?.toLowerCase() ?? ""
+  const choices = members.filter(
+    (m) => m.display_name.toLowerCase().includes(search) || m.handle?.toLowerCase().includes(search)
+  )
   const current = choices[index] ?? choices[0]
   const ready = hasComposerContent(draft) && !sending
   const [multiline, setMultiline] = useState(false)
@@ -210,7 +213,7 @@ export function GroupComposer({
               side="top"
               anchor={bar}
               align="end"
-              sideOffset={64}
+              sideOffset={10}
               initialFocus={false}
               finalFocus={false}
               className="max-h-[min(22rem,50dvh,var(--available-height))] w-(--anchor-width) max-w-(--anchor-width) gap-1 overflow-y-auto p-3 shadow-lg md:w-80"

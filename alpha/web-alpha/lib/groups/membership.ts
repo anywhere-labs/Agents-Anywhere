@@ -1,9 +1,9 @@
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import type { AgentSessionRef } from "@/lib/generated/chat"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { DeviceRecord } from "@/lib/types/v3"
+import type { DeviceRecord, SessionSummary } from "@/lib/types/v3"
 import { errorCode, type ChatPlaneClient } from "./client"
-import type { JoinChoice } from "./model"
+import type { GroupDirectory, JoinChoice, Member } from "./model"
 
 const messages = {
   sync_pin_unsupported: "group.pin",
@@ -20,13 +20,40 @@ const messages = {
   invite_email_mismatch: "group.wrongEmail",
   invite_invalid: "group.badLink",
   roster_conflict: "group.roster",
+  artifact_file_too_large: "group.fileTooLarge",
   artifact_file_unavailable: "group.fileGone",
   artifact_not_found: "group.fileGone",
   unsupported: "group.unsupported",
 } as const
 export function groupError(error: unknown) {
-  const code = errorCode(error)
+  const code = errorCode(error) || (error instanceof Error ? error.message : "")
   return Object.hasOwn(messages, code) ? messages[code as keyof typeof messages] : "group.failed"
+}
+
+export function groupDirectory(devices: DeviceRecord[], sessions: SessionSummary[]): GroupDirectory {
+  const available = devices.filter((d) => d.mode_hint === "normal" && d.presence === "online" && !d.is_lan)
+  const names = new Map(available.map((d) => [d.id, d.name]))
+  return {
+    devices: available.map((d) => ({ id: d.id, name: d.name, engines: [] })),
+    sessions: sessions
+      .filter((s) => !s.hidden && !s.archived && names.has(s.device_id))
+      .map((s) => ({
+        id: s.id,
+        title: s.title || s.agent,
+        agent: s.agent,
+        device_id: s.device_id,
+        device: names.get(s.device_id)!,
+      })),
+  }
+}
+
+export function availableSessions(directory: GroupDirectory, members: Member[] = []) {
+  const joined = new Set<string>()
+  for (const member of members) {
+    const ref = member.subject?.aap_session
+    if (ref) joined.add(JSON.stringify([ref.device_id, ref.session_id]))
+  }
+  return directory.sessions.filter((s) => !joined.has(JSON.stringify([s.device_id, s.id])))
 }
 
 type Binding = { ref: AgentSessionRef; request: string; added?: boolean }
@@ -50,6 +77,7 @@ export class MembershipDraft {
       const device = devices.find((d) => d.id === device_id)
       if (!device || device.is_lan) throw Error("aa.chat.v1.cloud_only")
       if (device.mode_hint !== "normal") throw Error("aa.chat.v1.device_e2ee_unsupported")
+      if (device.presence !== "online") throw Error("aa.chat.v1.device_offline")
       return { choice, device }
     })
     for (const { choice, device } of candidates) {

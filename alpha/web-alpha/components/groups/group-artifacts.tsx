@@ -18,7 +18,8 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { artifactTarget, readArtifactFile, type Artifact } from "@/lib/groups/artifacts"
+import { groupError } from "@/lib/groups/membership"
+import { artifactFilename, artifactTarget, readArtifactFile, type Artifact } from "@/lib/groups/artifacts"
 import type { RoomView } from "@/lib/groups/model"
 import { useHostUi } from "@/lib/kernel"
 import { formatSize } from "@/lib/workbench/time"
@@ -60,7 +61,7 @@ export function ArtifactBubble({ item, open }: { item: Artifact; open: () => voi
     <Bubble align="start" variant="secondary" className="max-w-full sm:max-w-[90%]">
       <BubbleContent
         render={<button type="button" disabled={item.archived} onClick={open} />}
-        className="flex items-center gap-3 rounded-3xl bg-card! hover:bg-muted! text-foreground px-4.5 py-3.5 text-left border-0"
+        className="flex items-center gap-3 rounded-3xl bg-card! enabled:hover:bg-muted! disabled:cursor-not-allowed disabled:opacity-60 text-foreground px-4.5 py-3.5 text-left border-0"
       >
         <Icon className="size-[21px] shrink-0" strokeWidth={1.65} />
         <span className="flex min-w-0 flex-col gap-1 wrap-anywhere">
@@ -69,7 +70,7 @@ export function ArtifactBubble({ item, open }: { item: Artifact; open: () => voi
             <Detail item={item} />
           </span>
         </span>
-        <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground ml-1" />
+        {!item.archived && <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground ml-1" />}
       </BubbleContent>
     </Bubble>
   )
@@ -122,11 +123,11 @@ export function ArtifactTab({ room, retry }: { room: RoomView; retry: () => void
       controller.signal.throwIfAborted()
       const link = document.createElement("a")
       link.href = URL.createObjectURL(blob)
-      link.download = (file.filename || file.title).replace(/[\\/]/g, "_")
+      link.download = artifactFilename(file)
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    } catch {
-      if (!controller.signal.aborted) toast.error(t("group.fileGone"))
+    } catch (error) {
+      if (!controller.signal.aborted) toast.error(t(groupError(error)))
     } finally {
       active.current = null
       setBusy(undefined)
@@ -158,9 +159,11 @@ export function ArtifactTab({ room, retry }: { room: RoomView; retry: () => void
             drive: t("group.drive"),
             github: "GitHub",
             git_branch: t("group.branch"),
+            link: t("group.linkFile"),
           }).map(([id, label]) => (
             <Button
               key={id}
+              className="px-2.5"
               size="sm"
               variant={filter === id ? "secondary" : "ghost"}
               aria-pressed={filter === id}

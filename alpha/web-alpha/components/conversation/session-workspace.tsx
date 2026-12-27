@@ -118,7 +118,7 @@ const MIN_THREAD = 520
 export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}: {
   deviceId: string
   sessionId: string
-  privateHint?: ReactNode
+  privateHint?: { content: ReactNode; openSession: () => void }
   createGroup?: (title: string, agent: string, deviceName: string) => void
 }) {
   const router = useRouter()
@@ -163,16 +163,17 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
   const isMobile = useIsMobile()
   const [sheetOpen, setSheetOpen] = useState(false)
   const panelSessionKey = `${deviceId}:${sessionId}`
-  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${privateHint ? "nested:" : ""}${panelSessionKey}`
+  const panelOpenKey = `${PANEL_OPEN_KEY_PREFIX}:${panelSessionKey}`
   const [desktopPanelOpen, setDesktopPanelOpen] = usePanelOpen(panelOpenKey)
-  const panelOpen = isMobile ? sheetOpen : desktopPanelOpen
+  const panelOpen = !privateHint && (isMobile ? sheetOpen : desktopPanelOpen)
   const setPanelOpenLocal = useCallback(
     (open: boolean) => {
+      if (privateHint) return
       if (!open) void getDesktopBridge()?.browser?.hideAll()
       if (isMobile) setSheetOpen(open)
       else setDesktopPanelOpen(open)
     },
-    [isMobile, setDesktopPanelOpen]
+    [isMobile, privateHint, setDesktopPanelOpen]
   )
 
   const runtime = useSessionRuntime({
@@ -186,6 +187,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
     patchLocalSessionMeta,
     refreshSessions,
     onPanelOpenRequested: setPanelOpenLocal,
+    onOpenFullSession: privateHint?.openSession,
     onLockedSessionUnlocked: () => toast.success(t("conv.takeoverSucceeded")),
   })
   const store = runtime.timeline
@@ -1663,7 +1665,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
               >
                 {!centered && <ProgressiveBlur direction="bottom" />}
                 <div className={cn("relative mx-auto w-full max-w-3xl", !centered && "pointer-events-auto")}>
-                  {privateHint}
+                  {privateHint?.content}
                   {(() => {
                     if (lockedByOtherWriter) {
                       return (
@@ -1801,6 +1803,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
           />}
 
           <SessionStatusCapsule
+            embedded={!!privateHint}
             hasMessages={!noMessages}
             offline={offline}
             meshConnected={meshConnected}
@@ -1823,7 +1826,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
         </MessageScrollerProvider>
 
         {/* Side panel: beside the thread when both fit, over it when not; a bottom sheet on phones. */}
-        {!isMobile && rowWidth > 0 && (
+        {!privateHint && !isMobile && rowWidth > 0 && (
           <Dock
             open={panelOpen}
             spec={panelWidthSpec}
@@ -1837,7 +1840,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
         )}
       </div>
 
-      {isMobile && (
+      {!privateHint && isMobile && (
         <MobilePanelSheet
           open={panelOpen}
           onOpenChange={(open) => setPanel(open)}

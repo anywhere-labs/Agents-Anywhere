@@ -6,6 +6,7 @@ import type { Message, PendingRequest } from "@/lib/types/v3"
 // the host callbacks below, never a field in the room timeline or its cache.
 export interface Member {
   id: string
+  handle?: string
   display_name: string
   kind: "agent" | "human"
   agent?: string

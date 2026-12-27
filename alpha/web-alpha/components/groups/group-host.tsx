@@ -14,7 +14,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import type { RoomSummary } from "@/lib/generated/chat"
 import { ChatPlaneClient, subscribe } from "@/lib/groups/client"
-import { MembershipDraft, groupError } from "@/lib/groups/membership"
+import { MembershipDraft, groupDirectory, groupError } from "@/lib/groups/membership"
 import type { GroupDirectory, JoinChoice, SessionChoice } from "@/lib/groups/model"
 import { reduceRooms } from "@/lib/groups/reducer"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -73,7 +73,7 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
         const detail = await client.call("get_room", { room_id }).catch(() => null)
         if (!detail || stale) continue
         const members = (detail.participants ?? []).flatMap<GroupMemberSummary>((p) =>
-          p.kind === "system"
+          p.kind === "system" || p.removed_at
             ? []
             : [
                 {
@@ -94,23 +94,7 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
       stale = true
     }
   }, [client, rosterKey])
-  const directory = useMemo<GroupDirectory>(
-    () => ({
-      devices: devices
-        .filter((d) => d.mode_hint === "normal" && d.presence === "online" && !d.is_lan)
-        .map((d) => ({ id: d.id, name: d.name, engines: [] })),
-      sessions: sessions
-        .filter((s) => !s.hidden && !s.archived)
-        .map((s) => ({
-          id: s.id,
-          title: s.title || s.agent,
-          agent: s.agent,
-          device_id: s.device_id,
-          device: devices.find((d) => d.id === s.device_id)?.name ?? s.device_id,
-        })),
-    }),
-    [devices, sessions]
-  )
+  const directory = useMemo(() => groupDirectory(devices, sessions), [devices, sessions])
   const rooms = summaries.map(({ room, unread_count }) => ({
     id: room.id,
     title: room.title,

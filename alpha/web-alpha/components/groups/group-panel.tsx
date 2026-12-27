@@ -253,38 +253,40 @@ export function useGroupPanel({ room, actions, add, mobile }: ViewProps & { mobi
     )
   }
   const render = (id: string, isActive: boolean) => {
-    if (id === "home") return isActive ? <Home room={room} actions={actions} open={open} add={add} /> : null
+    if (!isActive) return null
+    if (id === "home") return <Home room={room} actions={actions} open={open} add={add} />
     if (id === "settings")
-      return isActive ? (
-        <GroupSettings room={room} actions={actions} invite={!!tabs.find((tab) => tab.id === id)?.invite} />
-      ) : null
-    if (id === "artifacts")
-      return isActive ? <ArtifactTab room={room} retry={actions.retryArtifacts} /> : null
+      return <GroupSettings room={room} actions={actions} invite={!!tabs.find((tab) => tab.id === id)?.invite} />
+    if (id === "artifacts") return <ArtifactTab room={room} retry={actions.retryArtifacts} />
     const target = members.get(id)?.subject?.aap_session
-    if (!target) return null
+    if (!visible || !target) return null
+    const openSession = () => actions.openSession(id)
     return (
-      <div className={isActive ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
+      <div className="flex flex-1 min-h-0 flex-col">
         <SessionWorkspace
           key={JSON.stringify(target)}
           deviceId={target.device_id}
           sessionId={target.session_id}
-          privateHint={
-            <div className="mb-1 flex items-center justify-between gap-1 px-1 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                <LockKeyholeIcon className="size-3.5 shrink-0" />
-                {t("group.private")}
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="gap-1 px-1 text-xs font-normal"
-                onClick={() => actions.openSession(id)}
-              >
-                {t("group.full")}
-                <ArrowUpRightIcon className="size-3.5" />
-              </Button>
-            </div>
-          }
+          privateHint={{
+            openSession,
+            content: (
+              <div className="mb-1 flex items-center justify-between gap-1 px-1 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <LockKeyholeIcon className="size-3.5 shrink-0" />
+                  {t("group.private")}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="gap-1 px-1 text-xs font-normal"
+                  onClick={openSession}
+                >
+                  {t("group.full")}
+                  <ArrowUpRightIcon className="size-3.5" />
+                </Button>
+              </div>
+            ),
+          }}
         />
       </div>
     )

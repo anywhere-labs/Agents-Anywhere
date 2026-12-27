@@ -6,50 +6,64 @@ import { groupHref, useGroups } from "@/components/groups/group-host"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import type { RoomInvitePreviewResponse } from "@/lib/generated/chat"
+import type { ChatPlaneClient } from "@/lib/groups/client"
+import { clearGroupInvite, groupInviteReturnPath, readGroupInvite, type GroupInvite } from "@/lib/groups/invite"
 import { groupError } from "@/lib/groups/membership"
+import { buildSignInHref } from "@/lib/oauth/consent"
 
-function Invite({ token }: { token: string }) {
+type Preview = {
+  client?: ChatPlaneClient
+  invite?: RoomInvitePreviewResponse
+  error?: ReturnType<typeof groupError>
+  busy?: boolean
+  signal?: AbortSignal
+}
+
+function Invite({ target }: { target?: GroupInvite }) {
   const { t } = useI18n()
   const client = useGroups()?.client
   const router = useRouter()
-  const [invite, setInvite] = useState<RoomInvitePreviewResponse>()
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<Preview>({ client })
+  // Reset before paint so a pending request never shows another account’s room or error.
+  if (preview.client !== client) setPreview({ client })
+  const { invite, error, busy, signal } = preview
   useEffect(() => {
-    if (!client || !token) return
-    let stale = false
-    void client.call("preview_invite", { token }).then(
+    if (!client || !target) return
+    const controller = new AbortController()
+    void client.call("preview_invite", { token: target.token }).then(
       (result) => {
-        if (stale) return
-        if (result.already_member) router.replace(groupHref(result.room_id))
-        else setInvite(result)
+        if (controller.signal.aborted) return
+        if (result.already_member) {
+          clearGroupInvite(target.id)
+          router.replace(groupHref(result.room_id))
+        } else setPreview({ client, invite: result, signal: controller.signal })
       },
       (err) => {
-        if (!stale) setError(t(groupError(err)))
+        if (!controller.signal.aborted) setPreview({ client, error: groupError(err) })
       }
     )
-    return () => {
-      stale = true
-    }
-  }, [client, token, router, t])
+    return () => controller.abort()
+  }, [client, target, router])
+  const reason = !target
+    ? "group.badLink"
+    : !client
+      ? "group.cloud"
+      : invite?.eligibility?.allowed === false
+        ? groupError(Error(invite.eligibility.reason ?? "sync_pin_enabled"))
+        : error
+  const mismatch = reason === "group.wrongEmail"
   async function accept() {
-    if (!client || busy || invite?.eligibility?.allowed === false) return
-    setBusy(true)
+    if (!client || !target || !invite || busy || mismatch || invite.eligibility?.allowed === false) return
+    setPreview({ client, invite, signal, busy: true })
     try {
-      const result = await client.call("accept_invite", { token })
+      const result = await client.call("accept_invite", { token: target.token })
+      if (signal?.aborted) return
+      clearGroupInvite(target.id)
       router.replace(groupHref(result.room.id))
     } catch (err) {
-      setError(t(groupError(err)))
-      setBusy(false)
+      if (!signal?.aborted) setPreview({ client, invite, signal, error: groupError(err) })
     }
   }
-  const reason = !token
-    ? t("group.badLink")
-    : !client
-      ? t("group.cloud")
-      : invite?.eligibility?.allowed === false
-        ? t("group.pin")
-        : error
   return (
     <main className="m-auto flex max-w-sm flex-col gap-4 p-6 text-center">
       {invite && (
@@ -61,24 +75,46 @@ function Invite({ token }: { token: string }) {
           <p className="text-sm leading-relaxed text-muted-foreground">{t("group.invitePreview")}</p>
         </>
       )}
-      {reason ? <p role="alert">{reason}</p> : !invite && t("group.loading")}
+      {reason ? <p role="alert">{t(reason)}</p> : !invite && t("group.loading")}
       <div className="flex justify-center gap-2">
-        <Button variant="ghost" onClick={() => router.replace("/")}>
+        <Button
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            if (target) clearGroupInvite(target.id)
+            router.replace("/")
+          }}
+        >
           {t("group.cancel")}
         </Button>
-        {invite && (
-          <Button disabled={busy || !client || invite.eligibility?.allowed === false} onClick={accept}>
-            {t("group.join")}
+        {mismatch ? (
+          <Button
+            onClick={() => router.push(buildSignInHref(groupInviteReturnPath(target), { addAccount: true }))}
+          >
+            {t("shell.switchAccount")}
           </Button>
+        ) : (
+          invite && (
+            <Button disabled={busy || !client || invite.eligibility?.allowed === false} onClick={accept}>
+              {t("group.join")}
+            </Button>
+          )
         )}
       </div>
     </main>
   )
 }
+
 function LinkTarget() {
-  const token = useSearchParams().get("token") ?? ""
-  return <Invite key={token} token={token} />
+  const params = useSearchParams()
+  const [target, setTarget] = useState<GroupInvite | null>()
+  useEffect(() => {
+    const next = readGroupInvite()
+    queueMicrotask(() => setTarget(next ?? null))
+  }, [params])
+  return target === undefined ? null : <Invite key={target?.id} target={target ?? undefined} />
 }
+
 export default function AcceptPage() {
   return (
     <Suspense>

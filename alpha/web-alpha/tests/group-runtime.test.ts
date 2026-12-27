@@ -5,13 +5,14 @@ import vectors from "../../contracts/aa-chat-v1/reducer-vectors.json"
 import type { AapSnapshot } from "@/lib/aap/web-client"
 import type { ChatEvent, Delivery, RoomSnapshotPayload, RoomWatchFrame } from "@/lib/generated/chat"
 import {
+  artifactFilename,
   artifactTarget,
   collectArtifacts,
   loadArtifacts,
   readArtifact,
   readArtifactFile,
 } from "@/lib/groups/artifacts"
-import { ChatPlaneClient } from "@/lib/groups/client"
+import { ChatPlaneClient, subscribe } from "@/lib/groups/client"
 import { groupError, MembershipDraft } from "@/lib/groups/membership"
 import { interactionTarget, type JoinChoice, type Member } from "@/lib/groups/model"
 import { finalReply, loadInteraction, readReply } from "@/lib/groups/private"
@@ -176,6 +177,8 @@ describe("membership", () => {
     const submit = (record: DeviceRecord) =>
       new MembershipDraft().submit(mockClient(rpc), { createSession }, [record], choices, "架构")
     await expect(submit({ ...device, mode_hint: "encrypted" })).rejects.toThrow(/device_e2ee/)
+    await expect(submit({ ...device, is_lan: true })).rejects.toThrow(/cloud_only/)
+    await expect(submit({ ...device, presence: "offline" })).rejects.toThrow(/device_offline/)
     expect(rpc).not.toHaveBeenCalled()
     await expect(submit(device)).rejects.toThrow(/sync_pin/)
     expect(createSession).not.toHaveBeenCalled()
@@ -319,4 +322,99 @@ describe("optional artifacts", () => {
     const corrupt = vi.fn().mockResolvedValueOnce({ offset: 0, size_bytes: 3, data_base64: "YWI=" })
     await expect(readArtifactFile(mockClient(corrupt), "rm_1", readArtifact(file)!, signal)).rejects.toThrow()
   })
+})
+
+describe("private notices", () => {
+  const notice = (seq: number, target = "", actor = ""): ChatEvent => ({
+    kind: "notice",
+    id: String(seq),
+    seq,
+    room_id: "rm_1",
+    epoch: 1,
+    created_at: "2026-12-28",
+    notice: {
+      notice_type: "private_chat",
+      actor_user_id: actor,
+      actor_display_name: actor || "有人",
+      target_participant_id: target,
+      target_handle: "",
+      target_display_name: target,
+    },
+  })
+  function label(locale: "en" | "zh-CN", ...events: ChatEvent[]) {
+    const room = toRoomView({ ...start(), events }, (k, vars) => translate(locale, k, vars), locale, 0)
+    const row = room.rows[0]
+    if (row.kind !== "notice") throw Error("missing notice")
+    return row.label
+  }
+  it("localizes redacted actors and omits blank recipients even after merging", () => {
+    expect(label("en", notice(1))).toBe("Someone sent 1 private message")
+    expect(label("en", notice(1), notice(2, " "))).toBe("Someone sent 2 private messages")
+    expect(label("zh-CN", notice(1))).toBe("有人发送了 1 条私聊消息")
+    expect(label("zh-CN", notice(1), notice(2))).toBe("有人发送了 2 条私聊消息")
+    expect(label("en", notice(1, "Review", "Kai"))).toBe("Kai sent 1 private message to Review")
+    expect(label("en", notice(1, "Review", "Kai"), notice(2, "", "Kai"))).toBe(
+      "Kai sent 2 private messages to Review"
+    )
+  })
+})
+
+describe("room watch recovery", () => {
+  it.each(["router", "server", "persistent"])("handles %s denial after a snapshot", async (source) => {
+    vi.useFakeTimers()
+    const issueToken = vi.fn().mockResolvedValue({ tokens: [{ router_url: "wss://router.test", token: "test" }] })
+    let calls = 0
+    const control = new ControlPlaneClient(
+      { serverUrl: "https://control.test", getAccessToken: async () => "test", clientId: "test" },
+      {
+        issueToken,
+        createMesh: () => ({
+          connect: async () => {},
+          close: async () => {},
+          async *serverStream() {
+            const n = ++calls
+            if (n === 1) yield { type: "snapshot" }
+            if (n <= 2 || source === "persistent")
+              throw new PermissionDeniedError("denied", {
+                details: { source: source === "server" ? "server" : "router" },
+              })
+            yield { type: "snapshot" }
+            throw new PermissionDeniedError("revoked", { details: { source: "server" } })
+          },
+        }) as unknown as Mesh,
+      }
+    )
+    const apply = vi.fn()
+    const reset = vi.fn()
+    const chat = new ChatPlaneClient(control)
+    const close = subscribe((s) => chat.watch("watch_rooms", {}, s), apply, reset)
+    try {
+      await vi.advanceTimersByTimeAsync(999)
+      expect(calls).toBe(1)
+      expect(reset).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls).toBe(source === "server" ? 1 : 3)
+      expect(issueToken).toHaveBeenCalledTimes(source === "server" ? 1 : 2)
+      expect(apply).toHaveBeenCalledTimes(source === "router" ? 2 : 1)
+      expect(reset).toHaveBeenCalledTimes(source === "server" ? 1 : 2)
+    } finally {
+      close()
+      await control.close()
+      vi.useRealTimers()
+    }
+  })
+})
+
+it("bounds artifact downloads before decoding, including missing and inconsistent metadata", async () => {
+  const file = readArtifact({ id: "ar_1", kind: "drive_file", filename: 'bad\\/:*?"<>|\u0000\u001ffile.txt' })!
+  expect(artifactFilename(file)).toBe("bad_file.txt")
+  const size_bytes = 128 * 1024 * 1024 + 1
+  const rpc = vi.fn().mockResolvedValueOnce({ offset: 0, size_bytes, data_base64: "!" })
+  const client = mockClient(rpc)
+  const tooLarge = /artifact_file_too_large/
+  await expect(readArtifactFile(client, "rm", { ...file, size_bytes }, signal)).rejects.toThrow(tooLarge)
+  expect(rpc).not.toHaveBeenCalled()
+  await expect(readArtifactFile(client, "rm", file, signal)).rejects.toThrow(tooLarge)
+  rpc.mockResolvedValueOnce({ offset: 0, size_bytes: 1, data_base64: "YWJj" })
+  await expect(readArtifactFile(client, "rm", file, signal)).rejects.toThrow("Oversized")
 })

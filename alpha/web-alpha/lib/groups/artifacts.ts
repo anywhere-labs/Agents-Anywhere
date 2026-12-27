@@ -1,3 +1,4 @@
+import { base64ToBytes } from "@/lib/workbench/file-preview-utils"
 import { errorCode, type ChatPlaneClient } from "./client"
 import type { Artifact as ChatArtifact, ChatEvent, ListArtifactsResponse } from "@/lib/generated/chat"
 
@@ -142,6 +143,19 @@ export async function loadArtifacts(chat: ChatPlaneClient, room_id: string, sign
   return [...all.values()]
 }
 
+// This download path buffers the file in memory until the browser can save a Blob.
+const MAX_ARTIFACT_BYTES = 128 * 1024 * 1024
+const CHUNK_BYTES = 512 * 1024
+
+export function artifactFilename(file: Artifact) {
+  return (file.filename || file.title).replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, "_")
+}
+
+function checkSize(size: number) {
+  if (size > MAX_ARTIFACT_BYTES) throw Error("aa.chat.v1.artifact_file_too_large")
+  if (!Number.isSafeInteger(size) || size < 0) throw Error("Invalid artifact size")
+}
+
 export async function readArtifactFile(
   client: ChatPlaneClient,
   room_id: string,
@@ -152,18 +166,23 @@ export async function readArtifactFile(
   const chunks: BlobPart[] = []
   let offset = 0
   let size = file.size_bytes
+  if (size != null) checkSize(size)
   for (;;) {
     signal.throwIfAborted()
     const chunk = await client.call("read_artifact_chunk", {
       room_id,
       artifact_id: file.id,
       offset,
-      limit: 524288,
+      limit: CHUNK_BYTES,
     })
     signal.throwIfAborted()
+    checkSize(chunk.size_bytes)
     size ??= chunk.size_bytes
     if (chunk.size_bytes !== size || chunk.offset !== offset) throw Error("Artifact changed during download")
-    const bytes = Uint8Array.from(atob(chunk.data_base64), (char) => char.charCodeAt(0))
+    const maxBytes = Math.min(size - offset, CHUNK_BYTES)
+    if (chunk.data_base64.length > Math.ceil(maxBytes / 3) * 4) throw Error("Oversized artifact chunk")
+    const bytes = base64ToBytes(chunk.data_base64)
+    if (bytes.length > maxBytes) throw Error("Oversized artifact chunk")
     chunks.push(bytes)
     offset += bytes.length
     if (chunk.next_offset == null && offset === size) break

@@ -22,7 +22,12 @@ type Row =
       group_position?: "first" | "middle" | "last" | "single"
     }
 
-export function projectHumanTimeline(events: ChatEvent[], viewerUserId?: string, selfLabel = "你") {
+export function projectHumanTimeline(
+  events: ChatEvent[],
+  viewerUserId?: string,
+  selfLabel = "你",
+  anonymousLabel = "有人"
+) {
   const rows: Row[] = []
   for (const [index, event] of events.entries()) {
     const { kind, message, seq, notice } = event
@@ -45,21 +50,25 @@ export function projectHumanTimeline(events: ChatEvent[], viewerUserId?: string,
       row.count++
       let actor = row.actor_groups.find((a) => a.actor_user_id === notice.actor_user_id)
       if (!actor) {
-        const is_self = notice.actor_user_id === viewerUserId
+        const is_self = !!notice.actor_user_id && notice.actor_user_id === viewerUserId
         actor = {
           actor_user_id: notice.actor_user_id,
           is_self,
-          actor_label: is_self ? selfLabel : notice.actor_display_name,
+          actor_label: is_self ? selfLabel : notice.actor_user_id ? notice.actor_display_name : anonymousLabel,
           targets: [],
         }
         row.actor_groups.push(actor)
       }
-      if (!actor.targets.some((t) => t.participant_id === notice.target_participant_id))
+      if (
+        notice.target_display_name.trim() &&
+        !actor.targets.some((t) => t.participant_id === notice.target_participant_id)
+      ) {
         actor.targets.push({
           participant_id: notice.target_participant_id,
           handle: notice.target_handle,
           display_name: notice.target_display_name,
         })
+      }
       continue
     }
     const row: Row = { kind, event_id: event.id, seq }

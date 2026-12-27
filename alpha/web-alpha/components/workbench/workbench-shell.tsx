@@ -19,6 +19,7 @@ import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provi
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
+import { groupInviteReturnPath, readGroupInvite } from "@/lib/groups/invite"
 import { GroupHost } from "@/components/groups/group-host"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
@@ -345,7 +346,11 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     if (!ready || activeAccount) return
     if (pathname.startsWith("/groups/")) {
       // Preserve the invite across both web sign-in and the desktop sign-in dialog.
-      router.replace(buildSignInHref(window.location.pathname + window.location.search))
+      const next =
+        pathname === "/groups/accept" || pathname === "/groups/accept/"
+          ? groupInviteReturnPath(readGroupInvite())
+          : window.location.pathname + window.location.search
+      router.replace(buildSignInHref(next))
     } else if (!desktopMode) {
       router.replace("/sign-in")
     }

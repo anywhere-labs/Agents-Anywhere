@@ -24,7 +24,7 @@ export function errorCode(error: unknown) {
   const data = error as Error & { code?: string; details?: { code?: string; reason?: string } }
   const raw = [data.message, data.details?.code, data.details?.reason, data.code].join(" ")
   return (
-    raw.match(/aa\.chat\.v1\.([a-z_]+)/)?.[1] ??
+    raw.match(/aa\.chat\.v1\.([a-z0-9_]+)/)?.[1] ??
     (raw.match(/unimplemented|method_not_found/i) ? "unsupported" : (data.details?.code ?? data.code ?? ""))
   )
 }
@@ -40,12 +40,14 @@ export function subscribe<T>(
   const { signal } = controller
   let timer: ReturnType<typeof setTimeout> | undefined
   let delay = 1000
+  let retriedPermission = false
   async function connect() {
     let failure: unknown
     try {
       for await (const frame of open(signal)) {
         if (signal.aborted) return
         apply(frame)
+        retriedPermission = false
         delay = 1000
       }
     } catch (error) {
@@ -53,15 +55,22 @@ export function subscribe<T>(
     }
     if (signal.aborted) return
     reset(failure)
+    const code = errorCode(failure)
+    if (code === "permission_denied") {
+      // A stream interrupted after its snapshot cannot be replayed by the
+      // transport. Reopen once so it can renew the Router token before frame 1.
+      const details = (failure as Error & { details?: { source?: string } }).details
+      if (details?.source === "server" || retriedPermission) return
+      retriedPermission = true
+    }
     if (
       [
         "unsupported",
         "room_not_found",
         "not_a_member",
-        "permission_denied",
         "sync_pin_unsupported",
         "sync_pin_enabled",
-      ].includes(errorCode(failure))
+      ].includes(code)
     )
       return
     timer = setTimeout(connect, delay)

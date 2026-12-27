@@ -26,6 +26,10 @@ export const enGroups = {
   "group.resolved": "Handled",
   "group.unavailable": "Check your connection and device permissions, then try again.",
   "group.loading": "Loading…",
+  "group.someone": "Someone",
+  "group.noticeAnonymousOne": "{sender} sent {count} private message",
+  "group.noticeAnonymous": "{sender} sent {count} private messages",
+  "group.noticeOne": "{sender} sent {count} private message to {targets}",
   "group.notice": "{sender} sent {count} private messages to {targets}",
   "group.delivered": "Delivered",
   "group.message": "Message the group, or type @ to mention someone",
@@ -152,6 +156,7 @@ export const enGroups = {
   "group.archive": "Archive",
   "group.archiveAsk": "Archive this artifact?",
   "group.linkFile": "Link",
+  "group.fileTooLarge": "Group downloads are limited to 128 MB. Ask the sender to share a smaller file.",
   "group.fileGone": "This artifact was archived or is unavailable.",
   "group.loadingFiles": "Loading artifacts…",
 }

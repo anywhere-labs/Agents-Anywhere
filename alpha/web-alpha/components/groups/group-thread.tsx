@@ -209,7 +209,7 @@ export function GroupThread({
               {!mine && !grouped && (
                 <MessageHeader className="gap-2.5 px-1 pt-1">
                   <span className="text-sm text-foreground">{author.display_name}</span>
-                  {!compact && (
+                  {!compact && Number.isFinite(Date.parse(row.created_at)) && (
                     <time className="font-normal tabular-nums" dateTime={row.created_at}>
                       {clock.format(new Date(row.created_at))}
                     </time>
@@ -297,7 +297,9 @@ export function GroupThread({
                                   ? "group.queued"
                                   : "group.undelivered"
                       )}
-                      {d.retry_after && t("group.retryAt", { time: clock.format(new Date(d.retry_after)) })}
+                      {d.retry_after &&
+                        Number.isFinite(Date.parse(d.retry_after)) &&
+                        t("group.retryAt", { time: clock.format(new Date(d.retry_after)) })}
                       {(["retry", "cancel"] as const).map(
                         (action) =>
                           d.allowed_actions?.includes(action) &&

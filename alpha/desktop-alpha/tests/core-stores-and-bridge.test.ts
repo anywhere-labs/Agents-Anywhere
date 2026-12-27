@@ -158,6 +158,10 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(deepLinkRoute(`${scheme}://groups/rm_test`), "/groups/rm_test");
   assert.equal(deepLinkFromArgv(["app", "aa://groups/rm_12"]), "/groups/rm_12");
   assert.equal(deepLinkRoute("aa://groups/accept?token=abc"), "/groups/accept?token=abc");
+  assert.equal(deepLinkFromArgv(["app", "aa:///groups/rm_12"]), "/groups/rm_12");
+  assert.equal(deepLinkRoute("aa:///groups/accept?token=abc"), "/groups/accept?token=abc");
+  assert.equal(deepLinkRoute("aa:////groups/rm_12"), null);
+  assert.equal(deepLinkRoute("aa:///groups/%2e%2e/settings"), null);
   assert.equal(deepLinkRoute("aa://groups/%2e%2e/settings"), null);
   assert.equal(deepLinkRoute("aa://settings"), null);
   assert.equal(deepLinkRoute(`${scheme}://settings#encryption`), "/settings#encryption");

@@ -28,6 +28,10 @@ export const zhCNGroups: Record<keyof typeof enGroups, string> = {
   "group.resolved": "已处理",
   "group.unavailable": "暂时无法查看，请检查设备连接和权限。",
   "group.loading": "正在载入…",
+  "group.someone": "有人",
+  "group.noticeAnonymousOne": "{sender}发送了 {count} 条私聊消息",
+  "group.noticeAnonymous": "{sender}发送了 {count} 条私聊消息",
+  "group.noticeOne": "{sender}向{targets}发送了 {count} 条私聊消息",
   "group.notice": "{sender}向{targets}发送了 {count} 条私聊消息",
   "group.delivered": "已送达",
   "group.message": "在群里发消息，输入 @ 呼叫成员",
@@ -152,6 +156,7 @@ export const zhCNGroups: Record<keyof typeof enGroups, string> = {
   "group.archive": "归档",
   "group.archiveAsk": "归档此交付物？",
   "group.linkFile": "链接",
+  "group.fileTooLarge": "群聊只能下载不超过 128 MB 的文件。请联系发送者分享较小的文件。",
   "group.fileGone": "此交付物已归档或无法访问。",
   "group.loadingFiles": "正在载入交付物…",
 }

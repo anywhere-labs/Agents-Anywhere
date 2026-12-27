@@ -68,6 +68,7 @@ export function toRoomView(state: RoomState, t: Translate, locale: string, now: 
       {
         id: p.id,
         display_name: p.display_name,
+        handle: p.handle,
         kind: p.kind,
         subject: p.subject,
         agent: device?.agent_id,
@@ -94,16 +95,22 @@ export function toRoomView(state: RoomState, t: Translate, locale: string, now: 
   const all = new Map(collectArtifacts(state).map((a) => [a.id, a]))
   const list = new Intl.ListFormat(locale, { style: "short", type: "conjunction" })
   const rows: TimelineRow[] = []
-  for (const row of projectHumanTimeline(events, capabilities.user_id, t("group.me"))) {
+  const timeline = projectHumanTimeline(events, capabilities.user_id, t("group.me"), t("group.someone"))
+  for (const row of timeline) {
     if (row.kind === "collapsed_private_chat_notice") {
-      const labels = row.actor_groups.map((actor) =>
-        t("group.notice", {
-          sender: actor.actor_label,
-          targets: list.format(actor.targets.map((target) => target.display_name)),
-          count: row.event_ids.filter((id) => byId.get(id)?.notice?.actor_user_id === actor.actor_user_id)
-            .length,
-        })
-      )
+      const counts = new Map<string, number>()
+      for (const id of row.event_ids) {
+        const actor = byId.get(id)!.notice!.actor_user_id
+        counts.set(actor, (counts.get(actor) ?? 0) + 1)
+      }
+      const labels = row.actor_groups.map((actor) => {
+        const count = counts.get(actor.actor_user_id)!
+        const targets = list.format(actor.targets.map((target) => target.display_name))
+        const key = targets
+          ? count === 1 ? "group.noticeOne" : "group.notice"
+          : count === 1 ? "group.noticeAnonymousOne" : "group.noticeAnonymous"
+        return t(key, { sender: actor.actor_label, targets, count })
+      })
       rows.push({
         id: row.event_ids[0],
         created_at: byId.get(row.event_ids[0])!.created_at,

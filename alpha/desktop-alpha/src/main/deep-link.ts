@@ -68,7 +68,7 @@ function normalizeStrictNavSearch(rawSearch: string): string | null {
 /** Returns the app-relative route (`path + search + hash`) for a deep link, or `null` if disallowed. */
 export function deepLinkRoute(raw: string, scheme: string = DEEP_LINK_SCHEME): string | null {
   if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
-  const prefix = /^aa:\/\/groups\//iu.test(raw) ? "aa://" : `${scheme.toLowerCase()}://`;
+  const prefix = /^aa:\/\/\/?groups\//iu.test(raw) ? "aa://" : `${scheme.toLowerCase()}://`;
   if (!raw.toLowerCase().startsWith(prefix)) return null;
 
   // Inspect raw path/query/hash BEFORE `new URL()` so dot-segments and encoded traversal (`%2e%2e`)
@@ -120,6 +120,6 @@ export function deepLinkFromArgv(
   scheme: string = DEEP_LINK_SCHEME,
 ): string | null {
   const prefix = `${scheme.toLowerCase()}://`;
-  const arg = argv.find((a) => a.toLowerCase().startsWith(prefix) || /^aa:\/\/groups\//iu.test(a));
+  const arg = argv.find((a) => a.toLowerCase().startsWith(prefix) || /^aa:\/\/\/?groups\//iu.test(a));
   return arg ? deepLinkRoute(arg, scheme) : null;
 }
