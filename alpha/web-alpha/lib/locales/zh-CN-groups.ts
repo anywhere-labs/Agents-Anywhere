@@ -2,6 +2,10 @@ import type { enGroups } from "./en-groups"
 
 export const zhCNGroups: Record<keyof typeof enGroups, string> = {
   "group.group": "群聊",
+  "group.drill": "在侧边栏二级页面中显示群聊",
+  "group.drillHint": "在侧边栏点「群聊」，查看全部群聊和成员。",
+  "group.overview": "{first}、{second}等 {count} 位成员",
+  "group.unread": "{count} 条未读消息",
   "group.members": "群成员",
   "group.preview": "单聊预览",
   "group.resize": "调整成员栏宽度",
@@ -22,9 +26,6 @@ export const zhCNGroups: Record<keyof typeof enGroups, string> = {
   "group.waiting": "等待设备成员确认",
   "group.expired": "已失效",
   "group.resolved": "已处理",
-  "group.allowed": "已允许",
-  "group.declined": "已拒绝",
-  "group.answered": "已回答",
   "group.unavailable": "暂时无法查看，请检查设备连接和权限。",
   "group.loading": "正在载入…",
   "group.notice": "{sender}向{targets}发送了 {count} 条私聊消息",

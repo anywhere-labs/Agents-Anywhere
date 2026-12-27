@@ -331,14 +331,13 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const viewKeys = desktopKernel.slots.getEntries("sidepanel.view").map((e) => e.key).sort()
     expect(viewKeys).toEqual(["blank", "browser", "diff", "file", "files", "subagent", "terminal"])
     const drillEntries = desktopKernel.slots.getEntries("sidebar.drill.pane")
-    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device"])
+    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device", "groups"])
     for (const entry of drillEntries) {
       expect(typeof entry.meta.matchRoute).toBe("function")
       expect(typeof entry.meta.isAvailable).toBe("function")
     }
     expect(desktopKernel.slots.getEntries("sidebar.nav.top").map((e) => e.id)).toEqual([
       "new-conversation",
-      "groups",
       "orches",
       "drive",
       "mobile-connect",

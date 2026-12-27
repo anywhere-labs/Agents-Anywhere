@@ -5,6 +5,7 @@
 // Default mode (aligned with AA v2 `web-next/src/components/app-sidebar.tsx`):
 //   Top actions (`sidebar.nav.top`: + New conversation, Orches, Drive, Mobile Connect)
 //   → Devices (collapsible section, `SidebarDeviceRow`)
+//   → Group chats (collapsible by default, optional drill-down)
 //   → Pinned (collapsible section, `SidebarProjectRow` / `SidebarSessionRow`)
 //   → Projects (collapsible section with Device/Agent filter + Create Project button, `SidebarProjectRow`)
 //   → Recent (collapsible section, day-bucketed `SidebarSessionRow`)
@@ -48,6 +49,8 @@ import { UserAvatar } from "@/components/console/user-avatar"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { useDesktopUpdateIndicatorVisible } from "@/components/desktop/desktop-update-provider"
 import { rememberHelpReturnPath } from "@/components/help/help-return"
+import { GroupDrillEntry, SidebarGroupSection, useGroupNavigationAvailable } from "@/components/groups/group-navigation"
+import { useSidebarDrill } from "@/components/workbench/use-sidebar-drill"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
@@ -101,20 +104,11 @@ import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useIsMobile, useIsMobileWeb } from "@/hooks/use-mobile"
 import { ADMIN_HOME } from "@/lib/admin/paths"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
-import {
-  KeyedSlot,
-  Slot,
-  useSlotEntries,
-  useSlotRegistry,
-} from "@/lib/kernel"
+import { KeyedSlot, Slot } from "@/lib/kernel"
 import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { shouldShowMobileConnectNav } from "@/lib/platform/download-url"
-import type {
-  SidebarDrillRouteContext,
-  SidebarDrillTarget,
-} from "@/lib/plugins/slot-contracts"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -166,8 +160,6 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   const router = useRouter()
   const isMobile = useIsMobile()
   const { setOpenMobile } = useUiSidebarActions()
-  const slotRegistry = useSlotRegistry()
-  const drillPaneEntries = useSlotEntries("sidebar.drill.pane")
   const updateIndicatorVisible = useDesktopUpdateIndicatorVisible()
   const {
     openMobileLoginQr,
@@ -274,81 +266,19 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
   const isAdmin = activeAccount?.user.role === "admin"
   const onAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/")
 
-  // Declarative drill-down routing: iterate registered `sidebar.drill.pane` slot metadata in order.
-  const buildRouteCtx = (
-    path: string,
-    prevTarget: SidebarDrillTarget | null,
-  ): SidebarDrillRouteContext => ({
-    pathname: path,
-    prevTarget,
-    isAdmin,
-    onAdminRoute: path === "/admin" || path.startsWith("/admin/"),
-    devices,
-    isIsolatedDrill,
+  const groupsDrill = useGroupNavigationAvailable() && prefs.groupsDrill === true
+  const groupsSectionOpen = prefs.groupsSectionOpen !== false
+  const { activeTarget, renderedTarget, openDrill } = useSidebarDrill({
+    pathname, isAdmin, onAdminRoute, devices, isIsolatedDrill, groupsDrill,
   })
-
-  const deriveRouteTarget = (
-    path: string,
-    prevTarget: SidebarDrillTarget | null,
-  ): SidebarDrillTarget | null => {
-    const routeCtx = buildRouteCtx(path, prevTarget)
-    for (const entry of drillPaneEntries) {
-      const hit = entry.meta.matchRoute(routeCtx)
-      if (hit) return hit
-    }
-    return null
-  }
-
-  const [drillState, setDrillState] = useState<{
-    target: SidebarDrillTarget | null
-    retained: SidebarDrillTarget | null
-    syncedPathname: string
-  }>(() => {
-    const initial = deriveRouteTarget(pathname, null)
-    return {
-      target: initial,
-      retained: initial,
-      syncedPathname: pathname,
-    }
-  })
-
-  if (drillState.syncedPathname !== pathname) {
-    const nextTarget = deriveRouteTarget(pathname, drillState.target)
-    setDrillState({
-      target: nextTarget,
-      retained: nextTarget ?? drillState.retained,
-      syncedPathname: pathname,
-    })
-  }
-
-  const resolveValidTarget = (target: SidebarDrillTarget | null): SidebarDrillTarget | null => {
-    if (!target) return null
-    const entry = slotRegistry.getKeyed("sidebar.drill.pane", target.kind)
-    if (!entry) return null
-    return entry.meta.isAvailable(target, buildRouteCtx(pathname, target)) ? target : null
-  }
-
-  const activeTarget = resolveValidTarget(drillState.target)
-  const retainedTarget = resolveValidTarget(drillState.retained)
   const detailOpen = activeTarget !== null
-  const renderedTarget = activeTarget ?? retainedTarget
 
   const openDeviceDrill = (devId: string, nextHref?: string) => {
-    const next: SidebarDrillTarget = { kind: "device", id: devId }
-    setDrillState({
-      target: next,
-      retained: next,
-      syncedPathname: pathname,
-    })
+    openDrill({ kind: "device", id: devId })
     if (nextHref) go(nextHref)
   }
-
   const closeDrill = (shouldGoHome: boolean) => {
-    setDrillState((prev) => ({
-      target: null,
-      retained: prev.retained,
-      syncedPathname: pathname,
-    }))
+    openDrill(null)
     if (shouldGoHome) go("/")
   }
 
@@ -1110,11 +1040,20 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
                 name="sidebar.nav.top"
                 props={{ pathname, closeOnMobile: stableCloseOnMobile }}
               />
+              {groupsDrill && <GroupDrillEntry onOpen={() => openDrill({ kind: "groups" })} />}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
 
         {devicesSection()}
+        {!groupsDrill && (
+          <SidebarGroupSection
+            pathname={pathname}
+            closeOnMobile={stableCloseOnMobile}
+            open={groupsSectionOpen}
+            onOpenChange={(open) => sidebarActions.setPrefs({ groupsSectionOpen: open })}
+          />
+        )}
 
         {hasPinnedItems && (
             <SidebarGroup>
@@ -1389,7 +1328,7 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
           )}
         </>
       ),
-    // Intentionally excludes `detailOpen` / `drillState` so the 240ms drill-down slide transition
+    // Intentionally excludes `detailOpen` / `renderedTarget` so the 240ms drill-down slide transition
     // never re-renders the home pane's 70+ project/session rows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1399,6 +1338,9 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
       devices,
       devicesLoaded,
       devicesSectionOpen,
+      groupsDrill,
+      groupsSectionOpen,
+      openDrill,
       excludedDeviceIds,
       filterActive,
       filterAgents,

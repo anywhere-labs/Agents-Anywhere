@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type ReactNode } from "react"
-import { ArrowUpRightIcon, LockKeyholeIcon, UsersRoundIcon, XIcon } from "lucide-react"
+import { ArrowUpRightIcon, LockKeyholeIcon, MessagesSquareIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { ApprovalDock } from "@/components/conversation/approval-dock"
 import { useI18n } from "@/components/i18n-provider"
@@ -17,12 +17,10 @@ export function GroupOverlay({
   title,
   children,
   close,
-  wide = false,
 }: {
   title: ReactNode
   children: ReactNode
   close: () => void
-  wide?: boolean
 }) {
   const mobile = useIsMobile()
   const onOpenChange = (open: boolean) => {
@@ -44,10 +42,7 @@ export function GroupOverlay({
     )
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent
-        initialFocus={false}
-        className={cn("max-h-[90dvh] gap-4 overflow-y-auto p-5", wide && "sm:max-w-xl")}
-      >
+      <DialogContent initialFocus={false} className="max-h-[90dvh] gap-4 overflow-y-auto p-5">
         <DialogTitle className={heading}>{title}</DialogTitle>
         {children}
       </DialogContent>
@@ -90,40 +85,76 @@ export function GroupApproval({
   member,
   load,
   close,
+  interactionId,
 }: {
   member: Member
   load: (signal: AbortSignal) => Promise<InteractionDetail>
   close: () => void
+  interactionId: string
 }) {
+  const { t } = useI18n()
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-slot="popover-content"], [role="menu"]'
+        )
+      )
+        return
+      event.preventDefault()
+      close()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [close])
   return (
-    <GroupOverlay
-      wide
-      title={
-        <>
-          <MemberIcon member={member} />
-          <span className="truncate">{member.display_name}</span>
-          <span className="truncate text-sm font-normal text-muted-foreground">{member.agent_label}</span>
-        </>
-      }
-      close={close}
+    <section
+      data-group-approval=""
+      aria-label={member.display_name}
+      className="mb-3 flex max-h-[52dvh] flex-col"
     >
-      <PrivateRead load={load}>
-        {(detail) => (
-          <ApprovalDock
-            shortcuts={false}
-            className="[&_pre]:break-normal [&_pre]:wrap-anywhere"
-            pending={[detail.request]}
-            messages={detail.messages}
-            agent={member.display_name}
-            onOpenSlot={detail.onOpenSlot}
-            onAnswer={async (id, option, input) => {
-              await detail.onAnswer(id, option, input)
-              close()
-            }}
-          />
-        )}
-      </PrivateRead>
-    </GroupOverlay>
+      <div className="flex shrink-0 items-center gap-2 px-1 py-1.5 text-sm motion-safe:animate-in motion-safe:fade-in">
+        <MemberIcon member={member} />
+        <span className="truncate font-medium">{member.display_name}</span>
+        <span className="truncate text-muted-foreground">{member.agent_label}</span>
+        <Button
+          className="ml-auto shrink-0"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t("common.close")}
+          onClick={close}
+        >
+          <XIcon />
+        </Button>
+      </div>
+      <div className="min-h-0 overflow-y-auto overscroll-contain rounded-card">
+        <PrivateRead load={load}>
+          {(detail) =>
+            detail.request.request_id !== interactionId ? (
+              <p className="py-4 text-sm text-muted-foreground">{t("group.unavailable")}</p>
+            ) : (
+              <ApprovalDock
+                shortcuts={false}
+                className="[&_pre]:break-normal [&_pre]:wrap-anywhere"
+                pending={[detail.request]}
+                messages={detail.messages}
+                agent={member.display_name}
+                onOpenSlot={detail.onOpenSlot}
+                onAnswer={async (id, option, input) => {
+                  try {
+                    await detail.onAnswer(id, option, input)
+                    close()
+                  } catch {
+                    toast.error(t("group.failed"))
+                  }
+                }}
+              />
+            )
+          }
+        </PrivateRead>
+      </div>
+    </section>
   )
 }
 
@@ -172,7 +203,7 @@ export function ReplyReview({
             <p className="rounded-3xl bg-card p-4 text-reading whitespace-pre-wrap wrap-anywhere">{text}</p>
             {confirm && (
               <div className="flex gap-2 leading-relaxed text-muted-foreground">
-                <UsersRoundIcon className="mt-1 size-4 shrink-0" />
+                <MessagesSquareIcon className="mt-1 size-4 shrink-0" />
                 {t("group.disclose")}
               </div>
             )}

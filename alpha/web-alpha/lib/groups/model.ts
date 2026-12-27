@@ -22,8 +22,22 @@ export type RequestStatus = {
   status: "pending" | "expired" | "resolved" | "dismissed"
   version: number
   can_open_interaction?: boolean
-  result?: "allowed" | "declined" | "answered"
-  actor?: string
+  interaction_id?: string
+  device_id?: string
+  session_id?: string
+}
+export type InteractionTarget = {
+  eventId: string
+  version: number
+  interaction_id: string
+  device_id: string
+  session_id: string
+}
+export function interactionTarget(eventId: string, ix: RequestStatus): InteractionTarget | null {
+  const { status, can_open_interaction, version, interaction_id, device_id, session_id } = ix
+  if (status !== "pending" || !can_open_interaction || !interaction_id || !device_id || !session_id)
+    return null
+  return { eventId, version, interaction_id, device_id, session_id }
 }
 export type Reply = { delivery_id: string; participant_id: string; can_forward: boolean }
 export type TimelineRow = { id: string; created_at: string } & (
@@ -60,7 +74,7 @@ export type InteractionDetail = {
 export interface GroupActions {
   send: (parts: Part[], source_delivery_id?: string) => Promise<void>
   // Resolve the exact event in its authorized 1:1 session. Never fall back to pending[0].
-  interaction: (eventId: string, version: number, signal: AbortSignal) => Promise<InteractionDetail>
+  interaction: (target: InteractionTarget, signal: AbortSignal) => Promise<InteractionDetail>
   reply: (deliveryId: string, signal: AbortSignal) => Promise<string>
   preview: (memberId: string, signal: AbortSignal) => Promise<string>
   openSession: (memberId: string) => void

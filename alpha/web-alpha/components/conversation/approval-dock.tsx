@@ -104,7 +104,7 @@ export const ApprovalDock = memo(function ApprovalDock({
   messages: Message[]
   agent: string
   disabled?: boolean
-  /** Modal hosts own Escape and Enter. Keep the document listener and its hints in sync. */
+  /** Set to false when the host owns Escape and Enter. Keep the document listener and its hints in sync. */
   shortcuts?: boolean
   className?: string
   onOpenSlot?: (slotId: string) => void
@@ -145,7 +145,7 @@ function ApprovalDockCard({
   messages: Message[]
   agent: string
   disabled?: boolean
-  /** Modal hosts own Escape and Enter. Keep the document listener and its hints in sync. */
+  /** Set to false when the host owns Escape and Enter. Keep the document listener and its hints in sync. */
   shortcuts?: boolean
   className?: string
   onOpenSlot?: (slotId: string) => void

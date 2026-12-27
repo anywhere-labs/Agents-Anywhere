@@ -9,7 +9,13 @@ import { Button } from "@/components/ui/button"
 import { Marker, MarkerContent } from "@/components/ui/marker"
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import type { Member, Part, RequestStatus, RoomView } from "@/lib/groups/model"
+import {
+  interactionTarget,
+  type Member,
+  type Part,
+  type RequestStatus,
+  type RoomView,
+} from "@/lib/groups/model"
 import { cn } from "@/lib/utils"
 
 export function MemberIcon({ member }: { member: Member }) {
@@ -67,12 +73,20 @@ function GroupBubble({ parts, mine }: { parts: Part[]; mine: boolean }) {
 export function interactionLabel(ix: RequestStatus) {
   if (ix.status === "pending") return ix.can_open_interaction ? ix.role : "waiting"
   if (ix.status !== "resolved") return "expired"
-  return ix.result ?? "resolved"
+  return "resolved"
 }
-function InteractionState({ ix, open }: { ix: RequestStatus; open: () => void }) {
+function InteractionState({
+  ix,
+  open,
+  expanded,
+}: {
+  ix: RequestStatus
+  open?: () => void
+  expanded: boolean
+}) {
   const { t } = useI18n()
   const pending = ix.status === "pending"
-  if (pending && !ix.can_open_interaction)
+  if (pending && !open)
     return (
       <span data-group-request={ix.status} className="pl-1 text-sm text-muted-foreground">
         {t("group.waiting")}
@@ -84,18 +98,19 @@ function InteractionState({ ix, open }: { ix: RequestStatus; open: () => void })
       data-group-request={ix.status}
       className={cn(
         "flex w-fit max-w-full items-center gap-2 text-sm",
-        pending && ix.can_open_interaction
-          ? "rounded-full bg-card py-1.5 pr-1.5 pl-4"
-          : "text-muted-foreground"
+        pending && open ? "rounded-full bg-card py-1.5 pr-1.5 pl-4" : "text-muted-foreground"
       )}
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
-      <span>
-        {t(`group.${interactionLabel(ix)}`)}
-        {ix.status === "resolved" && ix.actor && ` · ${ix.actor}`}
-      </span>
-      {pending && ix.can_open_interaction && (
-        <Button variant="outline" size="sm" className="ml-2 h-9 md:h-8" onClick={open}>
+      <span>{t(`group.${interactionLabel(ix)}`)}</span>
+      {pending && open && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-2 h-9 md:h-8"
+          aria-expanded={expanded}
+          onClick={open}
+        >
           {t("group.details")}
         </Button>
       )}
@@ -105,11 +120,13 @@ function InteractionState({ ix, open }: { ix: RequestStatus; open: () => void })
 export function GroupThread({
   room,
   onInteraction,
+  expandedEvent,
   onReply,
   onPreview,
 }: {
   room: RoomView
   onInteraction: (id: string) => void
+  expandedEvent?: string
   onReply: (id: string, forward: boolean) => void
   onPreview: (id: string) => void
 }) {
@@ -175,7 +192,11 @@ export function GroupThread({
                 </MessageHeader>
               )}
               {row.kind === "interaction" ? (
-                <InteractionState ix={row.interaction} open={() => onInteraction(row.id)} />
+                <InteractionState
+                  ix={row.interaction}
+                  expanded={expandedEvent === row.id}
+                  open={interactionTarget(row.id, row.interaction) ? () => onInteraction(row.id) : undefined}
+                />
               ) : (
                 <GroupBubble parts={row.parts} mine={mine} />
               )}

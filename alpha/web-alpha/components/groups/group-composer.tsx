@@ -1,6 +1,6 @@
 "use client"
 
-import { ArrowUpIcon, AtSignIcon, PlusIcon, UserRoundPlusIcon, UsersRoundIcon } from "lucide-react"
+import { ArrowUpIcon, AtSignIcon, PlusIcon, UserRoundPlusIcon, MessagesSquareIcon } from "lucide-react"
 import { useId, useRef, useState } from "react"
 import { toast } from "sonner"
 import { MentionEditor, type MentionEditorHandle } from "@/components/conversation/mention-editor"
@@ -31,6 +31,7 @@ export function GroupComposer({
   create: () => void
 }) {
   const { t } = useI18n()
+  const input = useRef<HTMLDivElement>(null)
   const editor = useRef<MentionEditorHandle<ParticipantMention>>(null)
   const [draft, setDraft] = useState<Draft>([])
   const [query, setQuery] = useState<string | null>(null)
@@ -132,12 +133,13 @@ export function GroupComposer({
               create()
             }}
           >
-            <UsersRoundIcon />
+            <MessagesSquareIcon />
             {t("group.create")}
           </Button>
         </PopoverContent>
       </Popover>
       <div
+        ref={input}
         data-group-input=""
         className={cn(
           GLASS_PILL_SURFACE,
@@ -227,11 +229,13 @@ export function GroupComposer({
             </PopoverTrigger>
             <PopoverContent
               side="top"
-              align="end"
-              sideOffset={16}
+              anchor={input}
+              alignOffset={multiline ? 0 : -57}
+              align="start"
+              sideOffset={64}
               initialFocus={false}
               finalFocus={false}
-              className="max-h-[min(22rem,50dvh)] max-w-[calc(100vw-2rem)] gap-1 overflow-y-auto p-2"
+              className="max-h-[min(22rem,50dvh,var(--available-height))] w-80 max-w-[calc(100vw-1.75rem)] gap-1 overflow-y-auto p-3 shadow-lg"
             >
               <div className="px-3 py-2 font-medium">{t("group.members")}</div>
               <div role="listbox" aria-label={t("group.mention")}>

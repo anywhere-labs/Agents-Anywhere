@@ -1,7 +1,7 @@
 "use client"
 
-import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, UsersRoundIcon } from "lucide-react"
-import { useState } from "react"
+import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, PanelRightOpenIcon } from "lucide-react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
@@ -10,20 +10,22 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { Dock } from "@/components/workbench/dock"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useElementWidth } from "@/hooks/use-element-width"
-import type { GroupActions, GroupDirectory, JoinChoice, RoomView } from "@/lib/groups/model"
+import {
+  interactionTarget,
+  type GroupActions,
+  type GroupDirectory,
+  type JoinChoice,
+  type RoomView,
+} from "@/lib/groups/model"
 import { cn } from "@/lib/utils"
 import { GroupComposer } from "./group-composer"
 import { GroupApproval, MemberPanel, ReplyReview } from "./group-details"
 import { CreateGroupDialog, GroupSettings } from "./group-dialogs"
+import { GroupMark } from "./group-mark"
 import { GroupThread } from "./group-thread"
 
 const membersWidth = { key: "aa.groups.member-width", initial: 330, min: 280, max: () => 520 }
-type Overlay =
-  | "settings"
-  | "add"
-  | "create"
-  | { kind: "interaction"; id: string; version: number }
-  | { kind: "reply"; id: string; forward: boolean }
+type Overlay = "settings" | "add" | "create" | { kind: "reply"; id: string; forward: boolean }
 
 interface Props {
   room: RoomView
@@ -55,7 +57,31 @@ function GroupPane({ room, directory, actions, create }: Props) {
     />
   )
   const row = modal && typeof modal === "object" ? room.rows.find((r) => r.id === modal.id) : undefined
-  const requester = room.members.find((m) => m.id === row?.sender)
+  const [selection, select] = useState<{ id: string; key: string } | null>(null)
+  const selectedRow = selection && room.rows.find((r) => r.id === selection.id)
+  const target =
+    selectedRow?.kind === "interaction" ? interactionTarget(selectedRow.id, selectedRow.interaction) : null
+  const requester = target && room.members.find((m) => m.id === selectedRow?.sender)
+  if (selection && (!requester || JSON.stringify(target) !== selection.key)) select(null)
+
+  const thread = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const viewport = thread.current
+    if (!viewport || !selection) return
+    const row = viewport
+      .querySelector('[data-group-request] [aria-expanded="true"]')
+      ?.closest('[data-slot="message"]')
+    if (!row) return
+    // Only move the thread when the expanding dock would cover the selected message.
+    const keepVisible = () => {
+      const gap = row.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom
+      if (gap > 0) viewport.scrollTop += gap + 16
+    }
+    keepVisible()
+    const observer = new ResizeObserver(keepVisible)
+    observer.observe(viewport)
+    return () => observer.disconnect()
+  }, [selection])
   const reply = row?.kind === "message" ? row.reply : undefined
   const author = room.members.find((m) => m.id === reply?.participant_id)
   const overlay = width < 520 + membersWidth.min
@@ -75,6 +101,7 @@ function GroupPane({ room, directory, actions, create }: Props) {
             className="desktop-no-drag min-w-0 gap-1.5 px-2 text-base font-medium"
             onClick={() => setModal("settings")}
           >
+            <GroupMark members={room.members} />
             <span className="truncate">{room.title}</span>
             <ChevronDownIcon className="size-3.5 text-muted-foreground" />
           </Button>
@@ -86,7 +113,7 @@ function GroupPane({ room, directory, actions, create }: Props) {
               aria-pressed={open}
               onClick={() => setPanel(open ? null : "")}
             >
-              <UsersRoundIcon />
+              <PanelRightOpenIcon />
             </Button>
             <Popover open={more} onOpenChange={setMore}>
               <PopoverTrigger render={<Button size="icon-sm" variant="ghost" aria-label={t("group.more")} />}>
@@ -110,14 +137,18 @@ function GroupPane({ room, directory, actions, create }: Props) {
             </Popover>
           </GlassPillGroup>
         </header>
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3.5 md:px-8">
+        <div
+          ref={thread}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3.5 md:px-8"
+        >
           <div className="my-auto">
             <GroupThread
               room={room}
+              expandedEvent={selection?.id}
               onInteraction={(id) => {
                 const r = room.rows.find((r) => r.id === id)
-                if (r?.kind === "interaction" && r.interaction.can_open_interaction)
-                  setModal({ kind: "interaction", id, version: r.interaction.version })
+                const next = r?.kind === "interaction" && interactionTarget(id, r.interaction)
+                if (next) select({ id, key: JSON.stringify(next) })
               }}
               onPreview={setPanel}
               onReply={(id, forward) => setModal({ kind: "reply", id, forward })}
@@ -126,19 +157,30 @@ function GroupPane({ room, directory, actions, create }: Props) {
         </div>
         <div className="shrink-0 px-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-8 md:pb-7">
           <div className="mx-auto max-w-[720px]">
-            {active?.activity && (
-              <Button
-                variant="ghost"
-                className="mb-1.5 w-full justify-start gap-2 px-2 font-normal text-muted-foreground"
-                disabled={!active.can_preview}
-                onClick={() => setPanel(active.id)}
-              >
-                <AudioLinesIcon />
-                <span className="truncate font-medium text-foreground">{active.display_name}</span>
-                <span className="truncate">{active.activity.label}</span>
-                <span className="ml-auto text-xs tabular-nums">{active.activity.elapsed}</span>
-                <ChevronRightIcon className="size-3.5" />
-              </Button>
+            {selection && target && requester ? (
+              <GroupApproval
+                key={selection.key}
+                member={requester}
+                interactionId={target.interaction_id}
+                close={() => select((current) => (current === selection ? null : current))}
+                load={(signal) => actions.interaction(target, signal)}
+              />
+            ) : (
+              active?.activity && (
+                <Button
+                  variant="ghost"
+                  data-group-activity=""
+                  className="mb-1.5 w-full justify-start gap-2 px-2 font-normal text-muted-foreground"
+                  disabled={!active.can_preview}
+                  onClick={() => setPanel(active.id)}
+                >
+                  <AudioLinesIcon />
+                  <span className="truncate font-medium text-foreground">{active.display_name}</span>
+                  <span className="truncate">{active.activity.label}</span>
+                  <span className="ml-auto text-xs tabular-nums">{active.activity.elapsed}</span>
+                  <ChevronRightIcon className="size-3.5" />
+                </Button>
+              )
             )}
             <GroupComposer
               members={room.members}
@@ -175,20 +217,6 @@ function GroupPane({ room, directory, actions, create }: Props) {
           onSubmit={(_, choices) => actions.add!(choices)}
         />
       )}
-      {typeof modal === "object" &&
-        modal?.kind === "interaction" &&
-        requester &&
-        row?.kind === "interaction" &&
-        row.interaction.can_open_interaction &&
-        row.interaction.status === "pending" &&
-        row.interaction.version === modal.version && (
-          <GroupApproval
-            key={row.id + ":" + modal.version}
-            member={requester}
-            close={close}
-            load={(signal) => actions.interaction(row.id, modal.version, signal)}
-          />
-        )}
       {typeof modal === "object" &&
         modal?.kind === "reply" &&
         reply &&
