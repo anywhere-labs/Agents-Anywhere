@@ -126,8 +126,8 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 - **Returns**: `{ room_id, events, deliveries, has_more }` (uncollapsed atomic stream including messages, `private_chat` notices, interaction cards, and system events).
 
 ### `post_group_message` (`sessions:write`, Cloud MCP)
-- **CLI**: `orches group post [group] [text | -] [--text T | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--client-msg-id KEY] [--json]`
-- **Inputs**: `room_id`, `content`, `as_handle?` (omit to post as authenticated human; falls back to `AA_GROUP_HANDLE` in CLI — pass `--as ""`, `--as human`, or `--as self` to override), `mentions?`, `delivery?` (`"queue" | "defer" | "interrupt"`; omit / `--delivery auto` for room default), `client_msg_id?`, `reply_to_seq?`.
+- **CLI**: `orches group post [group] [text | -] [--text T | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--reply-to-delivery-id ID] [--client-msg-id KEY] [--json]`
+- **Inputs**: `room_id`, `content`, `as_handle?` (omit to post as authenticated human; falls back to `AA_GROUP_HANDLE` in CLI — pass `--as ""`, `--as human`, or `--as self` to override), `mentions?`, `delivery?` (`"queue" | "defer" | "interrupt"`; omit / `--delivery auto` for room default), `client_msg_id?`, `reply_to_seq?`, `in_reply_to_delivery_ids?` (repeat `--reply-to-delivery-id`), `mention_participant_ids?`. Use the channel named in the prompt, including `orches-alpha` for Alpha.
 - **Returns**: `{ event, deliveries, deduplicated }`.
 
 ### `list_files` (`devices:read`, read-only)

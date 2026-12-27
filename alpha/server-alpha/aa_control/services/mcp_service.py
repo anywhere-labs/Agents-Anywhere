@@ -58,7 +58,7 @@ from aa_control.infra.router_pool import (
     TERMINALS_SERVICE_NAME,
     RouterPoolPort,
 )
-from aa_control.services.chat_service import ChatService
+from aa_control.services.chat import ChatService
 from aa_control.services.drive_service import DriveCaller, DriveService
 from aa_control.services.fanout_service import FanoutService
 from aa_control.services.mcp_group_tools import (

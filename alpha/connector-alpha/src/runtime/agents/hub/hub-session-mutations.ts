@@ -426,6 +426,14 @@ export class HubSessionMutations {
               sessionId: params.session_id,
               clientMsgId: params.client_msg_id.trim(),
               occurredAt: sentNow,
+              ...(params.client_msg_id.startsWith("chat_msg_") ? {
+                chatTurn: {
+                  result,
+                  watch: (signal: AbortSignal) => handler.watchSession(
+                    {session_id: childId, max_turns: 1, include_commands: false}, {signal},
+                  ),
+                },
+              } : {}),
               ...(caller?.userId ? { actorUserId: caller.userId } : {}),
               actorRole,
             });

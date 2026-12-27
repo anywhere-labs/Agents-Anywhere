@@ -411,6 +411,48 @@
         { "kind": "message", "event_id": "ev_35", "seq": 35, "group_position": "first" },
         { "kind": "message", "event_id": "ev_36", "seq": 36, "group_position": "last" }
       ]
+    },
+    {
+      "id": "confirmed_forward_is_one_human_message",
+      "viewer_user_id": "new",
+      "events": [
+        {
+          "id": "ev_2",
+          "room_id": "rm_a",
+          "epoch": 1,
+          "seq": 2,
+          "kind": "message",
+          "created_at": "2026-12-25T00:00:00Z",
+          "message": {
+            "sender_participant_id": "pt_h",
+            "sender_kind": "human",
+            "sender_display_name": "张三",
+            "source_delivery_id": "dlv_1",
+            "forwarded_from": {
+              "source_delivery_id": "dlv_1",
+              "participant_id": "pt_a",
+              "display_name": "前端"
+            },
+            "parts": [
+              {
+                "type": "text",
+                "text": {
+                  "text": "已确认 @a1"
+                }
+              }
+            ],
+            "preview_text": "已确认 @a1"
+          }
+        }
+      ],
+      "expected_rows": [
+        {
+          "kind": "message",
+          "event_id": "ev_2",
+          "seq": 2,
+          "group_position": "single"
+        }
+      ]
     }
   ]
 }

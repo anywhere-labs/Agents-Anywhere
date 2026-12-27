@@ -13,6 +13,10 @@ ServerChannel = Literal["release", "alpha"]
 DEFAULT_SERVER_CHANNEL: Literal["release", "alpha"] = "alpha"
 
 
+def orches_command(channel: ServerChannel) -> str:
+    return "orches-alpha" if channel == "alpha" else "orches"
+
+
 def resolve_server_channel(env_value: str | None) -> Literal["release", "alpha"]:
     """Resolve ``AA_CONTROL_CHANNEL`` into a canonical channel literal.
 

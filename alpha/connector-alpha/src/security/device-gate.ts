@@ -117,7 +117,8 @@ export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<stri
  * Strictly forbidden in `encrypted` mode (which always requires a sealed Noise_IK peer tunnel).
  */
 export const CHAT_DIRECT_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_snapshot", "send", "interrupt", "interact"])],
+  // Rolling upgrade only. The previous server uses get_snapshot, new chat only probes get_session.
+  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_session", "get_snapshot", "send", "interrupt", "interact"])],
 ]);
 
 /**
@@ -1037,7 +1038,7 @@ export class DeviceGate {
           }
 
           // Server-side `aa.chat.v1` group routing (`aa-via: "chat"`) is strictly scoped to
-          // 4 minimal `aap.v1.Sessions` methods in normal mode, independent of `allowCloudMcp`.
+          // the chat allowlist in normal mode, independent of `allowCloudMcp`.
           // Require `tokenPrincipal === null` so no scoped token (current `mcp:*` or future
           // non-`mcp:` scoped tokens) can ever bypass `allowCloudMcp` by setting `aa-via: "chat"`.
           const isChatDirectCall =

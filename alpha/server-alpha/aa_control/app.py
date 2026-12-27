@@ -26,12 +26,14 @@ from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
 from aa_control.api import shares as shares_api
 from aa_control.api import telemetry as telemetry_api
+from aa_control.core.channel import orches_command
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
 from aa_control.core.utc import utc_now_iso
+from aa_control.infra.chat_aap import ChatAAP
 from aa_control.infra.db.admin_repository import AdminRepository
 from aa_control.infra.db.engine import create_engine
-from aa_control.infra.db.repos.chat_repository import ChatRepository
+from aa_control.infra.db.repos.chat_rooms import ChatStore
 from aa_control.infra.db.repositories import ControlRepository
 from aa_control.infra.object_store import DriveCleanupWorker, ObjectStorePort, S3ObjectStore
 from aa_control.infra.oidc import OidcJwksVerifier, OidcVerifierPort
@@ -41,6 +43,7 @@ from aa_control.infra.push import (
     PushRetryWorker,
     build_push_provider,
 )
+from aa_control.infra.redis_chat_store import ChatBus
 from aa_control.infra.redis_store import RedisControlStore
 from aa_control.infra.router_jwt import RouterJwtSigner
 from aa_control.infra.router_pool import MeshCallRouterPool, RouterPoolPort
@@ -52,9 +55,7 @@ from aa_control.services.admin_service import APP_VERSION, AdminService
 from aa_control.services.analytics_prewarmer import AnalyticsPrewarmWorker
 from aa_control.services.assistant_service import AssistantService
 from aa_control.services.auth_service import AuthService
-from aa_control.services.chat_lifecycle import ChatLifecycleHook
-from aa_control.services.chat_router import GroupRouter
-from aa_control.services.chat_service import ChatService
+from aa_control.services.chat import ChatService, Context
 from aa_control.services.device_service import DeviceService
 from aa_control.services.drive_service import DriveService
 from aa_control.services.fanout_service import FanoutService
@@ -174,7 +175,7 @@ def create_app(
 
     repo = ControlRepository(db_engine)
     admin_repo = AdminRepository(db_engine)
-    chat_repo = ChatRepository(db_engine)
+    chat_repo = ChatStore(db_engine)
     auth_service = AuthService(
         settings=cfg,
         repo=repo,
@@ -222,30 +223,20 @@ def create_app(
         apns_live_activity_enabled=apns_live_activity_enabled,
         dedup_window_seconds=cfg.push_dedup_window_seconds,
     )
-    group_router = GroupRouter(
-        chat_repo=chat_repo,
-        control_repo=repo,
-        redis_store=redis_store,
-        router_pool=pool,
-        push_service=push_service,
-    )
-    chat_lifecycle_hook = ChatLifecycleHook(
-        chat_repo=chat_repo,
-        redis_store=redis_store,
-        router_pool=pool,
-        group_router=group_router,
-    )
     chat_service = ChatService(
-        settings=cfg,
-        chat_repo=chat_repo,
-        control_repo=repo,
-        redis_store=redis_store,
-        router_pool=pool,
-        group_router=group_router,
+        Context(
+            db=chat_repo,
+            accounts=repo,
+            bus=ChatBus(redis_store.client, redis_store.pubsub_hub),
+            device=ChatAAP(pool),
+            presence=redis_store,
+            push=push_service,
+            command=orches_command(cfg.channel),
+            origin=(cfg.web_origin or cfg.public_origin or "").rstrip("/"),
+        )
     )
-    push_service.set_chat_lifecycle_hook(chat_lifecycle_hook)
-    chat_lifecycle_hook.set_on_room_summary_changed(chat_service.broadcast_room_summary_to_members)
-    device_service.set_chat_router(group_router)
+    assistant_service.set_on_pin_changed(chat_service.notify_pin_changed)
+    device_service.set_chat_router(chat_service.delivery)
     share_service.set_on_device_access_changed(
         lambda uid, did: chat_service.notify_device_access_changed(user_id=uid, device_id=did)
     )
@@ -343,6 +334,7 @@ def create_app(
                 await store.ensure_bucket()
             if isinstance(pool, MeshCallRouterPool):
                 await pool.start(control_service=control_rpc, extra_services=(chat_rpc,))
+            chat_service.delivery.start()
             if start_push_worker:
                 push_task = asyncio.create_task(push_worker.run_forever(), name="aa-control-push-worker")
             if run_drive_cleanup:
@@ -390,7 +382,7 @@ def create_app(
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("shutdown teardown {} failed: {}", label, exc)
 
-            await _safe_close("chat_lifecycle_hook", chat_lifecycle_hook.close())
+            await _safe_close("chat_delivery", chat_service.delivery.close())
             await _safe_close("auth_service", auth_service.close())
             if owns_router_pool and isinstance(pool, MeshCallRouterPool):
                 await _safe_close("router_pool", pool.stop())
@@ -443,8 +435,6 @@ def create_app(
     app.state.tunnel_service = tunnel_service
     app.state.fanout_service = fanout_service
     app.state.push_service = push_service
-    app.state.group_router = group_router
-    app.state.chat_lifecycle_hook = chat_lifecycle_hook
     app.state.chat_service = chat_service
     app.state.mcp_service = mcp_service
     app.state.preview_service = preview_service

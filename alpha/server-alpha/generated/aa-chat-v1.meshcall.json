@@ -14,6 +14,1117 @@
       "targeted": false,
       "methods": [
         {
+          "name": "get_eligibility",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceGetEligibilityRequest",
+            "schema": {
+              "properties": {
+                "device_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Device Id"
+                },
+                "session_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Session Id"
+                },
+                "local_only": {
+                  "default": false,
+                  "title": "Local Only",
+                  "type": "boolean"
+                }
+              },
+              "title": "ChatRpcServiceGetEligibilityRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "device_id",
+            "session_id",
+            "local_only"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "Eligibility",
+            "schema": {
+              "properties": {
+                "allowed": {
+                  "title": "Allowed",
+                  "type": "boolean"
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Reason"
+                },
+                "existing_room_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Existing Room Id"
+                }
+              },
+              "required": [
+                "allowed"
+              ],
+              "title": "Eligibility",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Check cloud account and optional session eligibility.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "update_participant",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceUpdateParticipantRequest",
+            "schema": {
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "participant_id": {
+                  "title": "Participant Id",
+                  "type": "string"
+                },
+                "display_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Display Name"
+                },
+                "handle": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Handle"
+                },
+                "expected_roster_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Expected Roster Version"
+                }
+              },
+              "required": [
+                "room_id",
+                "participant_id"
+              ],
+              "title": "ChatRpcServiceUpdateParticipantRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "participant_id",
+            "display_name",
+            "handle",
+            "expected_roster_version"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ParticipantResponse",
+            "schema": {
+              "$defs": {
+                "AapSessionSubject": {
+                  "description": "Binding metadata for an Agent participant backed by a single AAP session.",
+                  "properties": {
+                    "device_id": {
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "device_name": {
+                      "title": "Device Name",
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Device Color"
+                    },
+                    "session_id": {
+                      "title": "Session Id",
+                      "type": "string"
+                    },
+                    "agent_id": {
+                      "title": "Agent Id",
+                      "type": "string"
+                    },
+                    "agent_name": {
+                      "title": "Agent Name",
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Cwd"
+                    },
+                    "owner_user_id": {
+                      "title": "Owner User Id",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "device_id",
+                    "device_name",
+                    "session_id",
+                    "agent_id",
+                    "agent_name",
+                    "owner_user_id"
+                  ],
+                  "title": "AapSessionSubject",
+                  "type": "object"
+                },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
+                  "type": "object"
+                },
+                "HumanSubject": {
+                  "description": "Identity metadata for a human room participant.",
+                  "properties": {
+                    "user_id": {
+                      "title": "User Id",
+                      "type": "string"
+                    },
+                    "email": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Email"
+                    },
+                    "avatar_url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Avatar Url"
+                    }
+                  },
+                  "required": [
+                    "user_id"
+                  ],
+                  "title": "HumanSubject",
+                  "type": "object"
+                },
+                "OrchestrationConfig": {
+                  "description": "First-class optional group orchestration policy and runtime hop counters.",
+                  "properties": {
+                    "leader_participant_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Leader Participant Id"
+                    },
+                    "busy_delivery_policy": {
+                      "default": "queue",
+                      "enum": [
+                        "queue",
+                        "defer",
+                        "interrupt"
+                      ],
+                      "title": "Busy Delivery Policy",
+                      "type": "string"
+                    },
+                    "paused": {
+                      "default": false,
+                      "title": "Paused",
+                      "type": "boolean"
+                    },
+                    "pause_reason": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "manual",
+                            "auto_hop_limit"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Pause Reason"
+                    },
+                    "max_auto_hops": {
+                      "default": 20,
+                      "title": "Max Auto Hops",
+                      "type": "integer"
+                    },
+                    "current_auto_hops": {
+                      "default": 0,
+                      "title": "Current Auto Hops",
+                      "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
+                    }
+                  },
+                  "title": "OrchestrationConfig",
+                  "type": "object"
+                },
+                "Participant": {
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "human",
+                        "agent",
+                        "system"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "handle": {
+                      "title": "Handle",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    },
+                    "role": {
+                      "enum": [
+                        "owner",
+                        "member"
+                      ],
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "subject": {
+                      "$ref": "#/$defs/ParticipantSubject"
+                    },
+                    "activity": {
+                      "default": "idle",
+                      "enum": [
+                        "idle",
+                        "running",
+                        "waiting",
+                        "offline",
+                        "paused_e2ee",
+                        "error"
+                      ],
+                      "title": "Activity",
+                      "type": "string"
+                    },
+                    "activity_updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
+                    },
+                    "joined_at": {
+                      "title": "Joined At",
+                      "type": "string"
+                    },
+                    "removed_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Removed At"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "room_id",
+                    "kind",
+                    "handle",
+                    "display_name",
+                    "role",
+                    "subject",
+                    "joined_at"
+                  ],
+                  "title": "Participant",
+                  "type": "object"
+                },
+                "ParticipantSubject": {
+                  "description": "Tagged Envelope for participant backing identity (user | aap_session | system).",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "user",
+                        "aap_session",
+                        "system"
+                      ],
+                      "title": "Type",
+                      "type": "string"
+                    },
+                    "user": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/HumanSubject"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_session": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/AapSessionSubject"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "title": "ParticipantSubject",
+                  "type": "object"
+                },
+                "Room": {
+                  "description": "Viewer-agnostic canonical chat room entity.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "default": "group",
+                      "enum": [
+                        "group",
+                        "dm"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "encryption": {
+                      "const": "none",
+                      "default": "none",
+                      "title": "Encryption",
+                      "type": "string"
+                    },
+                    "owner_user_id": {
+                      "title": "Owner User Id",
+                      "type": "string"
+                    },
+                    "has_external_humans": {
+                      "default": false,
+                      "title": "Has External Humans",
+                      "type": "boolean"
+                    },
+                    "epoch": {
+                      "default": 1,
+                      "title": "Epoch",
+                      "type": "integer"
+                    },
+                    "roster_version": {
+                      "default": 1,
+                      "title": "Roster Version",
+                      "type": "integer"
+                    },
+                    "next_seq": {
+                      "default": 1,
+                      "title": "Next Seq",
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    },
+                    "orchestration": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/OrchestrationConfig"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "ext": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Ext"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "owner_user_id",
+                    "created_at",
+                    "updated_at"
+                  ],
+                  "title": "Room",
+                  "type": "object"
+                }
+              },
+              "description": "Response for ``add_agent_participant``.",
+              "properties": {
+                "participant": {
+                  "$ref": "#/$defs/Participant"
+                },
+                "room": {
+                  "$ref": "#/$defs/Room"
+                }
+              },
+              "required": [
+                "participant",
+                "room"
+              ],
+              "title": "ParticipantResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Rename a room member without changing the device session.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "report_agent_activity",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceReportAgentActivityRequest",
+            "schema": {
+              "$defs": {
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
+                  "type": "object"
+                },
+                "ActivityInteraction": {
+                  "properties": {
+                    "interaction_id": {
+                      "title": "Interaction Id",
+                      "type": "string"
+                    },
+                    "role": {
+                      "enum": [
+                        "approval",
+                        "question"
+                      ],
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "options": {
+                      "items": {
+                        "$ref": "#/$defs/InteractionButtonOption"
+                      },
+                      "title": "Options",
+                      "type": "array"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    }
+                  },
+                  "required": [
+                    "interaction_id",
+                    "role",
+                    "title"
+                  ],
+                  "title": "ActivityInteraction",
+                  "type": "object"
+                },
+                "InteractionButtonOption": {
+                  "description": "Single actionable button for inline approval or question cards.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "style": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "primary",
+                            "default",
+                            "danger"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "title": "InteractionButtonOption",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "session_id": {
+                  "title": "Session Id",
+                  "type": "string"
+                },
+                "client_msg_id": {
+                  "title": "Client Msg Id",
+                  "type": "string"
+                },
+                "turn_id": {
+                  "title": "Turn Id",
+                  "type": "string"
+                },
+                "epoch": {
+                  "title": "Epoch",
+                  "type": "string"
+                },
+                "revision": {
+                  "title": "Revision",
+                  "type": "integer"
+                },
+                "phase": {
+                  "enum": [
+                    "running",
+                    "waiting_approval",
+                    "completed",
+                    "interrupted",
+                    "error"
+                  ],
+                  "title": "Phase",
+                  "type": "string"
+                },
+                "activity_detail": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ActivityDetail"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "has_final_reply": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Has Final Reply"
+                },
+                "interactions": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/ActivityInteraction"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Interactions"
+                }
+              },
+              "required": [
+                "session_id",
+                "client_msg_id",
+                "turn_id",
+                "epoch",
+                "revision",
+                "phase"
+              ],
+              "title": "ChatRpcServiceReportAgentActivityRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "session_id",
+            "client_msg_id",
+            "turn_id",
+            "epoch",
+            "revision",
+            "phase",
+            "activity_detail",
+            "has_final_reply",
+            "interactions"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ChatOkResponse",
+            "schema": {
+              "description": "Simple boolean acknowledgement response for mutating chat RPCs.",
+              "properties": {
+                "ok": {
+                  "default": true,
+                  "title": "Ok",
+                  "type": "boolean"
+                }
+              },
+              "title": "ChatOkResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Correlate coarse progress and completion with an accepted group send.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "list_rooms",
           "stream": "unary",
           "request": {
@@ -94,6 +1205,16 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
@@ -423,6 +1544,98 @@
                   "title": "AapSessionSubject",
                   "type": "object"
                 },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
+                  "type": "object"
+                },
                 "HumanSubject": {
                   "description": "Identity metadata for a human room participant.",
                   "properties": {
@@ -516,13 +1729,23 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
                   "type": "object"
                 },
                 "Participant": {
-                  "description": "Viewer-agnostic canonical participant entity safe to broadcast on room channels.",
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -584,6 +1807,49 @@
                       ],
                       "default": null,
                       "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
                     },
                     "joined_at": {
                       "title": "Joined At",
@@ -818,6 +2084,20 @@
                       "title": "Accessible Device Ids",
                       "type": "array"
                     },
+                    "editable_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Editable Participant Ids",
+                      "type": "array"
+                    },
+                    "interruptible_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Interruptible Participant Ids",
+                      "type": "array"
+                    },
                     "removable_participant_ids": {
                       "items": {
                         "type": "string"
@@ -908,6 +2188,18 @@
                   "default": 50,
                   "title": "Limit",
                   "type": "integer"
+                },
+                "after_seq": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "After Seq"
                 }
               },
               "required": [
@@ -920,7 +2212,8 @@
           "parameters": [
             "room_id",
             "before_seq",
-            "limit"
+            "limit",
+            "after_seq"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -990,7 +2283,7 @@
                   "type": "object"
                 },
                 "ChatEvent": {
-                  "description": "Viewer-agnostic monotonic room timeline event Tagged Envelope.",
+                  "description": "Monotonic event with an access-filtered payload on every read.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -1090,6 +2383,70 @@
                   "title": "ChatEvent",
                   "type": "object"
                 },
+                "Completion": {
+                  "properties": {
+                    "turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Turn Id"
+                    },
+                    "finished_at": {
+                      "title": "Finished At",
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "completed",
+                        "interrupted",
+                        "error"
+                      ],
+                      "title": "Result",
+                      "type": "string"
+                    },
+                    "publication": {
+                      "enum": [
+                        "unpublished",
+                        "posted",
+                        "no_reply",
+                        "not_required",
+                        "unknown"
+                      ],
+                      "title": "Publication",
+                      "type": "string"
+                    },
+                    "posted_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Posted Event Id"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "finished_at",
+                    "result",
+                    "publication"
+                  ],
+                  "title": "Completion",
+                  "type": "object"
+                },
                 "Delivery": {
                   "description": "Protocol-level routing receipt tracking delivery of a message to one Agent participant.",
                   "properties": {
@@ -1148,6 +2505,123 @@
                       "title": "Status",
                       "type": "string"
                     },
+                    "execution_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "running",
+                            "waiting_approval",
+                            "completed",
+                            "interrupted",
+                            "error",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Execution Status"
+                    },
+                    "reply_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply Event Id"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Allowed Actions",
+                      "type": "array"
+                    },
+                    "reason_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason Code"
+                    },
+                    "retry_after": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Retry After"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "completion": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Completion"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Turn Id"
+                    },
+                    "aap_epoch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Epoch"
+                    },
                     "error_code": {
                       "anyOf": [
                         {
@@ -1191,6 +2665,29 @@
                   "title": "Delivery",
                   "type": "object"
                 },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
+                  "type": "object"
+                },
                 "InteractionButtonOption": {
                   "description": "Single actionable button for inline approval or question cards.",
                   "properties": {
@@ -1218,6 +2715,37 @@
                       ],
                       "default": null,
                       "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
                     }
                   },
                   "required": [
@@ -1345,6 +2873,40 @@
                       ],
                       "default": null,
                       "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
                     }
                   },
                   "required": [
@@ -1366,28 +2928,35 @@
                       "type": "string"
                     },
                     "handle": {
+                      "default": "",
                       "title": "Handle",
                       "type": "string"
                     },
                     "display_name": {
+                      "default": "",
                       "title": "Display Name",
                       "type": "string"
                     },
                     "kind": {
-                      "enum": [
-                        "human",
-                        "agent",
-                        "system"
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ],
-                      "title": "Kind",
-                      "type": "string"
+                      "default": null,
+                      "title": "Kind"
                     }
                   },
                   "required": [
-                    "participant_id",
-                    "handle",
-                    "display_name",
-                    "kind"
+                    "participant_id"
                   ],
                   "title": "MentionPartPayload",
                   "type": "object"
@@ -1470,6 +3039,56 @@
                       ],
                       "title": "Sender Kind",
                       "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
                     },
                     "parts": {
                       "items": {
@@ -1823,6 +3442,18 @@
                   ],
                   "default": null,
                   "title": "Initial Agent Sessions"
+                },
+                "client_request_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Client Request Id"
                 }
               },
               "required": [
@@ -1836,7 +3467,8 @@
             "title",
             "kind",
             "busy_delivery_policy",
-            "initial_agent_sessions"
+            "initial_agent_sessions",
+            "client_request_id"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -1904,6 +3536,98 @@
                     "owner_user_id"
                   ],
                   "title": "AapSessionSubject",
+                  "type": "object"
+                },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
                   "type": "object"
                 },
                 "HumanSubject": {
@@ -1999,13 +3723,23 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
                   "type": "object"
                 },
                 "Participant": {
-                  "description": "Viewer-agnostic canonical participant entity safe to broadcast on room channels.",
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -2067,6 +3801,49 @@
                       ],
                       "default": null,
                       "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
                     },
                     "joined_at": {
                       "title": "Joined At",
@@ -2301,6 +4078,20 @@
                       "title": "Accessible Device Ids",
                       "type": "array"
                     },
+                    "editable_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Editable Participant Ids",
+                      "type": "array"
+                    },
+                    "interruptible_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Interruptible Participant Ids",
+                      "type": "array"
+                    },
                     "removable_participant_ids": {
                       "items": {
                         "type": "string"
@@ -2472,6 +4263,16 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
@@ -2688,6 +4489,23 @@
                   "default": false,
                   "title": "Reset Auto Hops",
                   "type": "boolean"
+                },
+                "nudge_policy": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Nudge Policy"
                 }
               },
               "required": [
@@ -2704,7 +4522,8 @@
             "busy_delivery_policy",
             "paused",
             "max_auto_hops",
-            "reset_auto_hops"
+            "reset_auto_hops",
+            "nudge_policy"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -2766,6 +4585,16 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
@@ -3006,6 +4835,18 @@
                   ],
                   "default": null,
                   "title": "Display Name"
+                },
+                "client_request_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Client Request Id"
                 }
               },
               "required": [
@@ -3022,7 +4863,8 @@
             "device_id",
             "session_id",
             "handle",
-            "display_name"
+            "display_name",
+            "client_request_id"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -3090,6 +4932,98 @@
                     "owner_user_id"
                   ],
                   "title": "AapSessionSubject",
+                  "type": "object"
+                },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
                   "type": "object"
                 },
                 "HumanSubject": {
@@ -3185,13 +5119,23 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
                   "type": "object"
                 },
                 "Participant": {
-                  "description": "Viewer-agnostic canonical participant entity safe to broadcast on room channels.",
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -3253,6 +5197,49 @@
                       ],
                       "default": null,
                       "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
                     },
                     "joined_at": {
                       "title": "Joined At",
@@ -3660,28 +5647,35 @@
                       "type": "string"
                     },
                     "handle": {
+                      "default": "",
                       "title": "Handle",
                       "type": "string"
                     },
                     "display_name": {
+                      "default": "",
                       "title": "Display Name",
                       "type": "string"
                     },
                     "kind": {
-                      "enum": [
-                        "human",
-                        "agent",
-                        "system"
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ],
-                      "title": "Kind",
-                      "type": "string"
+                      "default": null,
+                      "title": "Kind"
                     }
                   },
                   "required": [
-                    "participant_id",
-                    "handle",
-                    "display_name",
-                    "kind"
+                    "participant_id"
                   ],
                   "title": "MentionPartPayload",
                   "type": "object"
@@ -3886,6 +5880,18 @@
                   ],
                   "default": null,
                   "title": "Reply To Seq"
+                },
+                "source_delivery_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Source Delivery Id"
                 }
               },
               "required": [
@@ -3902,7 +5908,8 @@
             "parts",
             "client_msg_id",
             "busy_policy_override",
-            "reply_to_seq"
+            "reply_to_seq",
+            "source_delivery_id"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -3972,7 +5979,7 @@
                   "type": "object"
                 },
                 "ChatEvent": {
-                  "description": "Viewer-agnostic monotonic room timeline event Tagged Envelope.",
+                  "description": "Monotonic event with an access-filtered payload on every read.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -4072,6 +6079,70 @@
                   "title": "ChatEvent",
                   "type": "object"
                 },
+                "Completion": {
+                  "properties": {
+                    "turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Turn Id"
+                    },
+                    "finished_at": {
+                      "title": "Finished At",
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "completed",
+                        "interrupted",
+                        "error"
+                      ],
+                      "title": "Result",
+                      "type": "string"
+                    },
+                    "publication": {
+                      "enum": [
+                        "unpublished",
+                        "posted",
+                        "no_reply",
+                        "not_required",
+                        "unknown"
+                      ],
+                      "title": "Publication",
+                      "type": "string"
+                    },
+                    "posted_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Posted Event Id"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "finished_at",
+                    "result",
+                    "publication"
+                  ],
+                  "title": "Completion",
+                  "type": "object"
+                },
                 "Delivery": {
                   "description": "Protocol-level routing receipt tracking delivery of a message to one Agent participant.",
                   "properties": {
@@ -4130,6 +6201,123 @@
                       "title": "Status",
                       "type": "string"
                     },
+                    "execution_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "running",
+                            "waiting_approval",
+                            "completed",
+                            "interrupted",
+                            "error",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Execution Status"
+                    },
+                    "reply_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply Event Id"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Allowed Actions",
+                      "type": "array"
+                    },
+                    "reason_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason Code"
+                    },
+                    "retry_after": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Retry After"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "completion": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Completion"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Turn Id"
+                    },
+                    "aap_epoch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Epoch"
+                    },
                     "error_code": {
                       "anyOf": [
                         {
@@ -4173,6 +6361,29 @@
                   "title": "Delivery",
                   "type": "object"
                 },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
+                  "type": "object"
+                },
                 "InteractionButtonOption": {
                   "description": "Single actionable button for inline approval or question cards.",
                   "properties": {
@@ -4200,6 +6411,37 @@
                       ],
                       "default": null,
                       "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
                     }
                   },
                   "required": [
@@ -4327,6 +6569,40 @@
                       ],
                       "default": null,
                       "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
                     }
                   },
                   "required": [
@@ -4348,28 +6624,35 @@
                       "type": "string"
                     },
                     "handle": {
+                      "default": "",
                       "title": "Handle",
                       "type": "string"
                     },
                     "display_name": {
+                      "default": "",
                       "title": "Display Name",
                       "type": "string"
                     },
                     "kind": {
-                      "enum": [
-                        "human",
-                        "agent",
-                        "system"
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ],
-                      "title": "Kind",
-                      "type": "string"
+                      "default": null,
+                      "title": "Kind"
                     }
                   },
                   "required": [
-                    "participant_id",
-                    "handle",
-                    "display_name",
-                    "kind"
+                    "participant_id"
                   ],
                   "title": "MentionPartPayload",
                   "type": "object"
@@ -4452,6 +6735,56 @@
                       ],
                       "title": "Sender Kind",
                       "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
                     },
                     "parts": {
                       "items": {
@@ -4746,6 +7079,18 @@
                   ],
                   "default": null,
                   "title": "Busy Policy Override"
+                },
+                "expected_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Expected Version"
                 }
               },
               "required": [
@@ -4759,13 +7104,78 @@
           "parameters": [
             "room_id",
             "delivery_id",
-            "busy_policy_override"
+            "busy_policy_override",
+            "expected_version"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
             "qualname": "DeliveryResponse",
             "schema": {
               "$defs": {
+                "Completion": {
+                  "properties": {
+                    "turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Turn Id"
+                    },
+                    "finished_at": {
+                      "title": "Finished At",
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "completed",
+                        "interrupted",
+                        "error"
+                      ],
+                      "title": "Result",
+                      "type": "string"
+                    },
+                    "publication": {
+                      "enum": [
+                        "unpublished",
+                        "posted",
+                        "no_reply",
+                        "not_required",
+                        "unknown"
+                      ],
+                      "title": "Publication",
+                      "type": "string"
+                    },
+                    "posted_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Posted Event Id"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "finished_at",
+                    "result",
+                    "publication"
+                  ],
+                  "title": "Completion",
+                  "type": "object"
+                },
                 "Delivery": {
                   "description": "Protocol-level routing receipt tracking delivery of a message to one Agent participant.",
                   "properties": {
@@ -4823,6 +7233,123 @@
                       ],
                       "title": "Status",
                       "type": "string"
+                    },
+                    "execution_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "running",
+                            "waiting_approval",
+                            "completed",
+                            "interrupted",
+                            "error",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Execution Status"
+                    },
+                    "reply_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply Event Id"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Allowed Actions",
+                      "type": "array"
+                    },
+                    "reason_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason Code"
+                    },
+                    "retry_after": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Retry After"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "completion": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Completion"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Turn Id"
+                    },
+                    "aap_epoch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Epoch"
                     },
                     "error_code": {
                       "anyOf": [
@@ -4912,6 +7439,18 @@
                 "delivery_id": {
                   "title": "Delivery Id",
                   "type": "string"
+                },
+                "expected_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Expected Version"
                 }
               },
               "required": [
@@ -4924,13 +7463,78 @@
           },
           "parameters": [
             "room_id",
-            "delivery_id"
+            "delivery_id",
+            "expected_version"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
             "qualname": "DeliveryResponse",
             "schema": {
               "$defs": {
+                "Completion": {
+                  "properties": {
+                    "turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Turn Id"
+                    },
+                    "finished_at": {
+                      "title": "Finished At",
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "completed",
+                        "interrupted",
+                        "error"
+                      ],
+                      "title": "Result",
+                      "type": "string"
+                    },
+                    "publication": {
+                      "enum": [
+                        "unpublished",
+                        "posted",
+                        "no_reply",
+                        "not_required",
+                        "unknown"
+                      ],
+                      "title": "Publication",
+                      "type": "string"
+                    },
+                    "posted_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Posted Event Id"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "finished_at",
+                    "result",
+                    "publication"
+                  ],
+                  "title": "Completion",
+                  "type": "object"
+                },
                 "Delivery": {
                   "description": "Protocol-level routing receipt tracking delivery of a message to one Agent participant.",
                   "properties": {
@@ -4988,6 +7592,123 @@
                       ],
                       "title": "Status",
                       "type": "string"
+                    },
+                    "execution_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "running",
+                            "waiting_approval",
+                            "completed",
+                            "interrupted",
+                            "error",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Execution Status"
+                    },
+                    "reply_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply Event Id"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Allowed Actions",
+                      "type": "array"
+                    },
+                    "reason_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason Code"
+                    },
+                    "retry_after": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Retry After"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "completion": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Completion"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Turn Id"
+                    },
+                    "aap_epoch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Epoch"
                     },
                     "error_code": {
                       "anyOf": [
@@ -5093,6 +7814,18 @@
                   ],
                   "default": null,
                   "title": "Reason"
+                },
+                "expected_version": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Expected Version"
                 }
               },
               "required": [
@@ -5108,7 +7841,8 @@
             "room_id",
             "event_id",
             "option_id",
-            "reason"
+            "reason",
+            "expected_version"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -5178,7 +7912,7 @@
                   "type": "object"
                 },
                 "ChatEvent": {
-                  "description": "Viewer-agnostic monotonic room timeline event Tagged Envelope.",
+                  "description": "Monotonic event with an access-filtered payload on every read.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -5278,6 +8012,29 @@
                   "title": "ChatEvent",
                   "type": "object"
                 },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
+                  "type": "object"
+                },
                 "InteractionButtonOption": {
                   "description": "Single actionable button for inline approval or question cards.",
                   "properties": {
@@ -5305,6 +8062,37 @@
                       ],
                       "default": null,
                       "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
                     }
                   },
                   "required": [
@@ -5432,6 +8220,40 @@
                       ],
                       "default": null,
                       "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
                     }
                   },
                   "required": [
@@ -5453,28 +8275,35 @@
                       "type": "string"
                     },
                     "handle": {
+                      "default": "",
                       "title": "Handle",
                       "type": "string"
                     },
                     "display_name": {
+                      "default": "",
                       "title": "Display Name",
                       "type": "string"
                     },
                     "kind": {
-                      "enum": [
-                        "human",
-                        "agent",
-                        "system"
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ],
-                      "title": "Kind",
-                      "type": "string"
+                      "default": null,
+                      "title": "Kind"
                     }
                   },
                   "required": [
-                    "participant_id",
-                    "handle",
-                    "display_name",
-                    "kind"
+                    "participant_id"
                   ],
                   "title": "MentionPartPayload",
                   "type": "object"
@@ -5557,6 +8386,56 @@
                       ],
                       "title": "Sender Kind",
                       "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
                     },
                     "parts": {
                       "items": {
@@ -6264,6 +9143,45 @@
             "module": "aa_control.core.chat_models",
             "qualname": "RoomInvitePreviewResponse",
             "schema": {
+              "$defs": {
+                "Eligibility": {
+                  "properties": {
+                    "allowed": {
+                      "title": "Allowed",
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason"
+                    },
+                    "existing_room_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Existing Room Id"
+                    }
+                  },
+                  "required": [
+                    "allowed"
+                  ],
+                  "title": "Eligibility",
+                  "type": "object"
+                }
+              },
               "description": "Authenticated preview returned by ``preview_invite`` prior to joining a room.",
               "properties": {
                 "invite_id": {
@@ -6311,6 +9229,22 @@
                 "already_member": {
                   "default": false,
                   "title": "Already Member",
+                  "type": "boolean"
+                },
+                "eligibility": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Eligibility"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "full_history": {
+                  "default": true,
+                  "title": "Full History",
                   "type": "boolean"
                 }
               },
@@ -6433,6 +9367,98 @@
                   "title": "AapSessionSubject",
                   "type": "object"
                 },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
+                  "type": "object"
+                },
                 "HumanSubject": {
                   "description": "Identity metadata for a human room participant.",
                   "properties": {
@@ -6526,13 +9552,23 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
                   "type": "object"
                 },
                 "Participant": {
-                  "description": "Viewer-agnostic canonical participant entity safe to broadcast on room channels.",
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -6594,6 +9630,49 @@
                       ],
                       "default": null,
                       "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
                     },
                     "joined_at": {
                       "title": "Joined At",
@@ -6828,6 +9907,20 @@
                       "title": "Accessible Device Ids",
                       "type": "array"
                     },
+                    "editable_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Editable Participant Ids",
+                      "type": "array"
+                    },
+                    "interruptible_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Interruptible Participant Ids",
+                      "type": "array"
+                    },
                     "removable_participant_ids": {
                       "items": {
                         "type": "string"
@@ -6973,6 +10066,16 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
@@ -7386,6 +10489,98 @@
                   "title": "AapSessionSubject",
                   "type": "object"
                 },
+                "ActivityDetail": {
+                  "properties": {
+                    "phase": {
+                      "enum": [
+                        "running",
+                        "tool",
+                        "steps",
+                        "waiting_approval"
+                      ],
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "tool_kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "read",
+                            "edit",
+                            "write",
+                            "delete",
+                            "execute",
+                            "search",
+                            "fetch",
+                            "mcp",
+                            "other"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Kind"
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Total"
+                    },
+                    "started_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Started At"
+                    },
+                    "updated_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Updated At"
+                    }
+                  },
+                  "required": [
+                    "phase"
+                  ],
+                  "title": "ActivityDetail",
+                  "type": "object"
+                },
                 "AttachmentPartPayload": {
                   "description": "Cloud Drive or path attachment metadata.",
                   "properties": {
@@ -7449,7 +10644,7 @@
                   "type": "object"
                 },
                 "ChatEvent": {
-                  "description": "Viewer-agnostic monotonic room timeline event Tagged Envelope.",
+                  "description": "Monotonic event with an access-filtered payload on every read.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -7549,6 +10744,70 @@
                   "title": "ChatEvent",
                   "type": "object"
                 },
+                "Completion": {
+                  "properties": {
+                    "turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Turn Id"
+                    },
+                    "finished_at": {
+                      "title": "Finished At",
+                      "type": "string"
+                    },
+                    "result": {
+                      "enum": [
+                        "completed",
+                        "interrupted",
+                        "error"
+                      ],
+                      "title": "Result",
+                      "type": "string"
+                    },
+                    "publication": {
+                      "enum": [
+                        "unpublished",
+                        "posted",
+                        "no_reply",
+                        "not_required",
+                        "unknown"
+                      ],
+                      "title": "Publication",
+                      "type": "string"
+                    },
+                    "posted_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Posted Event Id"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "finished_at",
+                    "result",
+                    "publication"
+                  ],
+                  "title": "Completion",
+                  "type": "object"
+                },
                 "Delivery": {
                   "description": "Protocol-level routing receipt tracking delivery of a message to one Agent participant.",
                   "properties": {
@@ -7607,6 +10866,123 @@
                       "title": "Status",
                       "type": "string"
                     },
+                    "execution_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "pending",
+                            "queued",
+                            "running",
+                            "waiting_approval",
+                            "completed",
+                            "interrupted",
+                            "error",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Execution Status"
+                    },
+                    "reply_event_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply Event Id"
+                    },
+                    "allowed_actions": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Allowed Actions",
+                      "type": "array"
+                    },
+                    "reason_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reason Code"
+                    },
+                    "retry_after": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Retry After"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "completion": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Completion"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "aap_turn_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Turn Id"
+                    },
+                    "aap_epoch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Aap Epoch"
+                    },
                     "error_code": {
                       "anyOf": [
                         {
@@ -7648,6 +11024,29 @@
                     "updated_at"
                   ],
                   "title": "Delivery",
+                  "type": "object"
+                },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
                   "type": "object"
                 },
                 "HumanSubject": {
@@ -7715,6 +11114,37 @@
                       ],
                       "default": null,
                       "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
                     }
                   },
                   "required": [
@@ -7842,6 +11272,40 @@
                       ],
                       "default": null,
                       "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
                     }
                   },
                   "required": [
@@ -7863,28 +11327,35 @@
                       "type": "string"
                     },
                     "handle": {
+                      "default": "",
                       "title": "Handle",
                       "type": "string"
                     },
                     "display_name": {
+                      "default": "",
                       "title": "Display Name",
                       "type": "string"
                     },
                     "kind": {
-                      "enum": [
-                        "human",
-                        "agent",
-                        "system"
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
                       ],
-                      "title": "Kind",
-                      "type": "string"
+                      "default": null,
+                      "title": "Kind"
                     }
                   },
                   "required": [
-                    "participant_id",
-                    "handle",
-                    "display_name",
-                    "kind"
+                    "participant_id"
                   ],
                   "title": "MentionPartPayload",
                   "type": "object"
@@ -7967,6 +11438,56 @@
                       ],
                       "title": "Sender Kind",
                       "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
                     },
                     "parts": {
                       "items": {
@@ -8107,13 +11628,23 @@
                       "default": 0,
                       "title": "Current Auto Hops",
                       "type": "integer"
+                    },
+                    "nudge_policy": {
+                      "default": "manual",
+                      "enum": [
+                        "manual",
+                        "once",
+                        "off"
+                      ],
+                      "title": "Nudge Policy",
+                      "type": "string"
                     }
                   },
                   "title": "OrchestrationConfig",
                   "type": "object"
                 },
                 "Participant": {
-                  "description": "Viewer-agnostic canonical participant entity safe to broadcast on room channels.",
+                  "description": "Per-viewer participant projection. Never publish on a shared channel.",
                   "properties": {
                     "id": {
                       "title": "Id",
@@ -8175,6 +11706,49 @@
                       ],
                       "default": null,
                       "title": "Activity Updated At"
+                    },
+                    "activity_detail": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ActivityDetail"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "activity_revision": {
+                      "default": 0,
+                      "title": "Activity Revision",
+                      "type": "integer"
+                    },
+                    "can_preview": {
+                      "default": false,
+                      "title": "Can Preview",
+                      "type": "boolean"
+                    },
+                    "can_open_session": {
+                      "default": false,
+                      "title": "Can Open Session",
+                      "type": "boolean"
+                    },
+                    "can_forward": {
+                      "default": false,
+                      "title": "Can Forward",
+                      "type": "boolean"
+                    },
+                    "agent_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Agent Label"
                     },
                     "joined_at": {
                       "title": "Joined At",
@@ -8589,6 +12163,20 @@
                         "type": "string"
                       },
                       "title": "Accessible Device Ids",
+                      "type": "array"
+                    },
+                    "editable_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Editable Participant Ids",
+                      "type": "array"
+                    },
+                    "interruptible_participant_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Interruptible Participant Ids",
                       "type": "array"
                     },
                     "removable_participant_ids": {

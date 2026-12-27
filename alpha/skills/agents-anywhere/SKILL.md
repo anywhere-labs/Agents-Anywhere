@@ -67,6 +67,9 @@ EOF
 *(Use `--max-chars 50000 --role assistant` if a long assistant reply is truncated; use `--before-turn <seq>` to paginate older turns.)*
 
 ### 4. Cloud Collaboration Groups (Human + AI Rooms)
+
+Use the command named in the group prompt (`orches-alpha` on Alpha, `orches` on release) for all calls. For a public reply, use the supplied `--as` alias, `--reply-to-seq` and `--reply-to-delivery-id`. MCP callers pass `in_reply_to_delivery_ids`. Check the recipient by ID when nicknames match. Share only the answer intended for the whole group, including future members. Keep private context and tool details local.
+
 ```bash
 orches group ls [--archived]
 orches group status g1

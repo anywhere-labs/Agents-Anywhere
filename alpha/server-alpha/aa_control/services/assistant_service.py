@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
@@ -170,6 +170,10 @@ class AssistantService:
         self._redis = redis_store
         self._tokens_client = tokens_client
         self._drive = drive_service
+        self._on_pin_changed: Callable[[str], Awaitable[None]] | None = None
+
+    def set_on_pin_changed(self, callback: Callable[[str], Awaitable[None]]) -> None:
+        self._on_pin_changed = callback
 
     @property
     def sse_heartbeat_seconds(self) -> float:
@@ -431,6 +435,8 @@ class AssistantService:
                     f"key envelope already exists at key_version={row.key_version}; pass expected_version to rotate",
                     code="key_version_conflict",
                 )
+            if self._on_pin_changed:
+                await self._on_pin_changed(user_id)
             action = "assistant.encryption_enable"
         else:
             updated = await self._repo.rotate_assistant_key_envelope(
@@ -512,6 +518,8 @@ class AssistantService:
             user_id=user_id,
             new_envelope=new_env_dict,
         )
+        if self._on_pin_changed:
+            await self._on_pin_changed(user_id)
         wiped_drive_files = 0
         if req.wipe_drive_vfs and self._drive is not None:
             wiped_drive_files = await self._drive.purge_account_dek_files(

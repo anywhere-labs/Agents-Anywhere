@@ -95,6 +95,7 @@ export const VALUE_FLAGS = new Set([
   "before-seq",
   "as",
   "reply-to-seq",
+  "reply-to-delivery-id",
   "input",
   "target",
   "dir",
@@ -428,7 +429,7 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "  members [group] [--json]                            List @handles, roles, devices, agents, cwds & activities",
         "  read [group] [--after-seq N] [--before-seq N] [-n LIMIT] [--json]",
         "                                                      Read uncollapsed atomic events (messages, private_chat notices, approvals, system)",
-        "  post [group] [text | -] [--text TEXT | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--client-msg-id KEY] [--json]",
+        "  post [group] [text | -] [--text TEXT | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--reply-to-delivery-id ID] [--client-msg-id KEY] [--json]",
         "                                                      Post a message as yourself or as an authorized Agent @handle",
         "",
         "Group addressing ([group] is optional and falls back to AA_GROUP_ID or the last group):",
@@ -446,7 +447,7 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "  @reviewer PR is ready for review.",
         "  EOF",
         "",
-      ].join("\n");
+      ].join("\n").replace(/\borches (?=group|login)/g, profile.cliCommandNames[0]+" ");
     case "files":
       return [
         "Usage: orches files <subcommand> [args...]",

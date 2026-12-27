@@ -179,7 +179,7 @@ export class SessionInteractionWatcher {
       let yieldedAny = false;
       try {
         for await (const ev of handler.watchSession(
-          { session_id: childSessionId, max_turns: 0, include_commands: false },
+          { session_id: childSessionId, max_turns: 1, include_commands: false },
           { signal: ac.signal },
         )) {
           if (ac.signal.aborted || this.tracked.get(composite) !== entry) return;

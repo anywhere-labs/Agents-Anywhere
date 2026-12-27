@@ -15,11 +15,13 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 CHAT_SERVICE_NAME = "aa.chat.v1.Chat"
 
 CLIENT_CHAT_METHODS: tuple[str, ...] = (
+    "get_eligibility",
+    "update_participant",
     "list_rooms",
     "get_room",
     "list_events",
@@ -45,6 +47,7 @@ CLIENT_CHAT_METHODS: tuple[str, ...] = (
 )
 
 DEVICE_CHAT_METHODS: tuple[str, ...] = (
+    "report_agent_activity",
     "list_tracked_sessions",
     "report_private_chat_activity",
 )
@@ -63,6 +66,8 @@ ERR_DEVICE_OFFLINE = "aa.chat.v1.device_offline"
 ERR_INTERRUPT_HUMAN_ONLY = "aa.chat.v1.interrupt_human_only"
 ERR_INTERACTION_NOT_INLINE = "aa.chat.v1.interaction_not_inline"
 ERR_INTERACTION_CLOSED = "aa.chat.v1.interaction_closed"
+ERR_INVITE_EMAIL_MISMATCH = "aa.chat.v1.invite_email_mismatch"
+ERR_CONNECTOR_UPGRADE_REQUIRED = "aa.chat.v1.connector_upgrade_required"
 ERR_INVITE_INVALID = "aa.chat.v1.invite_invalid"
 ERR_HANDLE_TAKEN = "aa.chat.v1.handle_taken"
 ERR_ROOM_PAUSED = "aa.chat.v1.room_paused"
@@ -140,6 +145,52 @@ PrivateChatActorRole = Literal["owner", "collaborator"]
 # ---------------------------------------------------------------------------
 
 
+NudgePolicy = Literal["manual", "once", "off"]
+ActivityPhase = Literal["running", "waiting_approval", "completed", "interrupted", "error"]
+ExecutionStatus = Literal[
+    "pending",
+    "queued",
+    "running",
+    "waiting_approval",
+    "completed",
+    "interrupted",
+    "error",
+    "unknown",
+]
+ToolKind = Literal["read", "edit", "write", "delete", "execute", "search", "fetch", "mcp", "other"]
+ERR_PIN = "aa.chat.v1.sync_pin_unsupported"
+
+
+class Eligibility(BaseModel):
+    allowed: bool
+    reason: str | None = None
+    existing_room_id: str | None = None
+
+
+class ActivityDetail(BaseModel):
+    phase: Literal["running", "tool", "steps", "waiting_approval"]
+    tool_kind: ToolKind | None = None
+    step: int | None = Field(default=None, ge=0)
+    total: int | None = Field(default=None, ge=0)
+    started_at: str | None = None
+    updated_at: str | None = None
+
+
+class Completion(BaseModel):
+    turn_id: str | None = None
+    finished_at: str
+    result: Literal["completed", "interrupted", "error"]
+    publication: Literal["unpublished", "posted", "no_reply", "not_required", "unknown"]
+    posted_event_id: str | None = None
+    version: int = 1
+
+
+class ForwardedFrom(BaseModel):
+    source_delivery_id: str
+    participant_id: str
+    display_name: str
+
+
 class OrchestrationConfig(BaseModel):
     """First-class optional group orchestration policy and runtime hop counters."""
 
@@ -149,6 +200,7 @@ class OrchestrationConfig(BaseModel):
     pause_reason: PauseReason | None = None
     max_auto_hops: int = 20
     current_auto_hops: int = 0
+    nudge_policy: NudgePolicy = "manual"
 
 
 class Room(BaseModel):
@@ -205,7 +257,7 @@ class ParticipantSubject(BaseModel):
 
 
 class Participant(BaseModel):
-    """Viewer-agnostic canonical participant entity safe to broadcast on room channels."""
+    """Per-viewer participant projection. Never publish on a shared channel."""
 
     id: str
     room_id: str
@@ -216,6 +268,12 @@ class Participant(BaseModel):
     subject: ParticipantSubject
     activity: ParticipantActivity = "idle"
     activity_updated_at: str | None = None
+    activity_detail: ActivityDetail | None = None
+    activity_revision: int = 0
+    can_preview: bool = False
+    can_open_session: bool = False
+    can_forward: bool = False
+    agent_label: str | None = None
     joined_at: str
     removed_at: str | None = None
 
@@ -228,6 +286,8 @@ class ViewerRoomCapabilities(BaseModel):
     can_manage_room: bool
     can_toggle_pause: bool
     accessible_device_ids: list[str] = Field(default_factory=list)
+    editable_participant_ids: list[str] = Field(default_factory=list)
+    interruptible_participant_ids: list[str] = Field(default_factory=list)
     removable_participant_ids: list[str] = Field(default_factory=list)
 
 
@@ -246,9 +306,9 @@ class MentionPartPayload(BaseModel):
     """Structured @mention targeting a room participant."""
 
     participant_id: str
-    handle: str
-    display_name: str
-    kind: ParticipantKind
+    handle: str = ""
+    display_name: str = ""
+    kind: ParticipantKind | None = None
 
 
 class ResourceRefPartPayload(BaseModel):
@@ -283,12 +343,26 @@ class MessagePart(BaseModel):
     resource_ref: ResourceRefPartPayload | None = None
     attachment: AttachmentPartPayload | None = None
 
+    @model_validator(mode="after")
+    def check_slots(self):
+        if [
+            slot
+            for slot in ("text", "mention", "attachment", "resource_ref")
+            if getattr(self, slot) is not None
+        ] != [self.type]:
+            raise ValueError("expected exactly the tagged message part")
+        return self
+
 
 class MessagePayload(BaseModel):
     """Structured chat message payload."""
 
     sender_participant_id: str
     sender_kind: SenderKind
+    sender_display_name: str | None = None
+    forwarded_from: ForwardedFrom | None = None
+    source_delivery_id: str | None = None
+    in_reply_to_delivery_ids: list[str] | None = None
     parts: list[MessagePart] = Field(default_factory=list)
     preview_text: str
     reply_to_seq: int | None = None
@@ -312,6 +386,8 @@ class InteractionButtonOption(BaseModel):
     id: str
     label: str
     style: InteractionOptionStyle | None = None
+    tone: Literal["default", "accent", "warning", "danger", "success"] | None = None
+    confirm: str | None = None
 
 
 class InteractionPayload(BaseModel):
@@ -332,6 +408,19 @@ class InteractionPayload(BaseModel):
     resolved_by_display_name: str | None = None
     resolved_option_label: str | None = None
     resolved_at: str | None = None
+    delivery_id: str | None = None
+    can_answer: bool = False
+    version: int = 1
+    expires_at: str | None = None
+
+
+class ActivityInteraction(BaseModel):
+    interaction_id: str
+    role: InteractionRole
+    title: str
+    summary: str | None = None
+    options: list[InteractionButtonOption] = Field(default_factory=list)
+    expires_at: str | None = None
 
 
 class SystemPayload(BaseModel):
@@ -343,7 +432,7 @@ class SystemPayload(BaseModel):
 
 
 class ChatEvent(BaseModel):
-    """Viewer-agnostic monotonic room timeline event Tagged Envelope."""
+    """Monotonic event with an access-filtered payload on every read."""
 
     id: str
     room_id: str
@@ -374,6 +463,16 @@ class Delivery(BaseModel):
     role: DeliveryRole
     requested_policy: BusyDeliveryPolicy
     status: DeliveryStatus
+    execution_status: ExecutionStatus | None = None
+    reply_event_id: str | None = None
+    allowed_actions: list[str] = Field(default_factory=list)
+    reason_code: str | None = None
+    retry_after: str | None = None
+    expires_at: str | None = None
+    version: int = 1
+    completion: Completion | None = None
+    aap_turn_id: str | None = None
+    aap_epoch: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     updated_at: str
@@ -516,6 +615,8 @@ class RoomInvitePreviewResponse(BaseModel):
     invitee_email: str | None = None
     expires_at: str
     already_member: bool = False
+    eligibility: Eligibility | None = None
+    full_history: bool = True
 
 
 class TrackedSessionsResponse(BaseModel):

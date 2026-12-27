@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 
 from meshcall import get_service_warnings
@@ -18,8 +19,11 @@ def _imports(path: Path) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            modules.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            package = ".".join(path.parent.relative_to(PACKAGE_ROOT.parent).parts)
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            modules.add(base)
+            modules.update(f"{base}.{alias.name}" for alias in node.names)
     return modules
 
 
@@ -35,32 +39,56 @@ def _violations(layer: str, forbidden: tuple[str, ...]) -> list[str]:
 
 
 def test_core_does_not_depend_on_outer_layers() -> None:
-    assert _violations(
-        "core",
-        (
-            "aa_control.api",
-            "aa_control.rpc",
-            "aa_control.infra",
-            "aa_control.services",
-            "fastapi",
-            "starlette",
-            "sqlalchemy",
-            "redis",
-            "meshcall",
-        ),
-    ) == []
+    assert (
+        _violations(
+            "core",
+            (
+                "aa_control.api",
+                "aa_control.rpc",
+                "aa_control.infra",
+                "aa_control.services",
+                "fastapi",
+                "starlette",
+                "sqlalchemy",
+                "redis",
+                "meshcall",
+            ),
+        )
+        == []
+    )
 
 
 def test_services_do_not_depend_on_fastapi_or_api() -> None:
-    assert _violations(
-        "services",
-        (
-            "aa_control.api",
-            "aa_control.rpc",
-            "fastapi",
-            "starlette",
-        ),
-    ) == []
+    assert (
+        _violations(
+            "services",
+            (
+                "aa_control.api",
+                "aa_control.rpc",
+                "fastapi",
+                "starlette",
+            ),
+        )
+        == []
+    )
+
+
+def test_chat_application_has_no_transport_or_database_imports() -> None:
+    assert (
+        _violations(
+            "services/chat",
+            (
+                "aa_control.infra",
+                "sqlalchemy",
+                "redis",
+                "meshcall",
+                "aa_control.api",
+                "aa_control.rpc",
+                "fastapi",
+            ),
+        )
+        == []
+    )
 
 
 def test_meshcall_control_service_has_zero_strict_warnings() -> None:
@@ -95,7 +123,9 @@ LEGACY_FILE_CEILINGS: dict[str, int] = {
 
 def test_no_new_mega_files_and_legacy_ratchet_ceilings() -> None:
     py_files = sorted(PACKAGE_ROOT.rglob("*.py"))
-    assert len(py_files) > 30, f"expected > 30 Python source files under {PACKAGE_ROOT}, got {len(py_files)}"
+    assert len(py_files) > 30, (
+        f"expected > 30 Python source files under {PACKAGE_ROOT}, got {len(py_files)}"
+    )
 
     violations: list[str] = []
     for path in py_files:
