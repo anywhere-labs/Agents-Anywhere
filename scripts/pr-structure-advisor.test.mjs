@@ -72,6 +72,7 @@ test("isAnalyzableSourceFile includes target extensions and ignores generated/te
     "connector-v3/generated/aa-v3-connector.ts",
     "ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/ControlClient.swift",
     "vendor/aap/something.ts",
+    "alpha/vendor/aap/something.ts",
     "ios-v3/Vendor/meshcall-swift/Sources/MeshCall/Client.swift",
     "_deprecated/v2/legacy.ts",
     "connector-v3/_deprecated/old.ts",

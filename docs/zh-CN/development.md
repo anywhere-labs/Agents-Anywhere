@@ -66,10 +66,10 @@ docker compose -f docker/docker-compose.local.yml exec postgres \
    ./ios-v3/scripts/sync-contracts.sh
    ./android-v3/scripts/sync-contracts.sh
    ```
-2. **同步上游 AAP（`vendor/aap/`，6 个 tarball）**：
+2. **同步与构建上游 AAP Submodule（`vendor/aap` / `alpha/vendor/aap`）**：
    ```bash
-   ./scripts/sync-vendor-aap.sh /path/to/anywhere-agent-protocol
-   ./scripts/verify-vendor-aap.sh
+   git submodule update --init --recursive
+   node scripts/build-aap.mjs all
    ```
 3. **修改 `orches-cli` 或 Agent Skill（`skills/agents-anywhere/`）**：
    ```bash

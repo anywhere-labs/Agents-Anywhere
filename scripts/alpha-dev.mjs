@@ -64,6 +64,13 @@ function corepackCommand() {
   return process.platform === "win32" ? "corepack.cmd" : "corepack";
 }
 
+function ensureAlphaAapBuilt({ webOnly = false } = {}) {
+  const script = path.join(REPO_ROOT, "scripts", "build-aap.mjs");
+  if (!fs.existsSync(script)) return;
+  const args = [script, "alpha", ...(webOnly ? ["--web-only"] : [])];
+  runSyncOrFail(process.execPath, args, { cwd: REPO_ROOT, env: cleanBaseEnv() });
+}
+
 function runSyncOrFail(cmd, args, options = {}) {
   log(`$ ${cmd} ${args.join(" ")}  (cwd: ${path.relative(REPO_ROOT, options.cwd ?? REPO_ROOT) || "."})`);
   const res = spawnSync(cmd, args, {
@@ -155,6 +162,7 @@ function runConnector(args) {
     AA_LOCAL_MCP_PORT: process.env.AA_ALPHA_LOCAL_MCP_PORT || ALPHA_LOCAL_MCP_PORT,
   });
 
+  ensureAlphaAapBuilt();
   if (!fs.existsSync(path.join(dir, "node_modules"))) {
     runSyncOrFail(corepackCommand(), ["yarn", "install"], { cwd: dir, env });
   }
@@ -178,6 +186,7 @@ function runDesktop(args) {
       process.env.AA_CODEX_BRIDGE_SRC || path.join(REPO_ROOT, "alpha", "codex-bridge-alpha"),
   });
 
+  ensureAlphaAapBuilt();
   if (!fs.existsSync(path.join(dir, "node_modules"))) {
     runSyncOrFail(corepackCommand(), ["yarn", "install"], { cwd: dir, env });
   }
@@ -193,6 +202,7 @@ function runWeb(args) {
     PORT: port,
   });
 
+  ensureAlphaAapBuilt({ webOnly: true });
   if (!fs.existsSync(path.join(dir, "node_modules"))) {
     runSyncOrFail(corepackCommand(), ["yarn", "install"], { cwd: dir, env });
   }
@@ -250,6 +260,7 @@ function runOrches(args) {
     AA_CHANNEL: "alpha",
     AA_CONNECTOR_DATA_DIR: process.env.AA_ALPHA_CONNECTOR_DATA_DIR || ALPHA_CONNECTOR_DATA_DIR,
   });
+  ensureAlphaAapBuilt();
   if (!fs.existsSync(path.join(dir, "node_modules"))) {
     runSyncOrFail(corepackCommand(), ["yarn", "install"], { cwd: dir, env });
   }

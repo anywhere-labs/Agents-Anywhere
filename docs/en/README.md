@@ -32,7 +32,7 @@ This documentation suite is written for **experienced developers and AI coding a
 | `android-v3/` | Native Kotlin / Jetpack Compose Liquid Glass app (Android 10+ / `:core`) | [android-v3/README.md](../../android-v3/README.md) · [AGENTS.md](../../android-v3/AGENTS.md) |
 | `orches-cli/` | Zero-dependency Go orchestration CLI (5 ms loopback hot path, short handles, idempotent sends) | [orches-cli/README.md](../../orches-cli/README.md) · [AGENTS.md](../../orches-cli/AGENTS.md) |
 | `contracts/aa-v3/` | 6 cross-stack SSOT JSON contracts & deterministic test vectors | [contracts/aa-v3/README.md](../../contracts/aa-v3/README.md) |
-| `vendor/aap/` | 6 vendored upstream AAP / adapter tarballs (source in `anywhere-agent-protocol`) | [vendor/aap/README.md](../../vendor/aap/README.md) |
+| `vendor/aap/` & `alpha/vendor/aap/` | Independent Stable & Alpha upstream AAP / adapter Git Submodules (built via `scripts/build-aap.mjs`) | [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) |
 | External repos | Open Agent Protocol / DeepSeek Harness bridge plugin | [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) · [`dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge) |
 <!-- /aa:block -->
 

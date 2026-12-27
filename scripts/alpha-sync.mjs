@@ -69,8 +69,8 @@ export const PROTECTED_IDENTITY_FILES = Object.freeze({
 });
 
 /**
- * Package manifests whose ONLY Alpha-specific transform is `"file:../vendor/aap/"` <-> `"file:../../vendor/aap/"`.
- * Skipped by default on promote/pull; can be safely merged with `--allow-deps`.
+ * Package manifests guarded behind `--allow-deps` on promote/pull so dependency bumps are deliberate.
+ * Both Stable and Alpha now point to their own channel-local AAP submodule (`file:../vendor/aap/<pkg-dir>`).
  */
 export const VENDOR_PATH_PACKAGE_MODULES = Object.freeze(new Set(["connector", "web"]));
 
@@ -82,7 +82,13 @@ export const ALPHA_ONLY_PATHS = Object.freeze([
   "alpha/README.md",
   "alpha/.alpha-sync-manifest.json",
   "alpha/docker/",
+  "alpha/vendor/",
 ]);
+
+export const REQUIRED_AAP_SUBMODULES = Object.freeze({
+  stable: "vendor/aap",
+  alpha: "alpha/vendor/aap",
+});
 
 export const ALPHA_IDENTITY_TOKENS = Object.freeze([
   "com.agentsanywhere.app.alpha",
@@ -555,12 +561,114 @@ function parseKeyValueMap(content, commentPrefixes) {
   return map;
 }
 
+/**
+ * Both Stable (`connector-v3`, `web-v3`) and Alpha (`alpha/connector-alpha`, `alpha/web-alpha`)
+ * use channel-local submodule paths (`file:../vendor/aap/<pkg-dir>`). Normalize any legacy
+ * `file:../../vendor/aap/` references to `file:../vendor/aap/`.
+ */
 export function rewriteVendorPathsToAlpha(content) {
-  return content.replaceAll("file:../vendor/aap/", "file:../../vendor/aap/");
+  return content.replaceAll("file:../../vendor/aap/", "file:../vendor/aap/");
 }
 
 export function rewriteVendorPathsToStable(content) {
   return content.replaceAll("file:../../vendor/aap/", "file:../vendor/aap/");
+}
+
+export function parseGitmodules(content) {
+  const entries = [];
+  let current = null;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const sectionMatch = /^\[submodule\s+"([^"]+)"\]$/i.exec(line);
+    if (sectionMatch) {
+      current = { name: sectionMatch[1], path: null, url: null };
+      entries.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const val = line.slice(eq + 1).trim();
+    if (key === "path") current.path = toPosix(val).replace(/\/+$/u, "");
+    if (key === "url") current.url = val;
+  }
+  return entries;
+}
+
+function readSubmoduleGitlinkSha(repoRoot, relPath) {
+  if (isGitRepo(repoRoot)) {
+    const staged = tryGit(repoRoot, ["ls-files", "--stage", "--", relPath]);
+    if (staged.status === 0) {
+      for (const line of String(staged.stdout).trim().split(/\r?\n/)) {
+        const m = /^160000\s+([0-9a-f]{40,64})\s+\d+\t(.+)$/u.exec(line);
+        if (m && toPosix(m[2]) === relPath) return m[1];
+      }
+    }
+  }
+  const subDir = path.join(repoRoot, ...relPath.split("/"));
+  if (fs.existsSync(subDir)) {
+    const head = tryGit(subDir, ["rev-parse", "HEAD"]);
+    if (head.status === 0) {
+      const sha = String(head.stdout).trim();
+      if (/^[0-9a-f]{40,64}$/iu.test(sha)) return sha;
+    }
+  }
+  return null;
+}
+
+function validateAapDependencyManifest(rel, content, { requireAdapters }, errors) {
+  if (content.includes("file:../../vendor/aap/")) {
+    errors.push(
+      `${rel}: legacy cross-channel path "file:../../vendor/aap/" is forbidden (must use channel-local "file:../vendor/aap/<pkg-dir>")`,
+    );
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(content);
+  } catch (err) {
+    errors.push(`${rel}: invalid JSON (${err.message})`);
+    return;
+  }
+
+  const checkMap = (map, sectionName) => {
+    if (!map || typeof map !== "object") return;
+    for (const [depName, spec] of Object.entries(map)) {
+      if (typeof spec !== "string") continue;
+      if (spec.includes("vendor/aap/") && spec.includes(".tgz")) {
+        errors.push(
+          `${rel}: ${sectionName}.${depName} still references legacy tarball "${spec}" (must use submodule directory "file:../vendor/aap/<pkg-dir>")`,
+        );
+      }
+      if (depName === "@anywhere-labs/aap" && spec !== "file:../vendor/aap/packages/aap-ts") {
+        errors.push(
+          `${rel}: ${sectionName}["@anywhere-labs/aap"] must be "file:../vendor/aap/packages/aap-ts", found ${JSON.stringify(spec)}`,
+        );
+      }
+      if (depName.startsWith("@anywhere-labs/aap-adapter-")) {
+        const expectedSuffix = depName.slice("@anywhere-labs/aap-adapter-".length);
+        const expected = `file:../vendor/aap/adapters/${expectedSuffix}`;
+        if (spec !== expected) {
+          errors.push(
+            `${rel}: ${sectionName}[${JSON.stringify(depName)}] must be ${JSON.stringify(expected)}, found ${JSON.stringify(spec)}`,
+          );
+        }
+      }
+    }
+  };
+
+  checkMap(pkg.dependencies, "dependencies");
+  checkMap(pkg.resolutions, "resolutions");
+
+  if (!pkg.dependencies?.["@anywhere-labs/aap"]) {
+    errors.push(`${rel}: missing required dependency "@anywhere-labs/aap": "file:../vendor/aap/packages/aap-ts"`);
+  }
+  if (requireAdapters && pkg.resolutions && pkg.resolutions["@anywhere-labs/aap"] !== "file:../vendor/aap/packages/aap-ts") {
+    errors.push(
+      `${rel}: resolutions["@anywhere-labs/aap"] must be "file:../vendor/aap/packages/aap-ts", found ${JSON.stringify(pkg.resolutions["@anywhere-labs/aap"])}`,
+    );
+  }
 }
 
 /**
@@ -1056,7 +1164,7 @@ function syncDirection({
                 module: modName,
                 relPath: protRel,
                 reason: "protected-deps-hint",
-                message: `Skipped ${MODULE_MAP[modName].alpha}/${protRel} (pass --allow-deps to safely sync dependency changes with vendor/aap path rewrite).`,
+                message: `Skipped ${MODULE_MAP[modName].alpha}/${protRel} (pass --allow-deps to safely sync dependency changes while preserving channel-local vendor/aap submodule paths).`,
               });
             }
           }
@@ -1204,6 +1312,31 @@ function syncDirection({
           });
         }
       }
+    }
+  }
+
+  // Surface an explicit reminder when Stable (`vendor/aap`) and Alpha (`alpha/vendor/aap`) submodules
+  // point to different commits during promote/pull on AAP-consuming modules. Gitlinks are intentionally
+  // locked per channel and never blindly overwritten by alpha-sync.
+  const touchesAapModule =
+    targetModules.includes("connector") || targetModules.includes("web") || targetModules.includes("desktop");
+  if (touchesAapModule && (!filter || filter.relPath === "package.json")) {
+    const stableAapSha = readSubmoduleGitlinkSha(repoRoot, REQUIRED_AAP_SUBMODULES.stable);
+    const alphaAapSha = readSubmoduleGitlinkSha(repoRoot, REQUIRED_AAP_SUBMODULES.alpha);
+    if (stableAapSha && alphaAapSha && stableAapSha !== alphaAapSha) {
+      const targetSubmodule =
+        direction === "promote" ? REQUIRED_AAP_SUBMODULES.stable : REQUIRED_AAP_SUBMODULES.alpha;
+      const targetSha = direction === "promote" ? alphaAapSha : stableAapSha;
+      const targetChannel = direction === "promote" ? "stable" : "alpha";
+      result.skippedProtected.push({
+        module: "connector",
+        relPath: targetSubmodule,
+        reason: "submodule-gitlink-drift",
+        message:
+          `AAP submodule gitlinks differ: alpha/vendor/aap (${alphaAapSha.slice(0, 8)}) vs vendor/aap (${stableAapSha.slice(0, 8)}). ` +
+          `Submodule commits are managed per channel; to align ${targetSubmodule}, run: ` +
+          `git -C ${targetSubmodule} checkout --detach ${targetSha} && git add ${targetSubmodule} && node scripts/build-aap.mjs ${targetChannel} --reinstall`,
+      });
     }
   }
 
@@ -1391,9 +1524,7 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
   });
 
   checkStableFile("connector-v3/package.json", (_, content, rel) => {
-    if (content.includes("file:../../vendor/aap/")) {
-      errors.push(`${rel}: leaked Alpha relative vendor path "file:../../vendor/aap/" into Stable`);
-    }
+    validateAapDependencyManifest(rel, content, { requireAdapters: true }, errors);
   });
 
   checkStableFile("server-v3/aa_control/core/channel.py", (_, content, rel) => {
@@ -1421,9 +1552,7 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
   });
 
   checkStableFile("web-v3/package.json", (_, content, rel) => {
-    if (content.includes("file:../../vendor/aap/")) {
-      errors.push(`${rel}: leaked Alpha relative vendor path "file:../../vendor/aap/" into Stable`);
-    }
+    validateAapDependencyManifest(rel, content, { requireAdapters: false }, errors);
   });
 
   checkStableFile("desktop-v3/src/main/channel.ts", (_, content, rel) => {
@@ -1623,9 +1752,7 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     });
 
     checkAlphaFile("connector", "package.json", (content, rel) => {
-      if (content.includes("file:../vendor/aap/")) {
-        errors.push(`${rel}: contains Stable vendor path "file:../vendor/aap/" (must be "file:../../vendor/aap/")`);
-      }
+      validateAapDependencyManifest(rel, content, { requireAdapters: true }, errors);
     });
 
     checkAlphaFile("server", "aa_control/core/channel.py", (content, rel) => {
@@ -1655,9 +1782,7 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     });
 
     checkAlphaFile("web", "package.json", (content, rel) => {
-      if (content.includes("file:../vendor/aap/")) {
-        errors.push(`${rel}: contains Stable vendor path "file:../vendor/aap/" (must be "file:../../vendor/aap/")`);
-      }
+      validateAapDependencyManifest(rel, content, { requireAdapters: false }, errors);
     });
 
     checkAlphaFile("desktop", "src/main/channel.ts", (content, rel) => {
@@ -1759,6 +1884,77 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     });
   }
 
+  // (c) Verify dual AAP Git Submodules in `.gitmodules` and guard against legacy `.tgz` tarballs
+  const needsStableAap =
+    fs.existsSync(path.join(repoRoot, "connector-v3", "package.json")) ||
+    fs.existsSync(path.join(repoRoot, "web-v3", "package.json"));
+  const needsAlphaAap =
+    alphaMaterialized &&
+    (existingAlphaModules.includes("connector") || existingAlphaModules.includes("web"));
+
+  if (needsStableAap || needsAlphaAap) {
+    const gitmodulesPath = path.join(repoRoot, ".gitmodules");
+    if (!fs.existsSync(gitmodulesPath)) {
+      errors.push(".gitmodules: missing dual AAP submodule declarations (vendor/aap & alpha/vendor/aap)");
+    } else {
+      const subEntries = parseGitmodules(fs.readFileSync(gitmodulesPath, "utf8"));
+      const byPath = new Map(subEntries.filter((e) => e.path).map((e) => [e.path, e]));
+      const hasIndexedFiles =
+        isGitRepo(repoRoot) &&
+        (() => {
+          const tracked = tryGit(repoRoot, ["ls-files"]);
+          return tracked.status === 0 && String(tracked.stdout).trim().length > 0;
+        })();
+
+      const checkSubmodule = (relPath) => {
+        const entry = byPath.get(relPath);
+        if (!entry) {
+          errors.push(`.gitmodules: missing required AAP submodule entry for "${relPath}"`);
+        } else if (!entry.url || !entry.url.includes("anywhere-agent-protocol")) {
+          errors.push(
+            `.gitmodules: submodule "${relPath}" must point to anywhere-agent-protocol, found ${JSON.stringify(entry.url)}`,
+          );
+        }
+
+        const dirFull = path.join(repoRoot, ...relPath.split("/"));
+        if (fs.existsSync(dirFull)) {
+          const legacyTgz = fs
+            .readdirSync(dirFull)
+            .filter((name) => name.endsWith(".tgz"));
+          if (legacyTgz.length > 0) {
+            errors.push(`${relPath}: found legacy tarball file(s): ${legacyTgz.join(", ")}`);
+          }
+        }
+
+        if (hasIndexedFiles) {
+          const staged = tryGit(repoRoot, ["ls-files", "--stage", "--", relPath]);
+          if (staged.status === 0) {
+            const lines = String(staged.stdout)
+              .trim()
+              .split(/\r?\n/)
+              .filter(Boolean);
+            if (lines.length === 0) {
+              errors.push(
+                `${relPath}: missing gitlink (mode 160000) in git index (plain untracked or unindexed directory is not allowed)`,
+              );
+            } else {
+              for (const line of lines) {
+                const mode = line.split(/\s+/u)[0];
+                if (mode !== "160000") {
+                  errors.push(`${relPath}: expected gitlink mode 160000 in git index, found "${line}"`);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      };
+
+      if (needsStableAap) checkSubmodule(REQUIRED_AAP_SUBMODULES.stable);
+      if (needsAlphaAap) checkSubmodule(REQUIRED_AAP_SUBMODULES.alpha);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     alphaMaterialized,
@@ -1794,7 +1990,7 @@ Options:
   --force         (bootstrap) Refresh existing alpha module files
   --dry-run       (promote/pull) Preview changes without writing files or manifest
   --delete        (promote/pull) Propagate file deletions to destination
-  --allow-deps    (promote/pull) Allow syncing connector/web package.json with automatic vendor/aap path rewrite
+  --allow-deps    (promote/pull) Allow syncing connector/web package.json while preserving channel-local vendor/aap submodule paths
   --json          Emit machine-readable JSON output
   -h, --help      Show this help message
 `);

@@ -79,7 +79,7 @@ v3 keeps four independent security mechanisms strictly separated—never conflat
 Primary source: `connector-v3/src/runtime/agents/multi-agent-aap-hub.ts`, `src/storage/`, `vendor/aap/`.
 
 - **19 Built-In Agents + Custom ACP / AAP**:
-  - **First-party Native AAP (5)**: Claude Code, Codex, DeepSeek Harness (DSH), WorkBuddy, Pi (via vendored `@anywhere-labs/aap` and 4 native adapter tarballs in `vendor/aap/`).
+  - **First-party Native AAP (5)**: Claude Code, Codex, DeepSeek Harness (DSH), WorkBuddy, Pi (via `@anywhere-labs/aap` and native adapter packages in the `vendor/aap/` Git Submodule; Alpha mounts its own independent `alpha/vendor/aap/`).
   - **Built-in ACP Catalog (14)**: Antigravity (native-enhanced ACP), Oh My Pi (`omp`), OpenCode, Cursor CLI, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, Auggie (via `@anywhere-labs/aap-adapter-acp`).
   - Clients MUST be **capability-driven** (inspect declared agent capabilities rather than branching on hardcoded `agent_id` strings).
 - **Composite Session IDs & Sidecar Overlay**:

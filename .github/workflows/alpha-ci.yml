@@ -9,14 +9,20 @@ on:
     paths:
       - "alpha/**"
       - "scripts/alpha-sync*"
+      - "scripts/build-aap*"
+      - ".github/actions/setup-yarn/**"
       - ".github/workflows/alpha-ci.yml"
+      - ".gitmodules"
   push:
     branches:
       - main
     paths:
       - "alpha/**"
       - "scripts/alpha-sync*"
+      - "scripts/build-aap*"
+      - ".github/actions/setup-yarn/**"
       - ".github/workflows/alpha-ci.yml"
+      - ".gitmodules"
   workflow_dispatch:
     inputs:
       scope:
@@ -59,8 +65,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Verify Alpha/Stable identity isolation & manifest integrity
         run: node scripts/alpha-sync.mjs check
-      - name: Run alpha-sync unit tests
-        run: node --test scripts/alpha-sync.test.mjs
+      - name: Run alpha-sync and build-aap unit tests
+        run: node --test scripts/alpha-sync.test.mjs scripts/build-aap.test.mjs
 
   changes:
     name: Select affected Alpha checks
@@ -118,13 +124,13 @@ jobs:
             git diff --name-only --no-renames "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-paths"
             while IFS= read -r path; do
               case "$path" in
-                .github/workflows/alpha-ci.yml)
-                  run_all_alpha "workflow file changed: $path" ;;
+                .github/workflows/alpha-ci.yml|.github/actions/setup-yarn/*|.gitmodules)
+                  run_all_alpha "workflow/submodule config changed: $path" ;;
                 alpha/contracts/*)
                   connector_alpha=true; web_alpha=true; desktop_alpha=true; server_alpha=true; android_alpha=true ;;
                 alpha/connector-alpha/generated/*)
                   connector_alpha=true; web_alpha=true; desktop_alpha=true; android_alpha=true ;;
-                alpha/connector-alpha/*)
+                alpha/connector-alpha/*|alpha/vendor/aap|alpha/vendor/aap/*|scripts/build-aap.mjs|scripts/build-aap.test.mjs)
                   connector_alpha=true; web_alpha=true; desktop_alpha=true ;;
                 alpha/web-alpha/*)
                   web_alpha=true ;;
@@ -168,6 +174,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install Connector Alpha dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -188,6 +196,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install Web Alpha dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -213,6 +223,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install Web Alpha dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -242,6 +254,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install Connector Alpha dependencies
         uses: ./.github/actions/setup-yarn
         with:

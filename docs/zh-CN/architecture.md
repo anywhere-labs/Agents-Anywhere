@@ -79,7 +79,7 @@ v3 刻意区分四套正交安全机制，修改任一环节时严禁混淆其�
 核心源码：`connector-v3/src/runtime/agents/multi-agent-aap-hub.ts`、`src/storage/`、`vendor/aap/`。
 
 - **19 款内置 Agent + 任意自定义 ACP / AAP**：
-  - **原生 AAP 深度驱动（5 款）**：Claude Code、Codex、DeepSeek Harness（DSH）、WorkBuddy、Pi（经 `vendor/aap/` 的 `@anywhere-labs/aap` 与 4 个原生适配器包）。
+  - **原生 AAP 深度驱动（5 款）**：Claude Code、Codex、DeepSeek Harness（DSH）、WorkBuddy、Pi（经 `vendor/aap/` Git Submodule 的 `@anywhere-labs/aap` 与原生适配器包；Alpha 通道独立挂载 `alpha/vendor/aap/`）。
   - **内置 ACP 目录（14 款）**：Antigravity（原生增强 ACP）、Oh My Pi（`omp`）、OpenCode、Cursor CLI、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie（经 `@anywhere-labs/aap-adapter-acp`）。
   - 所有客户端必须**能力驱动**（读取 Agent 声明的有效能力字段），严禁按 `agent_id` 写死 UI 显隐。
 - **复合会话 ID 与 Sidecar 叠加**：

@@ -29,7 +29,7 @@
     "embed:smoke": "node embed/scripts/smoke.mjs"
   },
   "dependencies": {
-    "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+    "@anywhere-labs/aap": "file:../vendor/aap/packages/aap-ts",
     "@base-ui/react": "^1.9.0",
     "@fontsource/caveat": "^5.2.6",
     "@luzixu/harmonyos-sans": "0.1.2",

@@ -1,4 +1,5 @@
 .git
+**/.git
 **/.DS_Store
 **/__pycache__/
 **/*.py[cod]
@@ -10,6 +11,10 @@
 **/yarn.lock
 **/package-lock.json
 **/pnpm-lock.yaml
+vendor/aap/packages/*/dist/
+vendor/aap/adapters/*/dist/
+alpha/vendor/aap/packages/*/dist/
+alpha/vendor/aap/adapters/*/dist/
 web-v3/.next/
 web-v3/.next-desktop/
 web-v3/.next-mobile/

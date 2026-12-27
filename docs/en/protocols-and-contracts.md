@@ -38,7 +38,7 @@ Full machine-readable schema: [`connector-v3/generated/aa-v3-connector.meshcall.
 | **`aa.v3.Terminals`** | 8 | Local / Remote / LAN | Allowed | `list`, `create`, `exec_command`, `read_output`, `write_input`, `resize`, `close`, `attach` (`@xterm/headless` snapshot + `seq` resume) |
 | **`aa.v3.Logs`** | 2 | Local / Remote | **Denied** | `list`, `watch` |
 | **`aa.v3.Previews`** | 6 | Local / Remote (**No LAN**) | Private previews only | `list`, `list_ports`, `open`, `update`, `close`, `watch` |
-| **`aap.v1.Agents` & `aap.v1.Sessions`** | AAP v0.1 | Local / Remote / LAN | Allowed | Unified streaming timeline, full first-frame snapshot + idempotent updates, approvals/forms, queue/steer/fork/rewind, compaction (defined in [`vendor/aap/`](../../vendor/aap/README.md)) |
+| **`aap.v1.Agents` & `aap.v1.Sessions`** | AAP v0.1 | Local / Remote / LAN | Allowed | Unified streaming timeline, full first-frame snapshot + idempotent updates, approvals/forms, queue/steer/fork/rewind, compaction (defined in [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol), mounted at `vendor/aap/` & `alpha/vendor/aap/`) |
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.control-rpcs" -->

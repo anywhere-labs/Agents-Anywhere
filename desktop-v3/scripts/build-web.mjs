@@ -42,6 +42,12 @@ if (!existsSync(path.join(webSrc, "package.json"))) {
   process.exit(0);
 }
 
+const repoRoot = isAlphaDir ? path.resolve(root, "..", "..") : path.resolve(root, "..");
+const buildAapScript = path.join(repoRoot, "scripts", "build-aap.mjs");
+if (existsSync(buildAapScript)) {
+  run(process.execPath, [buildAapScript, isAlphaDir ? "alpha" : "stable", "--web-only"], { cwd: repoRoot });
+}
+
 if (!existsSync(path.join(webSrc, "node_modules"))) {
   run("corepack", ["yarn", "install"], { cwd: webSrc });
 }

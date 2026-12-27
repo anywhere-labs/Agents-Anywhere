@@ -24,7 +24,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -35,7 +35,12 @@ import {
 } from "./asc-api.mjs";
 
 const IOS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const REPO_ROOT = resolve(IOS_DIR, "..");
+const IS_ALPHA_DIR = basename(IOS_DIR).endsWith("-alpha") || basename(dirname(IOS_DIR)) === "alpha";
+const REPO_ROOT = IS_ALPHA_DIR ? resolve(IOS_DIR, "..", "..") : resolve(IOS_DIR, "..");
+const WEB_REL = IS_ALPHA_DIR ? "alpha/web-alpha" : "web-v3";
+const WEB_DIR = join(REPO_ROOT, ...WEB_REL.split("/"));
+const BOOTSTRAP_SCRIPT = join(IOS_DIR, "scripts", "bootstrap.sh");
+const PREFLIGHT_SCRIPT = join(IOS_DIR, "scripts", "preflight-release.sh");
 const XCODEPROJ = join(IOS_DIR, "AgentsAnywhere.xcodeproj");
 const PBXPROJ = join(XCODEPROJ, "project.pbxproj");
 const INFO_PLIST = join(IOS_DIR, "Info.plist");
@@ -605,24 +610,29 @@ async function main() {
       // 1. Ensure MeshCall Swift SDK is linked
       if (!existsSync(join(IOS_DIR, "Vendor", "meshcall-swift", "Package.swift"))) {
         log("Bootstrapping Vendor/meshcall-swift...");
-        run("./ios-v3/scripts/bootstrap.sh", ["--clone"], { env });
+        run(BOOTSTRAP_SCRIPT, ["--clone"], { env });
       }
 
-      // 2. Build fresh web-v3/out-mobile static embed bundle
+      // 2. Build fresh mobile-embed static bundle (ensuring channel AAP submodule is up to date first)
       if (!opts.skipWebBuild) {
-        log("Building fresh web-v3 mobile-embed bundle (out-mobile/)...");
+        const buildAapScript = join(REPO_ROOT, "scripts", "build-aap.mjs");
+        if (existsSync(buildAapScript)) {
+          log(`Ensuring AAP submodule is built for ${WEB_REL}...`);
+          run(process.execPath, [buildAapScript, "--for-project", WEB_REL], { cwd: REPO_ROOT, env });
+        }
+        log(`Building fresh ${WEB_REL} mobile-embed bundle (out-mobile/)...`);
         run("corepack", ["yarn", "mobile:build"], {
-          cwd: join(REPO_ROOT, "web-v3"),
+          cwd: WEB_DIR,
           env: { ...env, AA_MOBILE_EMBED: "1" },
         });
       } else {
-        log("Skipping web-v3 mobile:build (--skip-web-build).");
+        log(`Skipping ${WEB_REL} mobile:build (--skip-web-build).`);
       }
 
       // 3. Run release pre-flight checks
       if (!opts.skipPreflight) {
-        log("Running ./ios-v3/scripts/preflight-release.sh...");
-        run("./ios-v3/scripts/preflight-release.sh", [], { env });
+        log(`Running ${PREFLIGHT_SCRIPT}...`);
+        run(PREFLIGHT_SCRIPT, [], { env });
       } else {
         log("Skipping preflight-release.sh (--skip-preflight).");
       }

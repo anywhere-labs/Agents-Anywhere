@@ -157,10 +157,14 @@ adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred Web
   3. `cd desktop-v3 && corepack yarn contracts:generate`
   4. `./ios-v3/scripts/sync-contracts.sh` 与 `./android-v3/scripts/sync-contracts.sh`
 - **共享 SSOT 测试向量**：`contracts/aa-v3/` 保存跨语言统一规则（`sas-vectors.json`、`session-merge-vectors.json`、`collaborator-acl.json`、`device-palette.json`、`composer-mentions-vectors.json`、`lan-tunnel-proof-vectors.json`），改动后须同步跑通所有消费端单测。
-- **同步上游 AAP（`vendor/aap/`）**：上游源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)。同步时统一运行：
+- **同步与构建上游 AAP Submodule（`vendor/aap` & `alpha/vendor/aap`）**：上游源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)，Stable 与 Alpha 分别挂载为独立 Git Submodule，各自锁定 commit SHA：
   ```bash
-  ./scripts/sync-vendor-aap.sh /path/to/anywhere-agent-protocol
-  ./scripts/verify-vendor-aap.sh
+  # 首次克隆初始化两个 Submodule
+  git submodule update --init --recursive
+  # 构建指定通道（支持 --web-only / --force / --reinstall）
+  node scripts/build-aap.mjs stable
+  node scripts/build-aap.mjs alpha
+  node scripts/build-aap.mjs all
   ```
 - **统一升级 v3 版本号**：使用 [`scripts/bump-v3-version.mjs`](../scripts/bump-v3-version.mjs)，自动同步全部 10 处版本声明并校验一致：
   ```bash
@@ -185,5 +189,5 @@ adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred Web
 
 ## CI 与发布流水线
 
-- **日常 CI（`.github/workflows/ci.yml`）**：按改动路径精准触发 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；修改 `contracts/aa-v3/` 或 `vendor/aap/` 会触发全量 v3 关联检查。
+- **日常 CI（`.github/workflows/ci.yml`）**：按改动路径精准触发 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；修改 `contracts/aa-v3/` 或 Stable `vendor/aap` 会触发对应 v3 关联检查（Alpha 独立 `alpha/vendor/aap` 仅触发 `alpha-ci.yml`）。
 - **全端构建与发布（`.github/workflows/release-v3.yml`）**：推送 `v3.*` Tag 或手动触发，详见 [v3 CI/CD 发布指南](v3/release-cicd.md)。

@@ -112,9 +112,9 @@ jobs:
                   run_everything "shared file changed: $path"
                   ;;
                 # Web and Desktop check the Connector's generated contract, Desktop runs a real Connector,
-                # and all three install the vendored AAP tarballs.
+                # and all three consume the Stable `vendor/aap` Git Submodule.
                 connector-v3/generated/*) connector_v3=true; web_v3=true; desktop_v3=true; android_v3=true ;;
-                connector-v3/*|vendor/aap/*) connector_v3=true; web_v3=true; desktop_v3=true ;;
+                connector-v3/*|vendor/aap|vendor/aap/*|scripts/build-aap.mjs|scripts/build-aap.test.mjs|.gitmodules) connector_v3=true; web_v3=true; desktop_v3=true ;;
                 web-v3/*|changelog/*) web_v3=true ;;
                 desktop-v3/*) desktop_v3=true ;;
                 server-v3/generated/*) server_v3=true; android_v3=true ;;
@@ -148,13 +148,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install Connector dependencies
         uses: ./.github/actions/setup-yarn
         with:
           project: connector-v3
           node-version: ${{ env.NODE_VERSION }}
       - name: Typecheck, test and check generated contracts
-        run: corepack yarn check
+        run: |
+          node --test ../scripts/build-aap.test.mjs
+          corepack yarn check
 
   web-v3:
     name: Web v3 headless checks
@@ -168,6 +172,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       - name: Install client dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -192,6 +198,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
       # Desktop reads the Connector's generated contract and starts a real Connector process.
       - name: Install Connector dependencies
         uses: ./.github/actions/setup-yarn

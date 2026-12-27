@@ -66,10 +66,10 @@ Run only checks affected by your edits; run `node scripts/docs-blocks.mjs check`
    ./ios-v3/scripts/sync-contracts.sh
    ./android-v3/scripts/sync-contracts.sh
    ```
-2. **Syncing upstream AAP (`vendor/aap/`, 6 tarballs)**:
+2. **Syncing & building upstream AAP submodules (`vendor/aap` / `alpha/vendor/aap`)**:
    ```bash
-   ./scripts/sync-vendor-aap.sh /path/to/anywhere-agent-protocol
-   ./scripts/verify-vendor-aap.sh
+   git submodule update --init --recursive
+   node scripts/build-aap.mjs all
    ```
 3. **After changing `orches-cli` or Agent Skills (`skills/agents-anywhere/`)**:
    ```bash
