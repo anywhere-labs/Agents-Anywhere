@@ -16,11 +16,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react"
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import {
@@ -158,7 +161,16 @@ export function ChatProvider({
     error: null,
     rostersByRoomId: EMPTY_ROSTERS,
   }))
+  const activeScopeRef = useRef<{ client: ChatPlaneClient | null; accountId: string | null }>({
+    client,
+    accountId,
+  })
   const rosterFetchInFlightRef = useRef<Set<string>>(new Set())
+
+  useIsomorphicLayoutEffect(() => {
+    activeScopeRef.current = { client, accountId }
+    rosterFetchInFlightRef.current = new Set()
+  }, [accountId, client])
 
   const sessionMatches = session.client === client && session.accountId === accountId
   const listState = sessionMatches ? session.listState : EMPTY_ROOMS_LIST
@@ -169,7 +181,19 @@ export function ChatProvider({
 
   const updateSession = useCallback(
     (updater: (prev: RoomsProviderSession) => RoomsProviderSession) => {
+      if (
+        activeScopeRef.current.client !== client ||
+        activeScopeRef.current.accountId !== accountId
+      ) {
+        return
+      }
       setSession((prev) => {
+        if (
+          activeScopeRef.current.client !== client ||
+          activeScopeRef.current.accountId !== accountId
+        ) {
+          return prev
+        }
         const base: RoomsProviderSession =
           prev.client === client && prev.accountId === accountId
             ? prev
@@ -213,10 +237,19 @@ export function ChatProvider({
   const refreshRoomRoster = useCallback(
     async (roomId: string) => {
       if (!client || !roomId) return
-      if (rosterFetchInFlightRef.current.has(roomId)) return
-      rosterFetchInFlightRef.current.add(roomId)
+      const capturedClient = client
+      const capturedAccountId = accountId
+      const inFlight = rosterFetchInFlightRef.current
+      if (inFlight.has(roomId)) return
+      inFlight.add(roomId)
       try {
-        const detail = await client.getRoom(roomId)
+        const detail = await capturedClient.getRoom(roomId)
+        if (
+          activeScopeRef.current.client !== capturedClient ||
+          activeScopeRef.current.accountId !== capturedAccountId
+        ) {
+          return
+        }
         recordRoomRoster({
           roomId: detail.room.id,
           roomTitle: detail.room.title,
@@ -227,16 +260,24 @@ export function ChatProvider({
       } catch {
         // Ignore transient or deleted-room roster fetch failures.
       } finally {
-        rosterFetchInFlightRef.current.delete(roomId)
+        inFlight.delete(roomId)
       }
     },
-    [client, recordRoomRoster]
+    [accountId, client, recordRoomRoster]
   )
 
   const refreshRooms = useCallback(async () => {
     if (!client) return
+    const capturedClient = client
+    const capturedAccountId = accountId
     try {
-      const res = await client.listRooms({ includeArchived: false })
+      const res = await capturedClient.listRooms({ includeArchived: false })
+      if (
+        activeScopeRef.current.client !== capturedClient ||
+        activeScopeRef.current.accountId !== capturedAccountId
+      ) {
+        return
+      }
       updateSession((prev) => {
         const nextList = reduceRoomsList(prev.listState, {
           type: "snapshot",
@@ -252,6 +293,12 @@ export function ChatProvider({
         }
       })
     } catch (err) {
+      if (
+        activeScopeRef.current.client !== capturedClient ||
+        activeScopeRef.current.accountId !== capturedAccountId
+      ) {
+        return
+      }
       if (isChatServiceUnavailableError(err)) {
         updateSession((prev) => ({ ...prev, available: false, error: null, loading: false }))
         return
@@ -262,7 +309,7 @@ export function ChatProvider({
         loading: false,
       }))
     }
-  }, [client, updateSession])
+  }, [accountId, client, updateSession])
 
   // Global `watchRooms` stream lifecycle keyed on `(client, accountId)`.
   useEffect(() => {
@@ -501,7 +548,11 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
   const recordRoomRoster = ctx?.recordRoomRoster
 
   const [retryNonce, setRetryNonce] = useState(0)
-  const [loadingOlder, setLoadingOlder] = useState<boolean>(false)
+  const [loadingOlderKey, setLoadingOlderKey] = useState<{
+    client: ChatPlaneClient | null
+    roomId: string
+    retryNonce: number
+  } | null>(null)
   const [roomSession, setRoomSession] = useState<RoomHookSession>(() => ({
     client,
     roomId,
@@ -514,6 +565,16 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
     error: null,
   }))
 
+  const activeRoomKeyRef = useRef<{
+    client: ChatPlaneClient | null
+    roomId: string
+    retryNonce: number
+  }>({ client, roomId, retryNonce })
+
+  useIsomorphicLayoutEffect(() => {
+    activeRoomKeyRef.current = { client, roomId, retryNonce }
+  }, [client, retryNonce, roomId])
+
   const matches =
     roomSession.client === client &&
     roomSession.roomId === roomId &&
@@ -524,6 +585,11 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
   const notFound = matches ? roomSession.notFound : false
   const unavailable = matches ? roomSession.unavailable : false
   const error = matches ? roomSession.error : null
+  const loadingOlder =
+    loadingOlderKey !== null &&
+    loadingOlderKey.client === client &&
+    loadingOlderKey.roomId === roomId &&
+    loadingOlderKey.retryNonce === retryNonce
 
   const stateRef = useRef(state)
   useEffect(() => {
@@ -531,7 +597,7 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
   }, [state])
 
   useEffect(() => {
-    if (!recordRoomRoster || !state.room) return
+    if (!recordRoomRoster || !state.room || state.room.id !== roomId) return
     const snapshot: RoomRosterCacheEntry = {
       roomId: state.room.id,
       roomTitle: state.room.title,
@@ -546,11 +612,23 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
     return () => {
       alive = false
     }
-  }, [recordRoomRoster, state.participants, state.room])
+  }, [recordRoomRoster, roomId, state.participants, state.room])
 
   const updateRoomSession = useCallback(
     (updater: (prev: RoomHookSession) => RoomHookSession) => {
+      const active = activeRoomKeyRef.current
+      if (
+        active.client !== client ||
+        active.roomId !== roomId ||
+        active.retryNonce !== retryNonce
+      ) {
+        return
+      }
       setRoomSession((prev) => {
+        const cur = activeRoomKeyRef.current
+        if (cur.client !== client || cur.roomId !== roomId || cur.retryNonce !== retryNonce) {
+          return prev
+        }
         const base: RoomHookSession =
           prev.client === client && prev.roomId === roomId && prev.retryNonce === retryNonce
             ? prev
@@ -579,6 +657,22 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
   )
 
   const retry = useCallback(() => setRetryNonce((n) => n + 1), [])
+
+  const isCapturedRoomActive = useCallback(
+    (
+      capturedClient: ChatPlaneClient | null,
+      capturedRoomId: string,
+      capturedNonce: number
+    ): boolean => {
+      const cur = activeRoomKeyRef.current
+      return (
+        cur.client === capturedClient &&
+        cur.roomId === capturedRoomId &&
+        cur.retryNonce === capturedNonce
+      )
+    },
+    []
+  )
 
   useEffect(() => {
     if (!client || !roomId) return
@@ -651,7 +745,7 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
       alive = false
       ac.abort()
     }
-  }, [client, recordRoomRoster, retryNonce, roomId, updateRoomSession])
+  }, [client, retryNonce, roomId, updateRoomSession])
 
   const loadOlderEvents = useCallback(async () => {
     if (!client || !roomId || loadingOlder) return
@@ -659,14 +753,16 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
     if (!current.has_more_before || current.events.length === 0) return
     const firstSeq = current.events[0]?.seq
     if (firstSeq === undefined || firstSeq <= 1) return
-    setLoadingOlder(true)
+    const key = { client, roomId, retryNonce }
+    setLoadingOlderKey(key)
     try {
       const page = await client.listEvents({ roomId, beforeSeq: firstSeq, limit: 50 })
+      if (!isCapturedRoomActive(key.client, key.roomId, key.retryNonce)) return
       setState((prev) => prependOlderEvents(prev, page))
     } finally {
-      setLoadingOlder(false)
+      setLoadingOlderKey((cur) => (cur === key ? null : cur))
     }
-  }, [client, loadingOlder, roomId, setState])
+  }, [client, isCapturedRoomActive, loadingOlder, retryNonce, roomId, setState])
 
   const sendMessage = useCallback(
     async (params: {
@@ -676,7 +772,11 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
       replyToSeq?: number | null
     }) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.sendMessage({ roomId, ...params })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.sendMessage({ roomId: capturedRoomId, ...params })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => {
         let next = reduceRoomState(prev, { type: "event_upsert", event: res.event })
         for (const dlv of res.deliveries ?? []) {
@@ -685,16 +785,20 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
         return next
       })
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const updateRoom = useCallback(
     async (patch: { title?: string | null; archived?: boolean | null }) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.updateRoom({ roomId, ...patch })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.updateRoom({ roomId: capturedRoomId, ...patch })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "room_upsert", room: res.room }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const updateOrchestration = useCallback(
@@ -707,10 +811,14 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
       resetAutoHops?: boolean
     }) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.updateOrchestration({ roomId, ...patch })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.updateOrchestration({ roomId: capturedRoomId, ...patch })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "room_upsert", room: res.room }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const addAgentParticipant = useCallback(
@@ -721,25 +829,33 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
       displayName?: string | null
     }) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.addAgentParticipant({ roomId, ...params })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.addAgentParticipant({ roomId: capturedRoomId, ...params })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => {
         let next = reduceRoomState(prev, { type: "room_upsert", room: res.room })
         next = reduceRoomState(next, { type: "participant_upsert", participant: res.participant })
         return next
       })
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const removeParticipant = useCallback(
     async (participantId: string) => {
       if (!client) throw new Error("Chat client is not connected")
-      await client.removeParticipant(roomId, participantId)
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      await capturedClient.removeParticipant(capturedRoomId, participantId)
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) =>
         reduceRoomState(prev, { type: "participant_removed", participant_id: participantId })
       )
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const leaveRoom = useCallback(async () => {
@@ -755,28 +871,49 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
   const retryDelivery = useCallback(
     async (deliveryId: string, busyPolicyOverride?: BusyDeliveryPolicy | null) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.retryDelivery({ roomId, deliveryId, busyPolicyOverride })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.retryDelivery({
+        roomId: capturedRoomId,
+        deliveryId,
+        busyPolicyOverride,
+      })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "delivery_upsert", delivery: res.delivery }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const cancelDelivery = useCallback(
     async (deliveryId: string) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.cancelDelivery(roomId, deliveryId)
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.cancelDelivery(capturedRoomId, deliveryId)
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "delivery_upsert", delivery: res.delivery }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const answerInteraction = useCallback(
     async (eventId: string, optionId: string, reason?: string | null) => {
       if (!client) throw new Error("Chat client is not connected")
-      const res = await client.answerInteraction({ roomId, eventId, optionId, reason })
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.answerInteraction({
+        roomId: capturedRoomId,
+        eventId,
+        optionId,
+        reason,
+      })
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "event_upsert", event: res.event }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   const setReadCursor = useCallback(
@@ -784,10 +921,14 @@ export function useChatRoom(roomId: string): UseChatRoomResult {
       if (!client) return
       const cur = stateRef.current.read_cursor?.last_read_seq ?? 0
       if (lastReadSeq <= cur) return
-      const res = await client.setReadCursor(roomId, lastReadSeq)
+      const capturedClient = client
+      const capturedRoomId = roomId
+      const capturedNonce = retryNonce
+      const res = await capturedClient.setReadCursor(capturedRoomId, lastReadSeq)
+      if (!isCapturedRoomActive(capturedClient, capturedRoomId, capturedNonce)) return
       setState((prev) => reduceRoomState(prev, { type: "cursor_upsert", read_cursor: res.read_cursor }))
     },
-    [client, roomId, setState]
+    [client, isCapturedRoomActive, retryNonce, roomId, setState]
   )
 
   return {

@@ -15,6 +15,7 @@ import { useI18n } from "@/components/i18n-provider"
 import type { ProjectedCollapsedNoticeRow } from "@/lib/chat/chat-projector"
 import { canViewerOpenNativeSession, type RoomState } from "@/lib/chat/chat-reducer"
 import type { Participant } from "@/lib/chat/chat-types"
+import { intlLocale } from "@/lib/i18n"
 
 export interface GroupNoticeRowProps {
   row: ProjectedCollapsedNoticeRow
@@ -26,10 +27,24 @@ export interface GroupNoticeRowProps {
 function formatClockTime(iso: string, locale: string): string {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ""
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+  return new Intl.DateTimeFormat(intlLocale(locale as "en" | "zh-CN"), {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(ts))
+}
+
+/** Add a CJK-Latin space after an ASCII alphanumeric actor (e.g. `Alice 向…`), never after CJK (`你向…`). */
+function formatNoticeActor(actor: string, locale: string): string {
+  if (locale !== "zh-CN") return actor
+  return /[A-Za-z0-9]$/.test(actor) ? `${actor} ` : actor
+}
+
+/** Pad ASCII alphanumeric edges of target names when embedded inside Chinese prose (`你向 aa 全站发送了…`). */
+function formatNoticeTarget(target: string, locale: string): string {
+  if (locale !== "zh-CN") return target
+  const lead = /^[A-Za-z0-9@]/.test(target) ? " " : ""
+  const trail = /[A-Za-z0-9]$/.test(target) ? " " : ""
+  return `${lead}${target}${trail}`
 }
 
 export function GroupNoticeRow({
@@ -46,9 +61,14 @@ export function GroupNoticeRow({
 
   const summaryText = row.actor_groups
     .map((group) => {
-      const actor = group.is_self ? t("groups.noticeSelfActor") : group.actor_label
-      const targets = group.targets.map((target) => target.display_name || target.handle).join(listSep)
-      return t("groups.noticeSummarySingle", { actor, targets })
+      const rawActor = group.is_self ? t("groups.noticeSelfActor") : group.actor_label
+      const rawTargets = group.targets
+        .map((target) => target.display_name || target.handle)
+        .join(listSep)
+      return t("groups.noticeSummarySingle", {
+        actor: formatNoticeActor(rawActor, locale),
+        targets: formatNoticeTarget(rawTargets, locale),
+      })
     })
     .join(clauseSep)
 
@@ -85,7 +105,8 @@ export function GroupNoticeRow({
             const isSelf = row.actor_groups.some(
               (g) => g.actor_user_id === notice.actor_user_id && g.is_self
             )
-            const actor = isSelf ? t("groups.noticeSelfActor") : notice.actor_display_name
+            const rawActor = isSelf ? t("groups.noticeSelfActor") : notice.actor_display_name
+            const rawTarget = notice.target_display_name || `@${notice.target_handle}`
             const targetParticipant = participantById.get(notice.target_participant_id)
             const canOpen = targetParticipant
               ? canViewerOpenNativeSession(roomState, targetParticipant)
@@ -95,8 +116,8 @@ export function GroupNoticeRow({
               <div key={ev.id} className="flex items-center justify-between gap-2 py-0.5">
                 <span className="min-w-0 truncate">
                   {t("groups.noticeItemLine", {
-                    actor,
-                    target: notice.target_display_name || `@${notice.target_handle}`,
+                    actor: formatNoticeActor(rawActor, locale),
+                    target: formatNoticeTarget(rawTarget, locale),
                   })}
                 </span>
                 <span className="flex shrink-0 items-center gap-2">

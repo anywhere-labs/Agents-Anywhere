@@ -146,7 +146,9 @@ export function GroupComposer({
 
   const leaderId = room.orchestration?.leader_participant_id ?? null
   const roomDefaultPolicy: BusyDeliveryPolicy = room.orchestration?.busy_delivery_policy ?? "queue"
-  const canUseInterrupt = (capabilities?.accessible_device_ids.length ?? 0) > 0
+  const canUseInterrupt =
+    Boolean(capabilities?.can_manage_room) ||
+    (capabilities?.accessible_device_ids.length ?? 0) > 0
   const paused = Boolean(room.orchestration?.paused)
 
   const filteredMembers = useMemo(() => {
@@ -210,14 +212,30 @@ export function GroupComposer({
   }
 
   const pickMember = (member: Participant) => {
-    const nextText = triggerRange
-      ? `${text.slice(0, triggerRange.start)}@${member.handle} ${text.slice(triggerRange.end)}`
-      : `${text}${text && !/\s$/.test(text) ? " " : ""}@${member.handle} `
+    let nextText: string
+    let nextCaret: number
+    if (triggerRange) {
+      const before = text.slice(0, triggerRange.start)
+      const after = text.slice(triggerRange.end)
+      const needsTrailingSpace = !after.startsWith(" ")
+      const insertion = `@${member.handle}${needsTrailingSpace ? " " : ""}`
+      nextText = `${before}${insertion}${after}`
+      nextCaret = triggerRange.start + `@${member.handle} `.length
+    } else {
+      const sep = text && !/\s$/.test(text) ? " " : ""
+      nextText = `${text}${sep}@${member.handle} `
+      nextCaret = nextText.length
+    }
     setText(nextText)
     setPickerOpen(false)
     setTriggerRange(null)
     setPickerQuery("")
-    requestAnimationFrame(() => textareaRef.current?.focus())
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(nextCaret, nextCaret)
+    })
   }
 
   const pickRef = (ref: ResourceRefPartPayload) => {

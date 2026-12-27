@@ -32,6 +32,8 @@ export interface GroupMemberPanelProps {
   roomState: RoomState
   viewerUserId: string | null
   busyUpdating: boolean
+  /** Pad right edge on Windows Desktop when the panel sits flush against the window control buttons. */
+  clearWinTitlebar?: boolean
   onOpenInvite: () => void
   onOpenAddAgent: () => void
   onOpenAgentSession: (participant: Participant) => void
@@ -43,6 +45,7 @@ export function GroupMemberPanel({
   roomState,
   viewerUserId,
   busyUpdating,
+  clearWinTitlebar = false,
   onOpenInvite,
   onOpenAddAgent,
   onOpenAgentSession,
@@ -65,7 +68,12 @@ export function GroupMemberPanel({
       aria-label={t("groups.membersPanelTitle")}
       className="flex h-full w-full flex-col overflow-hidden bg-background"
     >
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-border/70 px-4">
+      <div
+        className={cn(
+          "desktop-drag flex h-14 shrink-0 items-center justify-between border-b border-border/70 px-4",
+          clearWinTitlebar && "desktop-win-header-end"
+        )}
+      >
         <h2 className="text-sm font-semibold text-foreground">{t("groups.membersPanelTitle")}</h2>
         <span className="text-xs text-muted-foreground tabular-nums">
           {roomState.participants.length}

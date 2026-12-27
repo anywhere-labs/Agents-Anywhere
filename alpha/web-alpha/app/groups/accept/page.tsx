@@ -14,7 +14,7 @@
 
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import {
   CheckCircle2Icon,
   CheckIcon,
@@ -80,13 +80,16 @@ function GroupAcceptPageInner() {
     () => null
   )
   const hashChecked = hashTokenSnapshot !== null
-  const inviteToken = queryToken || hashTokenSnapshot || ""
+  const urlToken = queryToken || hashTokenSnapshot || ""
+  const [retainedToken, setRetainedToken] = useState<string>(() => queryToken)
+  const inviteToken = urlToken || retainedToken
   const returnTo = inviteToken
     ? `/groups/accept?token=${encodeURIComponent(inviteToken)}`
     : "/groups/accept"
 
   const [fetchedView, setFetchedView] = useState<GroupAcceptView>({ kind: "checking" })
   const [accepting, setAccepting] = useState(false)
+  const requestSeqRef = useRef(0)
 
   // Redirect unauthenticated web visitors to OIDC IdP or `/sign-in`, preserving the invite token.
   useEffect(() => {
@@ -102,14 +105,39 @@ function GroupAcceptPageInner() {
     }
   }, [activeAccount, hashChecked, ready, returnTo, router])
 
+  // Once signed in and token is present in URL query/hash, capture it into component state and
+  // scrub the one-time token from the browser address bar and history.
+  useEffect(() => {
+    if (!ready || !hashChecked || !activeAccount || !urlToken) return
+    let alive = true
+    queueMicrotask(() => {
+      if (!alive) return
+      setRetainedToken(urlToken)
+      if (typeof window !== "undefined") {
+        const hasUrlToken =
+          new URLSearchParams(window.location.search).has("token") ||
+          new URLSearchParams(window.location.hash.replace(/^#/, "")).has("token")
+        if (hasUrlToken) {
+          window.history.replaceState(null, "", "/groups/accept")
+        }
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [activeAccount, hashChecked, ready, urlToken])
+
   const loadPreview = useCallback(
     async (token: string) => {
       if (!client) return
+      const seq = ++requestSeqRef.current
       setFetchedView({ kind: "checking" })
       try {
         const preview = await client.previewInvite(token)
+        if (seq !== requestSeqRef.current) return
         if (preview.already_member) {
           await refreshRooms().catch(() => undefined)
+          if (seq !== requestSeqRef.current) return
           setFetchedView({
             kind: "already",
             roomId: preview.room_id,
@@ -119,6 +147,7 @@ function GroupAcceptPageInner() {
         }
         setFetchedView({ kind: "confirm", token, preview })
       } catch (err) {
+        if (seq !== requestSeqRef.current) return
         const code = extractChatErrorCode(err)
         setFetchedView({
           kind: "invalid",
@@ -138,6 +167,7 @@ function GroupAcceptPageInner() {
     })
     return () => {
       alive = false
+      requestSeqRef.current += 1
     }
     // Re-preview automatically on account switch or client readiness.
     // eslint-disable-next-line react-hooks/exhaustive-deps

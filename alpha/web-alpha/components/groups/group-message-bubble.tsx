@@ -38,6 +38,7 @@ import type {
   MessagePart,
   Participant,
 } from "@/lib/chat/chat-types"
+import { intlLocale } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 import {
   deliveryStatusLabel,
@@ -55,7 +56,8 @@ export interface GroupMessageBubbleProps {
   isLeader: boolean
   deliveries: readonly Delivery[]
   participantById: ReadonlyMap<string, Participant>
-  canInterrupt: boolean
+  canManageRoom?: boolean
+  accessibleDeviceIds?: readonly string[]
   onOpenAgentSession: (participant: Participant) => void
   onRetryDelivery: (deliveryId: string, busyPolicyOverride?: BusyDeliveryPolicy | null) => Promise<void>
   onCancelDelivery: (deliveryId: string) => Promise<void>
@@ -75,7 +77,7 @@ function hasInlineOrBlockMarkdown(text: string): boolean {
 function formatMessageTime(iso: string, locale: string): string {
   const ts = Date.parse(iso)
   if (!Number.isFinite(ts)) return ""
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+  return new Intl.DateTimeFormat(intlLocale(locale as "en" | "zh-CN"), {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(ts))
@@ -172,7 +174,8 @@ export function GroupMessageBubble({
   isLeader,
   deliveries,
   participantById,
-  canInterrupt,
+  canManageRoom = false,
+  accessibleDeviceIds = [],
   onOpenAgentSession,
   onRetryDelivery,
   onCancelDelivery,
@@ -366,6 +369,13 @@ export function GroupMessageBubble({
                   {deliveries.map((d) => {
                     const target = participantById.get(d.target_participant_id)
                     const targetName = target?.display_name || target?.handle || d.target_participant_id
+                    const targetDeviceId =
+                      target?.subject.type === "aap_session"
+                        ? (target.subject.aap_session?.device_id ?? null)
+                        : null
+                    const canInterruptTarget =
+                      canManageRoom ||
+                      (targetDeviceId !== null && accessibleDeviceIds.includes(targetDeviceId))
                     const retryable = isDeliveryRetryable(d.status)
                     const cancellable = isDeliveryCancellable(d.status)
                     const isBusy = busyDeliveryId === d.id
@@ -400,7 +410,7 @@ export function GroupMessageBubble({
                               <span>{t("groups.deliveryRetry")}</span>
                             </Button>
                           )}
-                          {retryable && canInterrupt && d.status === "deferred" && (
+                          {retryable && canInterruptTarget && d.status === "deferred" && (
                             <Button
                               type="button"
                               size="sm"

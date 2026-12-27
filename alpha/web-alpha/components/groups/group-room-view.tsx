@@ -10,7 +10,7 @@
 
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { CircleAlertIcon, LoaderCircleIcon, PauseIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -67,12 +67,19 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
   const { userId, refreshRooms } = useChatRooms()
   const roomHook = useChatRoom(roomId)
 
-  const [panelOpen, setPanelOpen] = useState(!isMobile)
+  const [desktopPanelOpen, setDesktopPanelOpen] = useState(true)
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
   const [busyUpdating, setBusyUpdating] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [addAgentOpen, setAddAgentOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
   const lastMarkedSeqRef = useRef(0)
+
+  const panelOpen = isMobile ? mobilePanelOpen : desktopPanelOpen
+  const handleTogglePanel = useCallback(() => {
+    if (isMobile) setMobilePanelOpen((v) => !v)
+    else setDesktopPanelOpen((v) => !v)
+  }, [isMobile])
 
   // Reset local read-cursor guard when switching rooms.
   useEffect(() => {
@@ -182,21 +189,25 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
     }
   }
 
-  const memberPanelNode = useMemo(() => {
-    if (!room) return null
-    return (
-      <GroupMemberPanel
-        roomState={state}
-        viewerUserId={userId}
-        busyUpdating={busyUpdating}
-        onOpenInvite={() => setInviteOpen(true)}
-        onOpenAddAgent={() => setAddAgentOpen(true)}
-        onOpenAgentSession={handleOpenAgentSession}
-        onToggleLeader={handleToggleLeader}
-        onRequestRemoveParticipant={(p) => setConfirmAction({ kind: "remove", participant: p })}
-      />
-    )
-  }, [busyUpdating, handleOpenAgentSession, handleToggleLeader, room, state, userId])
+  const renderMemberPanel = useCallback(
+    (clearWinTitlebar: boolean) => {
+      if (!room) return null
+      return (
+        <GroupMemberPanel
+          roomState={state}
+          viewerUserId={userId}
+          busyUpdating={busyUpdating}
+          clearWinTitlebar={clearWinTitlebar}
+          onOpenInvite={() => setInviteOpen(true)}
+          onOpenAddAgent={() => setAddAgentOpen(true)}
+          onOpenAgentSession={handleOpenAgentSession}
+          onToggleLeader={handleToggleLeader}
+          onRequestRemoveParticipant={(p) => setConfirmAction({ kind: "remove", participant: p })}
+        />
+      )
+    },
+    [busyUpdating, handleOpenAgentSession, handleToggleLeader, room, state, userId]
+  )
 
   if (roomHook.unavailable) {
     return (
@@ -251,6 +262,7 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
 
   const paused = Boolean(room.orchestration?.paused)
   const pausedByHopLimit = paused && room.orchestration?.pause_reason === "auto_hop_limit"
+  const canTogglePause = state.viewer_capabilities?.can_toggle_pause ?? true
 
   return (
     <div data-slot="group-room-view" className="flex h-full min-h-0 w-full min-w-0 overflow-hidden bg-background">
@@ -262,8 +274,8 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
           capabilities={state.viewer_capabilities}
           panelOpen={panelOpen}
           busyUpdating={busyUpdating}
-          clearWinTitlebar={!(panelOpen && !isMobile)}
-          onTogglePanel={() => setPanelOpen((v) => !v)}
+          clearWinTitlebar={!(desktopPanelOpen && !isMobile)}
+          onTogglePanel={handleTogglePanel}
           onTogglePause={handleTogglePause}
           onChangeBusyPolicy={handleChangeBusyPolicy}
           onRename={async (nextTitle) => {
@@ -300,7 +312,7 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
                 </span>
               )}
 
-              {paused && (
+              {paused && canTogglePause && (
                 <Button
                   type="button"
                   size="sm"
@@ -346,24 +358,24 @@ export function GroupRoomView({ roomId }: GroupRoomViewProps) {
       {/* Desktop right-hand docked member sidebar */}
       {!isMobile && (
         <Dock
-          open={panelOpen}
+          open={desktopPanelOpen}
           spec={MEMBER_PANEL_SPEC}
           resizeLabel={t("groups.membersResize")}
           resizeTitle={t("groups.membersResize")}
           className="border-l border-border/70"
         >
-          {memberPanelNode}
+          {renderMemberPanel(true)}
         </Dock>
       )}
 
       {/* Mobile member sheet */}
       {isMobile && (
-        <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
+        <Sheet open={mobilePanelOpen} onOpenChange={setMobilePanelOpen}>
           <SheetContent side="right" className="w-[85vw] max-w-sm p-0">
             <SheetHeader className="sr-only">
               <SheetTitle>{t("groups.membersPanelTitle")}</SheetTitle>
             </SheetHeader>
-            {memberPanelNode}
+            {renderMemberPanel(false)}
           </SheetContent>
         </Sheet>
       )}

@@ -455,10 +455,10 @@ describe("Phase 2 IM Group Timeline, Collapsed Private Notice & Delivery Receipt
       />
     )
 
-    // 1. Collapsed private-chat notice combines both targets across 3.5 hours into 1 strip & expands in-place
-    const noticeBtn = screen.getByText(/你 向 aa 全站、aa 交叉评审 发送了若干消息/)
+    // 1. Collapsed private-chat notice combines both targets across 3.5 hours into 1 strip & expands in-place (no extra CJK space after 你)
+    const noticeBtn = screen.getByText(/你向 aa 全站、aa 交叉评审发送了若干消息/)
     fireEvent.click(noticeBtn)
-    expect(screen.getByText(/你在私聊中向 aa 全站 发送了消息|你 在私聊中向 aa 全站 发送了消息/)).toBeTruthy()
+    expect(screen.getByText(/你在私聊中向 aa 全站发送了消息/)).toBeTruthy()
 
     // 2. Message grouping & alignment: first/last for consecutive Agent messages, end-aligned for self
     const messageRows = container.querySelectorAll('[data-slot="group-message-row"]')

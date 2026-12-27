@@ -209,7 +209,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const isNewConversationRoute = pathname === "/new" || pathname === "/"
   const singleDesktopDevice = getDesktopSingleDevice({ desktopMode, devicesLoaded, devices })
   const newConvTopDevice = isNewConversationRoute ? singleDesktopDevice : null
-  const hideMobileBar = pathname.startsWith("/sessions/")
+  const hideMobileBar = pathname.startsWith("/sessions/") || pathname.startsWith("/groups/")
 
   // Dismiss open workbench modals/sheets when a Desktop notification click or deep link navigates to a conversation/device.
   useEffect(() => {

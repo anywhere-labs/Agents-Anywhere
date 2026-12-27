@@ -87,7 +87,9 @@ export function GroupMessageList({
   )
 
   const leaderId = roomState.room?.orchestration?.leader_participant_id ?? null
-  const canInterrupt = (roomState.viewer_capabilities?.accessible_device_ids.length ?? 0) > 0
+  const canManageRoom = Boolean(roomState.viewer_capabilities?.can_manage_room)
+  const accessibleDeviceIds = roomState.viewer_capabilities?.accessible_device_ids ?? []
+  const canTogglePause = roomState.viewer_capabilities?.can_toggle_pause ?? true
   const lastEventSeq = roomState.events[roomState.events.length - 1]?.seq ?? 0
   const roomId = roomState.room?.id ?? null
 
@@ -199,7 +201,8 @@ export function GroupMessageList({
                   isLeader={Boolean(leaderId && senderId === leaderId)}
                   deliveries={deliveriesByEventId.get(row.event_id) ?? []}
                   participantById={participantById}
-                  canInterrupt={canInterrupt}
+                  canManageRoom={canManageRoom}
+                  accessibleDeviceIds={accessibleDeviceIds}
                   onOpenAgentSession={onOpenAgentSession}
                   onRetryDelivery={onRetryDelivery}
                   onCancelDelivery={onCancelDelivery}
@@ -232,7 +235,7 @@ export function GroupMessageList({
                   <Marker variant="separator" className="max-w-lg text-xs">
                     <MarkerContent>{sys.text}</MarkerContent>
                   </Marker>
-                  {isHopLimit && roomState.room?.orchestration?.paused && (
+                  {isHopLimit && roomState.room?.orchestration?.paused && canTogglePause && (
                     <Button
                       type="button"
                       size="sm"

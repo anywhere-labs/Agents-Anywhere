@@ -24,6 +24,8 @@ import {
 import { Input } from "@/components/ui/input"
 import { useChatRooms } from "@/lib/chat/chat-context"
 import type { RoomInviteView } from "@/lib/chat/chat-types"
+import { intlLocale } from "@/lib/i18n"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 import { formatChatError } from "./group-status-helpers"
 
@@ -35,20 +37,56 @@ export interface GroupInviteDialogProps {
 
 const EXPIRY_OPTIONS = [24, 72, 168] as const
 
-function toAbsoluteInviteUrl(inviteUrl: string, token: string): string {
+/**
+ * Resolves a shareable `https://...` invite link for Web and Desktop (`app://aa`).
+ * When the browser origin is non-HTTP (e.g. Electron Desktop `app://aa`), falls back to the active
+ * account's control-plane `serverUrl` with any trailing `/api/control` stripped.
+ */
+export function toAbsoluteInviteUrl(
+  inviteUrl: string,
+  token: string,
+  serverUrl?: string | null,
+  browserOrigin?: string | null
+): string {
   if (/^https?:\/\//i.test(inviteUrl)) return inviteUrl
   const path = inviteUrl.startsWith("/")
     ? inviteUrl
     : `/groups/accept?token=${encodeURIComponent(token)}`
-  if (typeof window !== "undefined" && window.location.origin.startsWith("http")) {
-    return `${window.location.origin}${path}`
+  const origin =
+    browserOrigin !== undefined
+      ? (browserOrigin ?? "")
+      : typeof window !== "undefined"
+        ? window.location.origin
+        : ""
+  if (/^https?:\/\//i.test(origin)) {
+    return `${origin.replace(/\/+$/, "")}${path}`
+  }
+  const trimmedServer = (serverUrl ?? "").trim()
+  if (/^https?:\/\//i.test(trimmedServer)) {
+    const base = trimmedServer.replace(/\/api\/control\/?$/i, "").replace(/\/+$/, "")
+    if (/^https?:\/\//i.test(base)) {
+      return `${base}${path}`
+    }
   }
   return path
 }
 
+function formatInviteExpiry(iso: string, locale: string): string {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return iso
+  return new Intl.DateTimeFormat(intlLocale(locale as "en" | "zh-CN"), {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(ms))
+}
+
 export function GroupInviteDialog({ open, onOpenChange, roomId }: GroupInviteDialogProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { client } = useChatRooms()
+  const workbench = useOptionalWorkbench()
+  const serverUrl = workbench?.activeAccount?.serverUrl ?? null
 
   const [email, setEmail] = useState("")
   const [expiresInHours, setExpiresInHours] = useState<number>(72)
@@ -104,7 +142,7 @@ export function GroupInviteDialog({ open, onOpenChange, roomId }: GroupInviteDia
         inviteeEmail: email.trim() || undefined,
         expiresInHours,
       })
-      const absUrl = toAbsoluteInviteUrl(res.invite_url, res.token)
+      const absUrl = toAbsoluteInviteUrl(res.invite_url, res.token, serverUrl)
       setCreatedUrl(absUrl)
       setEmail("")
       await loadInvites()
@@ -253,7 +291,9 @@ export function GroupInviteDialog({ open, onOpenChange, roomId }: GroupInviteDia
                       <p className="truncate font-medium text-foreground">
                         {inv.invitee_email || t("groups.inviteAnyAccount")}
                       </p>
-                      <p className="truncate text-muted-foreground">{inv.expires_at}</p>
+                      <p className="truncate text-muted-foreground tabular-nums">
+                        {formatInviteExpiry(inv.expires_at, locale)}
+                      </p>
                     </div>
                     <Button
                       type="button"
