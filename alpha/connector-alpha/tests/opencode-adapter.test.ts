@@ -47,6 +47,21 @@ import { startFakeOpenCodeServer, type FakeOpenCodeServer } from "./helpers/open
 const FIXED_NOW = 1798339999000;
 const FIXED_ISO = new Date(FIXED_NOW).toISOString();
 
+// Cross-platform test directory: keep the exact Windows inputs/assertions on win32 (drive-letter
+// normalization, backslashes, case-sensitive filtering) and use POSIX paths everywhere else.
+const IS_WIN = process.platform === "win32";
+const TEST_DIR = IS_WIN ? "D:\\Github\\Agents-Anywhere" : "/work/agents-anywhere";
+const TEST_DIR_SLASH = IS_WIN ? "D:/Github/Agents-Anywhere" : "/work/agents-anywhere";
+const TEST_DIR_LOWER = IS_WIN ? "d:/github/agents-anywhere" : "/work/agents-anywhere";
+const TEST_DIR_LOWER_SLASH = IS_WIN ? "D:/github/agents-anywhere" : "/work/agents-anywhere";
+const TEST_DIR_LOWER_NORMALIZED = IS_WIN ? "D:\\github\\agents-anywhere" : "/work/agents-anywhere";
+const TEST_DIR_NONMATCHING_INPUT = IS_WIN ? "d:/github/agents-anywhere" : "/work/agents-anywhere-other";
+const TEST_DIR_NONMATCHING_NORMALIZED = IS_WIN ? "D:\\github\\agents-anywhere" : "/work/agents-anywhere-other";
+
+function withTestLocation(session: OcSessionInfo): OcSessionInfo {
+  return { ...session, location: { directory: TEST_DIR } };
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -104,7 +119,7 @@ async function createTestEnv(t: TestContext, overrides: Partial<OpenCodeAgentAda
   const env: TestEnv = {
     server,
     adapter: undefined as unknown as OpenCodeAgentAdapter,
-    sessions: [structuredClone(FIXTURE_SESSION), structuredClone(FIXTURE_CHILD_SESSION)],
+    sessions: [withTestLocation(structuredClone(FIXTURE_SESSION)), withTestLocation(structuredClone(FIXTURE_CHILD_SESSION))],
     messages: structuredClone(FIXTURE_MESSAGES_ASC),
     olderMessages: [],
     olderCursor: null,
@@ -165,7 +180,7 @@ async function createTestEnv(t: TestContext, overrides: Partial<OpenCodeAgentAda
       tokens: { input: 0, output: 0 },
       time: { created: FIXED_NOW - 1000, updated: FIXED_NOW - 1000 },
       ...(typeof body.title === "string" ? { title: body.title } : {}),
-      location: { directory: typeof location.directory === "string" ? location.directory : "D:\\Github\\Agents-Anywhere" },
+      location: { directory: typeof location.directory === "string" ? location.directory : TEST_DIR },
     };
     env.sessions.push(created);
     return { body: { data: created } };
@@ -377,9 +392,9 @@ async function createTestEnv(t: TestContext, overrides: Partial<OpenCodeAgentAda
     agentId: "opencode",
     agentTitle: "OpenCode",
     command: "opencode",
-    defaultCwd: "D:\\Github\\Agents-Anywhere",
+    defaultCwd: TEST_DIR,
     env: {},
-    serviceJsonPath: "C:\\fake\\service.json",
+    serviceJsonPath: IS_WIN ? "C:\\fake\\service.json" : "/fake/service.json",
     readFile: async () => registration,
     attachTimeoutMs: 1_000,
     spawn: "never",
@@ -440,18 +455,18 @@ test("adapter: getAgents/authenticate/inspectContext load catalog once per direc
   const auth = await env.adapter.authenticate({ method_id: "none" }, {});
   assert.equal(auth.status, "authenticated");
 
-  const ctx = await env.adapter.inspectContext({ cwd: "d:/github/agents-anywhere" }, {});
-  assert.equal(ctx.cwd, "d:/github/agents-anywhere");
+  const ctx = await env.adapter.inspectContext({ cwd: TEST_DIR_LOWER }, {});
+  assert.equal(ctx.cwd, TEST_DIR_LOWER);
   assert.equal(ctx.agent.id, "opencode");
   const selectionIds = ctx.selections.map((s) => s.id);
   assert.deepEqual(selectionIds, ["agent", "model", "variant"]);
   assert.equal(JSON.stringify(ctx.selections).includes("XXXXXXXX"), false);
   assert.equal(JSON.stringify(ctx.commands).includes("guided AGENTS.md setup"), true);
   const agentRequest = env.server.findRequests("GET", "/api/agent")[0];
-  assert.equal(agentRequest?.query.get("location[directory]"), "D:\\github\\agents-anywhere");
+  assert.equal(agentRequest?.query.get("location[directory]"), TEST_DIR_LOWER_NORMALIZED);
   assert.equal(env.catalogRequests, 1);
   // second inspectContext in the same directory is served from cache
-  await env.adapter.inspectContext({ cwd: "D:/github/agents-anywhere" }, {});
+  await env.adapter.inspectContext({ cwd: TEST_DIR_LOWER_SLASH }, {});
   assert.equal(env.catalogRequests, 1);
 });
 
@@ -473,14 +488,17 @@ test("adapter: getSessions pagination, cwd directory filter, and zero location-s
   assert.equal(page2.sessions.length, 0);
   assert.equal(page2.next_cursor, undefined);
 
-  const byCwd = await env.adapter.getSessions({ cwd: "D:/Github/Agents-Anywhere" }, {});
+  const byCwd = await env.adapter.getSessions({ cwd: TEST_DIR_SLASH }, {});
   const cwdList = env.server.findRequests("GET", "/api/session").at(-1)!;
-  assert.equal(cwdList.query.get("directory"), "D:\\Github\\Agents-Anywhere");
+  assert.equal(cwdList.query.get("directory"), TEST_DIR);
   assert.equal(byCwd.sessions.length, 2);
 
-  // exact, case-sensitive directory match: lowercase query yields nothing (server semantics)
-  const lower = await env.adapter.getSessions({ cwd: "d:/github/agents-anywhere" }, {});
-  assert.equal(lower.sessions.length, 0);
+  // exact, case-sensitive directory match: on win32 a lowercase-drive variant normalizes to a
+  // different string and yields nothing; on POSIX a genuinely different directory yields nothing.
+  const nonMatching = await env.adapter.getSessions({ cwd: TEST_DIR_NONMATCHING_INPUT }, {});
+  const nonMatchingList = env.server.findRequests("GET", "/api/session").at(-1)!;
+  assert.equal(nonMatchingList.query.get("directory"), TEST_DIR_NONMATCHING_NORMALIZED);
+  assert.equal(nonMatching.sessions.length, 0);
 
   assert.equal(env.catalogRequests, 0);
   for (const r of env.server.requests) {
@@ -517,7 +535,7 @@ test("adapter: createSession mints deterministic ses_ id, sends selections and i
     {
       client_request_id: "req-1",
       title: "Created via AAP",
-      cwd: "D:/Github/Agents-Anywhere",
+      cwd: TEST_DIR_SLASH,
       selections: { agent: "build", model: "opencode/deepseek-v4.1-flash-free", variant: "max" },
       initial_send: {
         client_msg_id: "client-initial-1",
@@ -532,7 +550,7 @@ test("adapter: createSession mints deterministic ses_ id, sends selections and i
   const body = env.createdBodies[0]!;
   assert.match(String(body.id), /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/u);
   assert.equal(body.title, "Created via AAP");
-  assert.deepEqual(body.location, { directory: "D:\\Github\\Agents-Anywhere" });
+  assert.deepEqual(body.location, { directory: TEST_DIR });
   assert.equal(body.agent, "build");
   assert.deepEqual(body.model, { id: "deepseek-v4.1-flash-free", providerID: "opencode", variant: "max" });
   assert.equal(res.session.id, body.id);
@@ -549,14 +567,14 @@ test("adapter: createSession mints deterministic ses_ id, sends selections and i
   assert.equal(files[0]?.name, "README");
 
   // same client_request_id + same clock -> same id (server idempotency)
-  const res2 = await env.adapter.createSession({ client_request_id: "req-1", cwd: "D:/Github/Agents-Anywhere", title: "Created via AAP" }, {});
+  const res2 = await env.adapter.createSession({ client_request_id: "req-1", cwd: TEST_DIR_SLASH, title: "Created via AAP" }, {});
   assert.equal(env.createdBodies[1]!.id, body.id);
   assert.equal(res2.session.id, body.id);
 
   await assert.rejects(
     () =>
       env.adapter.createSession(
-        { cwd: "D:/Github/Agents-Anywhere", selections: { model: "unknown/model" } },
+        { cwd: TEST_DIR_SLASH, selections: { model: "unknown/model" } },
         {},
       ),
     (err: unknown) => err instanceof AapError && err.code === "invalid_argument",
@@ -566,7 +584,7 @@ test("adapter: createSession mints deterministic ses_ id, sends selections and i
     await assert.rejects(
       () =>
         env.adapter.createSession(
-          { cwd: "D:/Github/Agents-Anywhere", selections: { agent: unavailable } },
+          { cwd: TEST_DIR_SLASH, selections: { agent: unavailable } },
           {},
         ),
       (err: unknown) => err instanceof AapError && err.code === "invalid_argument",
@@ -659,7 +677,7 @@ test("adapter: getSnapshot synthesizes turns/interactions/queued and caches cata
   );
   assert.ok(catalogRequests.length >= 4);
   for (const r of catalogRequests) {
-    assert.equal(r.query.get("location[directory]"), "D:\\Github\\Agents-Anywhere");
+    assert.equal(r.query.get("location[directory]"), TEST_DIR);
   }
 });
 
@@ -1022,7 +1040,7 @@ test("adapter: interrupt, send (started/steered/queued/command), promoteQueued, 
   const { commands } = await env.adapter.getCommands({ session_id: sessionId }, {});
   assert.deepEqual(commands.map((c) => c.id), ["init", "review", "goal"]);
   const commandCatalog = env.server.findRequests("GET", "/api/command").at(-1);
-  assert.equal(commandCatalog?.query.get("location[directory]"), "D:\\Github\\Agents-Anywhere");
+  assert.equal(commandCatalog?.query.get("location[directory]"), TEST_DIR);
 
   const { slots } = await env.adapter.getSlots({ session_id: sessionId }, {});
   assert.deepEqual(slots, []);
