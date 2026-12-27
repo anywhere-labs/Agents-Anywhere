@@ -750,8 +750,6 @@ private fun SettingsRootPage(
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
             GroupedDivider()
-            SettingsTelemetryInlineRow()
-            GroupedDivider()
             GroupedNavigationRow(
                 "帮助中心",
                 "CircleHelp",
@@ -786,6 +784,10 @@ private fun SettingsRootPage(
                 valueColor = aboutValueColor,
                 onClick = { onNavigate(SettingsPage.About) },
             )
+        }
+
+        GroupedSection {
+            SettingsTelemetryInlineRow()
         }
 
         UIKitText(

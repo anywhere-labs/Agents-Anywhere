@@ -400,8 +400,6 @@ private struct AccountSettingsSheetContent: View {
                         )
                     }
 
-                    AppTelemetryInlineRow()
-
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         openURL(workspace.helpCenterURL)
@@ -450,6 +448,10 @@ private struct AccountSettingsSheetContent: View {
                     .accessibilityIdentifier("settings.about")
                 } header: {
                     Text("此应用")
+                }
+
+                Section {
+                    AppTelemetryInlineRow()
                 } footer: {
                     Text("\(AppChannelConfig.current.displayName) · \(SettingsStore.currentAppVersion)")
                         .font(.footnote)
