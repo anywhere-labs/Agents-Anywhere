@@ -223,11 +223,12 @@
             "device_id": "dev_mac",
             "session_id": "agy:s1",
             "interaction_id": "int_1",
-            "role": "approval",
+            "role": "question",
             "blocking": true,
-            "title": "Run build",
-            "can_answer_inline": true,
-            "options": [{ "id": "allow", "label": "Allow", "style": "primary" }],
+            "title": "pending_question",
+            "can_open_interaction": true,
+            "can_answer_inline": false,
+            "options": [],
             "status": "pending"
           }
         },

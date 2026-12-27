@@ -1179,6 +1179,8 @@ test("MultiAgentAapHub wakes idle-sleeping agent on aa-via=chat send and interac
   await waitClosed(2);
   assert.equal(hub.runtimeInfo("codex").sleeping, true);
 
+  const observed: Array<[string,Promise<boolean>]> = [];
+  const stop = acceptedEvents[0]?.chatTurn?.onInteract?.((id,confirmed) => observed.push([id,confirmed]));
   const interactRes = await interceptor(
     makeMockCtx({
       service: AAP_MESHCALL_SESSIONS_SERVICE,
@@ -1196,7 +1198,11 @@ test("MultiAgentAapHub wakes idle-sleeping agent on aa-via=chat send and interac
         {},
       ),
   );
+  stop?.();
   assert.deepEqual(interactRes, { resolved: true });
+  assert.equal(observed.length,1);
+  assert.equal(observed[0]?.[0],"ix_1");
+  assert.equal(await observed[0]?.[1],true);
   assert.equal(hub.runtimeInfo("codex").sleeping, false);
   assert.equal(interactCalls, 1);
 });

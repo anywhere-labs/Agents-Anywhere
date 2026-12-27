@@ -6,7 +6,8 @@
  * Security & privacy invariants:
  * - Strictly `normal` mode only: in `encrypted` mode, NEVER fetches tracked sessions, NEVER
  *   retains session IDs, and NEVER calls `report_private_chat_activity`.
- * - Zero message body: ONLY sends `{ session_id, client_msg_id, occurred_at, actor_user_id?, actor_role? }`.
+ * - Private notices contain no message body. Approval progress contains only identifiers, role,
+ *   a fixed title, expiry and confirmed interaction IDs. The latest revision survives reconnects.
  * - Loop suppression: messages with `client_msg_id` starting with `chat_msg_` or `chat_nudge_`
  *   are immediately enrolled into `trackedSessions` (for instant tracking without waiting for
  *   the periodic poll) and NEVER reported as private 1v1 chats.

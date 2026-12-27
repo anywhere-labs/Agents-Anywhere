@@ -30,7 +30,8 @@ export const snapshot = SnapshotSchema.parse({
       id: "approval",
       role: "permission",
       blocking: true,
-      title: "private",
+      title: "private command /secret/checkout",
+      summary: "PRIVATE ARGUMENTS",
       turn_id: "t1",
       created_at: now,
       actions: [{ kind: "button", id: "yes", label: "Approve", tone: "accent" }],
@@ -38,7 +39,10 @@ export const snapshot = SnapshotSchema.parse({
   ],
 });
 
-export function fixtureService(onSend?: (req: Parameters<AapHandler["send"]>[0]) => void) {
+export function fixtureService(
+  onSend?: (req: Parameters<AapHandler["send"]>[0]) => void,
+  onInteract?: (req: Parameters<AapHandler["interact"]>[0]) => Promise<{ resolved: boolean }>,
+) {
   const handler: Partial<AapHandler> = {
     getSession: async ({ session_id }) => {
       if (session_id !== session.id) throw new AapError("not_found", "missing");
@@ -49,9 +53,9 @@ export function fixtureService(onSend?: (req: Parameters<AapHandler["send"]>[0])
     getSnapshot: async () => snapshot,
     getTimeline: async () => ({ epoch: snapshot.epoch, turns: [], has_more: false }),
     interrupt: async () => ({ ok: true }),
-    interact: async ({ interaction_id }) => {
-      if (interaction_id === "closed") throw new AapError("interaction_closed", "closed");
-      return { resolved: true };
+    interact: async (req) => {
+      if (req.interaction_id === "closed") throw new AapError("interaction_closed", "closed");
+      return onInteract ? onInteract(req) : { resolved: true };
     },
     send: async (req) => {
       onSend?.(req);

@@ -155,6 +155,9 @@ class Events:
 
     async def interaction(self, event, state):
         ix = event.interaction
+        if state != "pending":
+            ix.can_answer_inline = False
+            ix.strip_details()
         ix.version += 1
         await self.c.execute(
             update(E)

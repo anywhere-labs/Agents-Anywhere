@@ -51,7 +51,7 @@ from aa_control.core.chat_models import (
 )
 from aa_control.core.chat_rules import DeviceError
 from aa_control.core.config import ControlSettings, RouterEndpoint
-from aa_control.core.models import EmptyRequest, PresenceReport
+from aa_control.core.models import EmptyRequest, OpenTunnelResponse, PresenceReport
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.router_pool import MeshCallRouterPool
 
@@ -74,6 +74,21 @@ class _SendMsgReq(BaseModel):
     room_id: str
     parts: list[MessagePart]
     client_msg_id: str
+
+
+class _OpenReq(BaseModel):
+    device_id: str
+
+
+class _InteractReq(BaseModel):
+    session_id: str
+    interaction_id: str
+    action_id: str
+    input: str
+
+
+class _InteractOut(BaseModel):
+    resolved: bool
 
 
 class _ReportPrivateReq(BaseModel):
@@ -442,12 +457,52 @@ async def test_aa_chat_v1_real_local_router_e2e(
                     await chat.delivery.run_once()
                     page = await chat.views.list_events(uid, room_id)
                     async with asyncio.timeout(5):
+                        while not any(e.interaction for e in page.events):
+                            await asyncio.sleep(0.02)
+                            page = await chat.views.list_events(uid, room_id)
+                    card = next(e for e in page.events if e.interaction)
+                    assert (
+                        card.interaction.can_open_interaction
+                        and not card.interaction.can_answer_inline
+                    )
+                    assert not card.interaction.options and not card.interaction.summary
+                    assert card.interaction.title == "pending_approval"
+                    opened = await alice_mesh.call_unary(
+                        "aa.v3.Control",
+                        "open_tunnel",
+                        _OpenReq(device_id=dev_id),
+                        OpenTunnelResponse,
+                    )
+                    # The native client sends input only through the device tunnel.
+                    async with Mesh(Router(opened.router_url), tunnel=opened.credential) as native:
+                        answer = await native.call_unary(
+                            "aap.v1.Sessions",
+                            "interact",
+                            _InteractReq(
+                                session_id=card.interaction.session_id,
+                                interaction_id=card.interaction.interaction_id,
+                                action_id="yes",
+                                input="PRIVATE feedback",
+                            ),
+                            _InteractOut,
+                            instance=card.interaction.device_id,
+                        )
+                        assert answer.resolved
+                    async with asyncio.timeout(5):
                         while not page.deliveries[0].completion:
                             await asyncio.sleep(0.02)
                             page = await chat.views.list_events(uid, room_id)
                     approval = next(e.interaction for e in page.events if e.interaction)
-                    assert approval.role == "approval" and approval.options[0].tone == "accent"
-                    assert approval.status == "dismissed"
+                    assert [e.id for e in page.events if e.interaction] == [card.id]
+                    assert approval.role == "approval" and not approval.options
+                    assert approval.status == approval.result_code == "resolved"
+                    assert (
+                        not approval.can_open_interaction
+                        and approval.version > card.interaction.version
+                    )
+                    assert not approval.resolved_option_label
+                    for secret in ("PRIVATE", "/secret/checkout", "Approve"):
+                        assert secret not in page.model_dump_json()
                     assert page.deliveries[0].completion.publication == "unpublished"
                     assert page.deliveries[0].aap_epoch == "ep-77"
                     assert "PRIVATE ANSWER" not in page.model_dump_json()

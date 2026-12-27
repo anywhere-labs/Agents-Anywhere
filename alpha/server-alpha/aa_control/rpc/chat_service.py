@@ -315,8 +315,9 @@ class ChatRpcService:
         activity_detail: ActivityDetail | None = None,
         has_final_reply: bool | None = None,
         interactions: list[ActivityInteraction] | None = None,
+        resolved_interaction_ids: list[str] | None = None,
     ) -> ChatOkResponse:
-        """Correlate coarse progress and completion with an accepted group send."""
+        """Report coarse progress, pending card identifiers and confirmed native resolutions for a group turn."""
         ok = await self._call(
             self._chat.delivery.report_agent_activity(
                 _require_device(ctx).device_id,
@@ -329,6 +330,7 @@ class ChatRpcService:
                 activity_detail,
                 has_final_reply,
                 interactions,
+                resolved_interaction_ids,
             )
         )
         return ChatOkResponse(ok=ok)
@@ -555,7 +557,7 @@ class ChatRpcService:
         reason: str | None = None,
         expected_version: int | None = None,
     ) -> EventResponse:
-        """Answer an inline button interaction card after re-verifying caller device ownership or share access."""
+        """Answer a legacy inline card. For new cards, open the native session and use Sessions.interact."""
         return await self._call(
             self._chat.messages.answer_interaction(
                 _require_client(ctx).user_id,

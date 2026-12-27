@@ -320,7 +320,7 @@ class Messages:
                         ix.resolved_at = utc_now_iso()
                         ix.resolved_by_user_id = user_id
                         ix.resolved_by_display_name = actor.display_name
-                        ix.resolved_option_label = option.label
+                        ix.result_code = "resolved"
                     elif failure == "interaction_closed":
                         ix.status = "dismissed"
                     elif failure != "unknown":

@@ -250,13 +250,10 @@
               "interaction_id": "int_1",
               "role": "approval",
               "blocking": true,
-              "title": "Run tests",
-              "summary": "pytest -q",
-              "can_answer_inline": true,
-              "options": [
-                { "id": "allow", "label": "Allow", "style": "primary" },
-                { "id": "deny", "label": "Deny", "style": "danger" }
-              ],
+              "title": "pending_approval",
+              "can_open_interaction": true,
+              "can_answer_inline": false,
+              "options": [],
               "status": "pending",
               "resolved_by_user_id": null,
               "resolved_by_display_name": null,
@@ -313,18 +310,13 @@
               "interaction_id": "int_1",
               "role": "approval",
               "blocking": true,
-              "title": "Run tests",
-              "summary": "pytest -q",
-              "can_answer_inline": true,
-              "options": [
-                { "id": "allow", "label": "Allow", "style": "primary" },
-                { "id": "deny", "label": "Deny", "style": "danger" }
-              ],
+              "title": "resolved",
+              "can_open_interaction": false,
+              "can_answer_inline": false,
+              "options": [],
               "version": 2,
               "status": "resolved",
-              "resolved_by_user_id": "u_alice",
-              "resolved_by_display_name": "Alice",
-              "resolved_option_label": "Allow",
+              "result_code": "resolved",
               "resolved_at": "2026-12-27T10:03:10Z"
             },
             "system": null
@@ -345,7 +337,8 @@
               "session_id": "agy:s1",
               "interaction_id": "int_1",
               "role": "approval",
-              "title": "Run tests",
+              "title": "pending_approval",
+              "can_open_interaction": true,
               "status": "pending",
               "version": 1
             }
@@ -377,7 +370,9 @@
       "expected": {
         "event_seqs": [1, 2, 3],
         "event_ids": ["ev_01", "ev_02", "ev_03"],
-        "interaction_statuses": { "ev_03": "resolved" }
+        "interaction_statuses": { "ev_03": "resolved" },
+        "interaction_result_codes": { "ev_03": "resolved" },
+        "can_open_interaction": { "ev_03": false }
       }
     },
     {
@@ -626,13 +621,10 @@
               "interaction_id": "int_shell_9",
               "role": "approval",
               "blocking": true,
-              "title": "Run rm -rf dist",
-              "summary": null,
-              "can_answer_inline": true,
-              "options": [
-                { "id": "allow", "label": "Allow", "style": "primary" },
-                { "id": "deny", "label": "Deny", "style": "danger" }
-              ],
+              "title": "pending_approval",
+              "can_open_interaction": true,
+              "can_answer_inline": false,
+              "options": [],
               "status": "pending",
               "resolved_by_user_id": null,
               "resolved_by_display_name": null,
@@ -669,6 +661,7 @@
       ],
       "expected": {
         "accessible_device_ids": [],
+        "can_open_interaction": { "ev_approval_1": false },
         "derived_viewer_can_answer_inline": { "ev_approval_1": false },
         "derived_viewer_can_open_native": { "pt_agent_shared": false }
       }

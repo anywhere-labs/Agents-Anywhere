@@ -12,7 +12,7 @@ dependencies = [
     "httpx[http2]>=0.28.1",
     "loguru>=0.7.3",
     "meshcall>=0.5.3",
-    "pydantic>=2.10.0",
+    "pydantic>=2.12.0",
     "pyjwt>=2.10.0",
     "python-multipart>=0.0.20",
     # fakeredis (2.40.0) cannot create a client with redis-py 8.2.0; lift once fakeredis supports it.

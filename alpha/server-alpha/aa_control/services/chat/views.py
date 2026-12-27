@@ -153,25 +153,23 @@ class Viewer:
             if (
                 ix.source_participant_id not in self.access
                 or ix.device_id not in self.devices
-                or not ix.delivery_id
+                or self.members[ix.source_participant_id].device_id != ix.device_id
+                or self.members[ix.source_participant_id].session_id != ix.session_id
             ):
                 e.interaction = m.InteractionPayload(
                     source_participant_id=ix.source_participant_id,
-                    device_id="",
-                    session_id="",
-                    interaction_id="",
                     title="waiting_approval" if ix.status == "pending" else ix.status,
                     role=ix.role,
                     status=ix.status,
+                    result_code="resolved" if ix.status == "resolved" else None,
                     version=ix.version,
                     delivery_id=ix.delivery_id,
                 )
             else:
-                ix.can_answer = (
-                    ix.status == "pending"
-                    and ix.can_answer_inline
-                    and not expired(ix.expires_at, utc_now())
-                )
+                pending = ix.status == "pending" and not expired(ix.expires_at, utc_now())
+                ix.can_open_interaction = bool(pending and ix.interaction_id)
+                ix.can_answer = bool(pending and ix.can_answer_inline and ix.delivery_id)
+                ix.strip_details()
         if msg := e.message:
             for part in msg.parts:
                 if (ref := part.resource_ref) and ref.device_id not in self.devices:

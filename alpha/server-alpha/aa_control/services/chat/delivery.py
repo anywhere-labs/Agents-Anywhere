@@ -316,6 +316,7 @@ class DeliveryWorker:
         activity_detail=None,
         has_final_reply=None,
         interactions=None,
+        resolved_interaction_ids=None,
     ):
         if not session_id or not client_msg_id or not turn_id or not epoch or revision < 1:
             raise ValidationError("invalid correlation")
@@ -383,7 +384,14 @@ class DeliveryWorker:
                 )
                 ch.deliveries.append(d.id)
                 d.aap_turn_id = turn_id
-                await self._interactions(tx, ch, p, d, interactions or [] if waiting else [])
+                await self._interactions(
+                    tx,
+                    ch,
+                    p,
+                    d,
+                    (interactions or []) if waiting else [],
+                    set(resolved_interaction_ids or ()),
+                )
             if (
                 phase == "completed"
                 and not d.lease_token
@@ -395,15 +403,20 @@ class DeliveryWorker:
             return True
         return False
 
-    async def _interactions(self, tx, ch, p, d, items):
-        incoming = {ix.interaction_id: ix for ix in items}
+    async def _interactions(self, tx, ch, p, d, items, resolved):
+        incoming = {ix.interaction_id: ix for ix in items if ix.interaction_id not in resolved}
         for ev in await tx.events.pending(p.id):
             ix = ev.interaction
             if ix.delivery_id != d.id:
                 continue
             if incoming.pop(ix.interaction_id, None) is not None:
                 continue
-            ix.status = "expired" if expired(ix.expires_at, utc_now()) else "dismissed"
+            if ix.interaction_id in resolved:
+                # Native AAP proves completion only. It never tells us which option was chosen.
+                ix.status = ix.result_code = "resolved"
+                ix.resolved_at = utc_now_iso()
+            else:
+                ix.status = "expired" if expired(ix.expires_at, utc_now()) else "dismissed"
             await tx.events.interaction(ev, ix.status)
             ch.events.append(ev.id)
         for item in incoming.values():
@@ -420,12 +433,16 @@ class DeliveryWorker:
                 except ValueError as exc:
                     raise ValidationError("invalid expiry") from exc
             ix = m.InteractionPayload(
-                **item.model_dump(),
+                # Old devices may still send arbitrary titles, summaries and button text.
+                # Store only the safe allowlist, never a dump of the device payload.
+                interaction_id=item.interaction_id,
+                role=item.role,
+                title=f"pending_{item.role}",
+                expires_at=dt.isoformat() if item.expires_at else None,
                 source_participant_id=p.id,
                 delivery_id=d.id,
                 device_id=p.device_id,
                 session_id=p.session_id,
-                can_answer_inline=bool(item.options),
             )
             ev = await tx.events.append(p.room_id, "interaction", ix, key=key)
             ch.events.append(ev.id)

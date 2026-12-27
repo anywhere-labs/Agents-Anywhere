@@ -63,6 +63,7 @@ from tests.chat_fixtures import (
     _text_part,
     deliver,
     device_rpc,
+    legacy_approval,
     mention,
     receipt,
     report,
@@ -990,6 +991,10 @@ async def test_permission_projection_all_history_live_and_confirmed_forward(
         and not ix.interaction.can_answer
         and not ix.interaction.options
     )
+    assert not ix.interaction.can_open_interaction
+    for projected in (page.events, snap.events):
+        raw = next(e.interaction for e in projected if e.interaction).model_dump(mode="json")
+        assert not {"device_id", "session_id", "interaction_id"}.intersection(raw)
     with pytest.raises(ForbiddenError):
         await chat.messages.answer_interaction(uid, g.rid, ix.id, "yes")
     with pytest.raises(ForbiddenError):
@@ -1035,15 +1040,11 @@ async def test_approval_first_winner_and_real_input(group):
     g = group
     d = (await deliver(g)).deliveries[0]
     await g.chat.delivery.run_once()
-    card = m.ActivityInteraction(
-        interaction_id="ix",
-        title="confirm",
-        role="approval",
-        options=[m.InteractionButtonOption(id="yes", label="Allow", tone="accent")],
-    )
-    await report(g, d, "waiting_approval", interactions=[card])
+    await legacy_approval(g, d)
     ev = (await g.chat.views.list_events(g.uid, g.rid)).events[-1]
-    assert ev.interaction.can_answer
+    assert ev.interaction.can_answer and ev.interaction.can_open_interaction
+    assert not ev.interaction.options and not ev.interaction.summary
+    assert "legacy /secret/path" not in ev.model_dump_json()
 
     async def decide():
         return await g.chat.messages.answer_interaction(

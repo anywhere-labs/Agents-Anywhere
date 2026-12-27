@@ -1067,6 +1067,21 @@
                   ],
                   "default": null,
                   "title": "Interactions"
+                },
+                "resolved_interaction_ids": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Resolved Interaction Ids"
                 }
               },
               "required": [
@@ -1090,7 +1105,8 @@
             "phase",
             "activity_detail",
             "has_final_reply",
-            "interactions"
+            "interactions",
+            "resolved_interaction_ids"
           ],
           "response": {
             "module": "aa_control.core.chat_models",
@@ -1115,7 +1131,7 @@
             "key": null
           },
           "binding": "instance",
-          "description": "Correlate coarse progress and completion with an accepted group send.",
+          "description": "Report coarse progress, pending card identifiers and confirmed native resolutions for a group turn.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -2763,14 +2779,17 @@
                       "type": "string"
                     },
                     "device_id": {
+                      "default": "",
                       "title": "Device Id",
                       "type": "string"
                     },
                     "session_id": {
+                      "default": "",
                       "title": "Session Id",
                       "type": "string"
                     },
                     "interaction_id": {
+                      "default": "",
                       "title": "Interaction Id",
                       "type": "string"
                     },
@@ -2891,6 +2910,23 @@
                       "title": "Can Answer",
                       "type": "boolean"
                     },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
                     "version": {
                       "default": 1,
                       "title": "Version",
@@ -2911,9 +2947,6 @@
                   },
                   "required": [
                     "source_participant_id",
-                    "device_id",
-                    "session_id",
-                    "interaction_id",
                     "role",
                     "title"
                   ],
@@ -6459,14 +6492,17 @@
                       "type": "string"
                     },
                     "device_id": {
+                      "default": "",
                       "title": "Device Id",
                       "type": "string"
                     },
                     "session_id": {
+                      "default": "",
                       "title": "Session Id",
                       "type": "string"
                     },
                     "interaction_id": {
+                      "default": "",
                       "title": "Interaction Id",
                       "type": "string"
                     },
@@ -6587,6 +6623,23 @@
                       "title": "Can Answer",
                       "type": "boolean"
                     },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
                     "version": {
                       "default": 1,
                       "title": "Version",
@@ -6607,9 +6660,6 @@
                   },
                   "required": [
                     "source_participant_id",
-                    "device_id",
-                    "session_id",
-                    "interaction_id",
                     "role",
                     "title"
                   ],
@@ -8110,14 +8160,17 @@
                       "type": "string"
                     },
                     "device_id": {
+                      "default": "",
                       "title": "Device Id",
                       "type": "string"
                     },
                     "session_id": {
+                      "default": "",
                       "title": "Session Id",
                       "type": "string"
                     },
                     "interaction_id": {
+                      "default": "",
                       "title": "Interaction Id",
                       "type": "string"
                     },
@@ -8238,6 +8291,23 @@
                       "title": "Can Answer",
                       "type": "boolean"
                     },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
                     "version": {
                       "default": 1,
                       "title": "Version",
@@ -8258,9 +8328,6 @@
                   },
                   "required": [
                     "source_participant_id",
-                    "device_id",
-                    "session_id",
-                    "interaction_id",
                     "role",
                     "title"
                   ],
@@ -8677,7 +8744,7 @@
             "key": null
           },
           "binding": "instance",
-          "description": "Answer an inline button interaction card after re-verifying caller device ownership or share access.",
+          "description": "Answer a legacy inline card. For new cards, open the native session and use Sessions.interact.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -11162,14 +11229,17 @@
                       "type": "string"
                     },
                     "device_id": {
+                      "default": "",
                       "title": "Device Id",
                       "type": "string"
                     },
                     "session_id": {
+                      "default": "",
                       "title": "Session Id",
                       "type": "string"
                     },
                     "interaction_id": {
+                      "default": "",
                       "title": "Interaction Id",
                       "type": "string"
                     },
@@ -11290,6 +11360,23 @@
                       "title": "Can Answer",
                       "type": "boolean"
                     },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
                     "version": {
                       "default": 1,
                       "title": "Version",
@@ -11310,9 +11397,6 @@
                   },
                   "required": [
                     "source_participant_id",
-                    "device_id",
-                    "session_id",
-                    "interaction_id",
                     "role",
                     "title"
                   ],

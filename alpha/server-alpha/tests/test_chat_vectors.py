@@ -134,6 +134,12 @@ def reduce_room_state(state: RoomState, frame: RoomWatchFrame) -> RoomState:
         state.read_cursor = frame.read_cursor
     elif frame.type == "viewer_capabilities_upsert" and frame.viewer_capabilities is not None:
         state.viewer_capabilities = frame.viewer_capabilities
+        # Revoke cached card access immediately, even before the replacement snapshot.
+        for ev in state.events.values():
+            ix = ev.interaction
+            if ix and ix.device_id not in frame.viewer_capabilities.accessible_device_ids:
+                ix.can_open_interaction = False
+                ix.device_id = ix.session_id = ix.interaction_id = ""
     elif frame.type == "heartbeat":
         pass
     return state
@@ -270,6 +276,10 @@ def test_reducer_golden_vector(vector: dict[str, Any]) -> None:
         for eid, st in exp["interaction_statuses"].items():
             assert state.events[eid].interaction is not None
             assert state.events[eid].interaction.status == st
+    for eid, code in exp.get("interaction_result_codes", {}).items():
+        assert state.events[eid].interaction.result_code == code
+    for eid, allowed in exp.get("can_open_interaction", {}).items():
+        assert state.events[eid].interaction.can_open_interaction is allowed
     if "delivery_statuses" in exp:
         for did, st in exp["delivery_statuses"].items():
             assert state.deliveries[did].status == st

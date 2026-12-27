@@ -5,6 +5,7 @@ import { LocalRouter, Mesh } from "meshcall";
 import { SendResultSchema, SnapshotSchema, type WatchEvent } from "@anywhere-labs/aap";
 import { fixtureService, snapshot } from "./chat-aap-fixture.js";
 import { ChatActivityReporter } from "../src/host/chat-activity-reporter.js";
+import { ChatInteractions } from "../src/runtime/agents/hub/chat-interactions.js";
 import { observeChatTurn } from "../src/host/chat-turn.js";
 
 test("Chat wire vectors through real AAP MeshCall request and result schemas", async () => {
@@ -88,7 +89,10 @@ test("Queued activity waits for its own user item and never uploads a private bo
   );
   assert.ok(reports.every((r) => r.turn_id === "t1" && r.epoch === "ep-77"));
   assert.equal(reports.at(-1)?.has_final_reply, true);
-  assert.match(JSON.stringify(reports[0]), /"tone":"accent"/);
+  assert.deepEqual(reports[0]?.interactions, [
+    { interaction_id: "approval", role: "approval", title: "pending_approval" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(reports), /private|Approve|accent|options|summary/);
   assert.match(JSON.stringify(reports[2]), /"tool_kind":"read"/);
   assert.doesNotMatch(JSON.stringify(reports), /SECRET/);
 });
@@ -114,7 +118,7 @@ test("Blocking AAP permissions, child slots, WorkBuddy and optional Claude feedb
     ...snapshot,
     turns: [running],
     interactions: [
-      { ...card, actions: feedback },
+      { ...card, title: "cat /secret/config", summary: "PRIVATE ARGUMENTS", actions: feedback },
       { ...card, id: "workbuddy", role: "approval", turn_id: undefined },
       { ...card, id: "child", slot_id: "sub", turn_id: "child-turn" },
       { ...card, id: "other", turn_id: "other" },
@@ -147,7 +151,7 @@ test("Blocking AAP permissions, child slots, WorkBuddy and optional Claude feedb
   const cards = reports[0]!.interactions as {
     interaction_id: string;
     role: string;
-    options: { id: string }[];
+    title: string;
   }[];
   assert.deepEqual(
     cards.map((c) => c.interaction_id),
@@ -157,13 +161,13 @@ test("Blocking AAP permissions, child slots, WorkBuddy and optional Claude feedb
     cards.map((c) => c.role),
     ["approval", "approval", "approval", "question", "approval", "approval", "approval"],
   );
-  assert.deepEqual(
-    cards[0]!.options.map((o) => o.id),
-    ["yes", "always", "deny"],
-  );
-  assert.deepEqual(
-    cards.slice(-2).map((c) => c.options),
-    [[], []],
+  for (const item of cards) {
+    assert.deepEqual(Object.keys(item).sort(), ["interaction_id", "role", "title"]);
+    assert.equal(item.title, "pending_" + item.role);
+  }
+  assert.doesNotMatch(
+    JSON.stringify(reports),
+    /private|secret|PRIVATE|Approve|deny_feedback|example.test|options|summary/,
   );
   assert.deepEqual(reports.at(-1)?.interactions, []);
 });
@@ -234,3 +238,63 @@ test(
     assert.equal(attempts.length, 3);
   },
 );
+
+test("Only successful native interaction for the watched session and card confirms resolution", async () => {
+  const tracker = new ChatInteractions();
+  const reports: Record<string, unknown>[] = [];
+  const native = async (resolved = true) => ({ resolved });
+  async function* watch(): AsyncGenerator<WatchEvent> {
+    yield { type: "snapshot", snapshot: { ...snapshot, turns: [running] } };
+    await tracker.interact("elsewhere", "approval", native);
+    await tracker.interact("s1", "elsewhere", native);
+    await tracker.interact("s1", "approval", () => native(false));
+    await assert.rejects(
+      tracker.interact("s1", "approval", async () => {
+        throw new Error("PRIVATE REASON");
+      }),
+    );
+    assert.equal(reports.length, 1);
+    const call = tracker.interact("s1", "approval", async () => {
+      await new Promise<void>((done) => setImmediate(done));
+      return { resolved: true };
+    });
+    // The adapter removes the card *before* returning resolved=true.
+    yield { type: "interactions_upsert", interactions: [] };
+    await call;
+    yield { type: "interactions_upsert", interactions: snapshot.interactions };
+    yield { type: "turn_upsert", epoch: snapshot.epoch, turn: { ...running, status: "completed" } };
+  }
+  await observeChatTurn(
+    { watch, result, onInteract: tracker.forSession("s1") },
+    "id",
+    new AbortController().signal,
+    async (data) => {
+      reports.push(data);
+    },
+  );
+  assert.deepEqual(
+    reports.map((r) => r.phase),
+    ["waiting_approval", "running", "completed"],
+  );
+  assert.deepEqual(
+    reports.slice(1).map((r) => r.resolved_interaction_ids),
+    [["approval"], ["approval"]],
+  );
+  assert.doesNotMatch(JSON.stringify(reports), /PRIVATE|Approve|accent|"input"|"action_id"/);
+});
+
+test("A disappearing interaction is not evidence of a decision", async () => {
+  const reports: Record<string, unknown>[] = [];
+  async function* watch(): AsyncGenerator<WatchEvent> {
+    yield { type: "snapshot", snapshot: { ...snapshot, turns: [running] } };
+    yield { type: "turn_upsert", epoch: snapshot.epoch, turn: { ...running, status: "completed" } };
+  }
+  await observeChatTurn({ watch, result }, "id", new AbortController().signal, async (data) => {
+    reports.push(data);
+  });
+  assert.deepEqual(
+    reports.map((r) => r.phase),
+    ["waiting_approval", "completed"],
+  );
+  assert.ok(reports.every((r) => !("resolved_interaction_ids" in r)));
+});
