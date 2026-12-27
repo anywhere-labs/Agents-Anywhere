@@ -856,6 +856,14 @@ export class DeviceTunnelManager {
     return sessionsApi.deleteSession(this.rpcHost, device, id)
   }
 
+  readSessionPage(device: TunnelDeviceRef, sessionId: string, epoch: string, before: number, signal: AbortSignal) {
+    return sessionsApi.readSessionPage(this.rpcHost, device, sessionId, epoch, before, signal)
+  }
+
+  readSessionSnapshot(device: TunnelDeviceRef, sessionId: string, signal: AbortSignal) {
+    return sessionsApi.readSessionSnapshot(this.rpcHost, device, sessionId, signal)
+  }
+
   watchSession(device: TunnelDeviceNamedRef, sessionId: string, signal?: AbortSignal) {
     return sessionsApi.watchSession(this.rpcHost, device, sessionId, {
       slot_kinds: ["timeline", "checklist"],

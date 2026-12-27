@@ -2,6 +2,9 @@
 
 import { CheckCheckIcon, CheckIcon, MessageCircleQuestionIcon, ShieldCheckIcon } from "lucide-react"
 import { useLayoutEffect, useRef, useState } from "react"
+import { toast } from "sonner"
+import { ArtifactBubble } from "./group-artifacts"
+import { groupError } from "@/lib/groups/membership"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -12,6 +15,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import {
   interactionTarget,
   type Member,
+  type GroupActions,
   type Part,
   type RequestStatus,
   type RoomView,
@@ -73,7 +77,7 @@ function GroupBubble({ parts, mine }: { parts: Part[]; mine: boolean }) {
 export function interactionLabel(ix: RequestStatus) {
   if (ix.status === "pending") return ix.can_open_interaction ? ix.role : "waiting"
   if (ix.status !== "resolved") return "expired"
-  return "resolved"
+  return ix.result_code === "resolved" ? "resolved" : "statusUnknown"
 }
 function InteractionState({
   ix,
@@ -123,7 +127,11 @@ export function GroupThread({
   expandedEvent,
   onReply,
   onPreview,
+  actions,
+  onArtifacts,
 }: {
+  actions: GroupActions
+  onArtifacts: () => void
   room: RoomView
   onInteraction: (id: string) => void
   expandedEvent?: string
@@ -133,40 +141,57 @@ export function GroupThread({
   const { t, locale } = useI18n()
   const roster = new Map(room.members.map((m) => [m.id, m]))
   const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hour12: false })
-  const list = new Intl.ListFormat(locale, { style: "short", type: "conjunction" })
+  const [loading, load] = useState(false)
+  const fail = (err: unknown) => toast.error(t(groupError(err)))
   return (
     <div
       className="mx-auto flex w-full max-w-[720px] flex-col gap-5 py-5 md:gap-6"
       role="log"
       aria-label={room.title}
     >
+      {room.hasEarlier && (
+        <Button
+          variant="ghost"
+          className="self-center text-xs text-muted-foreground"
+          disabled={loading}
+          onClick={() => {
+            load(true)
+            void actions
+              .earlier()
+              .catch(fail)
+              .finally(() => load(false))
+          }}
+        >
+          {t("group.earlier")}
+        </Button>
+      )}
       {room.rows.map((row) => {
-        const author = roster.get(row.sender)
-        if (!author) return null
-        const mine = row.sender === room.self
-        if (row.kind === "notice") {
-          const names = row.targets.map((id) => roster.get(id)?.display_name).filter((s): s is string => !!s)
-          if (!names.length) return null
+        if (row.kind === "notice")
           return (
             <Marker key={row.id} className="justify-center text-center text-xs">
-              <MarkerContent>
-                {t("group.notice", {
-                  sender: mine ? t("group.me") : author.display_name,
-                  targets: list.format(names),
-                  count: row.count,
-                })}
-              </MarkerContent>
+              <MarkerContent>{row.label}</MarkerContent>
             </Marker>
           )
-        }
+        const author =
+          row.kind === "message"
+            ? row.author
+            : (roster.get(row.sender) ?? {
+                kind: "agent" as const,
+                id: row.sender,
+                display_name: t("group.engine"),
+              })
+        const mine = row.sender === room.self
         const compact = row.kind === "interaction" && row.interaction.status !== "pending"
-        const reply = row.kind === "message" ? row.reply : undefined
-        const source = reply && roster.get(reply.participant_id)
+        const grouped = row.kind === "message" && row.compact
         return (
-          <Message key={row.id} align={mine ? "end" : "start"} className="gap-2.5 md:gap-3">
+          <Message
+            key={row.id}
+            align={mine ? "end" : "start"}
+            className={cn("gap-2.5 md:gap-3", grouped && "-mt-3 md:-mt-4")}
+          >
             {!mine && (
               <div className="flex size-7 shrink-0 items-center justify-center">
-                {author.can_preview ? (
+                {grouped ? null : author.can_preview ? (
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -181,7 +206,7 @@ export function GroupThread({
               </div>
             )}
             <MessageContent className={cn("gap-1.5", compact && "flex-row flex-wrap items-center gap-3")}>
-              {!mine && (
+              {!mine && !grouped && (
                 <MessageHeader className="gap-2.5 px-1 pt-1">
                   <span className="text-sm text-foreground">{author.display_name}</span>
                   {!compact && (
@@ -198,7 +223,17 @@ export function GroupThread({
                   open={interactionTarget(row.id, row.interaction) ? () => onInteraction(row.id) : undefined}
                 />
               ) : (
-                <GroupBubble parts={row.parts} mine={mine} />
+                <>
+                  {row.forwarded && (
+                    <span className="px-1 text-xs text-muted-foreground">
+                      {t("group.from", { name: row.forwarded })}
+                    </span>
+                  )}
+                  {row.parts.length > 0 && <GroupBubble parts={row.parts} mine={mine} />}
+                  {row.files.map((file) => (
+                    <ArtifactBubble key={file.id} item={file} open={onArtifacts} />
+                  ))}
+                </>
               )}
               {mine && row.kind === "message" && row.delivered && (
                 <MessageFooter className="gap-1 font-normal">
@@ -206,29 +241,80 @@ export function GroupThread({
                   {t("group.delivered")}
                 </MessageFooter>
               )}
-              {reply && source?.can_preview && (
-                <MessageFooter className="flex-wrap gap-x-3 gap-y-1 px-1 text-sm font-normal">
-                  <span>{t("group.unshared", { name: source.display_name })}</span>
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="h-7 px-0"
-                    onClick={() => onReply(row.id, false)}
-                  >
-                    {t("group.viewReply")}
-                  </Button>
-                  {reply.can_forward && (
-                    <Button
-                      variant="link"
-                      size="sm"
-                      className="h-7 px-0"
-                      onClick={() => onReply(row.id, true)}
+              {row.kind === "message" &&
+                row.replies.map((reply) => {
+                  const source = roster.get(reply.participant_id)
+                  if (!source || !reply.can_preview) return null
+                  return (
+                    <MessageFooter
+                      key={reply.delivery_id}
+                      className="flex-wrap gap-x-3 gap-y-1 px-1 text-sm font-normal"
                     >
-                      {t("group.forward")}
-                    </Button>
-                  )}
-                </MessageFooter>
-              )}
+                      <span>{t("group.unshared", { name: source.display_name })}</span>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-7 px-0"
+                        onClick={() => onReply(reply.delivery_id, false)}
+                      >
+                        {t("group.viewReply")}
+                      </Button>
+                      {reply.can_forward && (
+                        <Button
+                          variant="link"
+                          size="sm"
+                          className="h-7 px-0"
+                          onClick={() => onReply(reply.delivery_id, true)}
+                        >
+                          {t("group.forward")}
+                        </Button>
+                      )}
+                    </MessageFooter>
+                  )
+                })}
+              {row.kind === "message" &&
+                row.receipts.map((d) => {
+                  if (
+                    !["offline_queued", "deferred", "paused_e2ee", "failed", "expired", "cancelled"].includes(
+                      d.status
+                    )
+                  )
+                    return null
+                  const reason = groupError(Error(d.reason_code || ""))
+                  return (
+                    <MessageFooter key={d.id} className="gap-2 flex-wrap font-normal">
+                      {roster.get(d.target_participant_id)?.display_name} ·{" "}
+                      {t(
+                        reason !== "group.failed"
+                          ? reason
+                          : d.status === "cancelled"
+                            ? "group.archived"
+                            : d.status === "offline_queued"
+                              ? "group.disconnected"
+                              : d.status === "paused_e2ee"
+                                ? "group.e2ee"
+                                : d.status === "deferred"
+                                  ? "group.queued"
+                                  : "group.undelivered"
+                      )}
+                      {d.retry_after && t("group.retryAt", { time: clock.format(new Date(d.retry_after)) })}
+                      {(["retry", "cancel"] as const).map(
+                        (action) =>
+                          d.allowed_actions?.includes(action) &&
+                          d.version != null && (
+                            <Button
+                              key={action}
+                              size="xs"
+                              variant="link"
+                              onClick={() => actions.receipt(d.id, action).catch(fail)}
+                            >
+                              {t(action === "retry" ? "group.retry" : "group.cancelDelivery")}
+                            </Button>
+                          )
+                      )}
+                    </MessageFooter>
+                  )
+                })}
             </MessageContent>
           </Message>
         )

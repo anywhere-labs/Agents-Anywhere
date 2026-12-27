@@ -8,7 +8,6 @@ import {
   LockKeyholeIcon,
   MessageSquarePlusIcon,
   SearchIcon,
-  UserRoundPlusIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -16,149 +15,16 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
+import { useDevice } from "@/lib/workbench/device-info"
+import { groupError } from "@/lib/groups/membership"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import type { AgentDraft, GroupActions, GroupDirectory, JoinChoice, RoomView } from "@/lib/groups/model"
+import type { AgentDraft, GroupDirectory, JoinChoice, RoomView } from "@/lib/groups/model"
 import { commonGroupDevice } from "@/lib/groups/projects"
 import { GroupOverlay } from "./group-details"
 import { GroupProjectPicker, useGroupProjects, useGroupProjectDialog } from "./group-project-picker"
 
 const rowStyle = "h-12 w-full justify-start gap-3 px-3"
 const fieldStyle = "grid gap-2 font-medium"
-
-export function GroupSettings({
-  room,
-  actions,
-  close,
-  add,
-}: {
-  room: RoomView
-  actions: GroupActions
-  close: () => void
-  add: () => void
-}) {
-  const { t } = useI18n()
-  const [settings, set] = useState(room.orchestration)
-  const [saving, setSaving] = useState(false)
-  const [inviting, setInviting] = useState(false)
-  const [email, setEmail] = useState("")
-  const [link, setLink] = useState("")
-  async function submit() {
-    setSaving(true)
-    try {
-      if (inviting && actions.invite) setLink(await actions.invite(email.trim()))
-      else if (actions.configure) {
-        await actions.configure(settings)
-        close()
-      }
-    } catch {
-      toast.error(t("group.failed"))
-    } finally {
-      setSaving(false)
-    }
-  }
-  return (
-    <GroupOverlay title={t(inviting ? "group.invite" : "group.settings")} close={close}>
-      {inviting ? (
-        <>
-          <p className="leading-relaxed text-muted-foreground">{t("group.inviteInfo")}</p>
-          {link ? (
-            <Input
-              readOnly
-              aria-label={t("group.link")}
-              value={link}
-              onFocus={(e) => e.currentTarget.select()}
-            />
-          ) : (
-            <Input
-              type="email"
-              aria-label={t("group.email")}
-              placeholder={t("group.email")}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          )}
-        </>
-      ) : (
-        <>
-          <div className="flex items-center justify-between gap-3 px-2">
-            <span className="truncate text-base font-medium">{room.title}</span>
-            <span className="shrink-0 text-muted-foreground">
-              {t("group.memberCount", { count: room.members.length })}
-            </span>
-          </div>
-          {(actions.add || actions.invite) && (
-            <div className="rounded-3xl bg-card p-1">
-              {actions.add && (
-                <Button variant="ghost" className={rowStyle} onClick={add}>
-                  <MessageSquarePlusIcon />
-                  {t("group.addConversation")}
-                  <ChevronRightIcon className="ml-auto" />
-                </Button>
-              )}
-              {actions.invite && (
-                <Button variant="ghost" className={rowStyle} onClick={() => setInviting(true)}>
-                  <UserRoundPlusIcon />
-                  {t("group.invite")}
-                  <ChevronRightIcon className="ml-auto" />
-                </Button>
-              )}
-            </div>
-          )}
-          {actions.configure && (
-            <div className="space-y-3 rounded-3xl bg-card px-4 py-3">
-              <div className="flex items-center justify-between">
-                {t("group.leader")}
-                <DropdownSelect
-                  label={t("group.leader")}
-                  value={settings.leader_participant_id ?? ""}
-                  options={[
-                    { value: "", label: t("group.none") },
-                    ...room.members
-                      .filter((m) => m.kind === "agent")
-                      .map((m) => ({ value: m.id, label: m.display_name })),
-                  ]}
-                  onChange={(v) => set({ ...settings, leader_participant_id: v || undefined })}
-                />
-              </div>
-              {settings.busy_delivery_policy !== "interrupt" && (
-                <div className="flex items-center justify-between">
-                  {t("group.busy")}
-                  <DropdownSelect<"queue" | "defer">
-                    label={t("group.busy")}
-                    value={settings.busy_delivery_policy}
-                    options={[
-                      { value: "queue", label: t("group.auto") },
-                      { value: "defer", label: t("group.defer") },
-                    ]}
-                    onChange={(v) => set({ ...settings, busy_delivery_policy: v })}
-                  />
-                </div>
-              )}
-              <label className="flex h-8 items-center justify-between">
-                {t("group.pause")}
-                <Switch
-                  checked={settings.paused}
-                  onCheckedChange={(paused) => set({ ...settings, paused })}
-                />
-              </label>
-            </div>
-          )}
-        </>
-      )}
-      {(inviting || actions.configure) && !link && (
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={close}>
-            {t("group.cancel")}
-          </Button>
-          <Button disabled={saving || (inviting && !email.trim())} onClick={submit}>
-            {t(inviting ? "group.link" : "group.save")}
-          </Button>
-        </div>
-      )}
-    </GroupOverlay>
-  )
-}
 
 export function CreateGroupDialog({
   directory,
@@ -183,13 +49,15 @@ export function CreateGroupDialog({
   const [draftInput, setDraft] = useState<AgentDraft>()
   const preferred = draftInput?.device_id ?? commonGroupDevice(addingTo?.members, selected)
   const device = directory.devices.find((d) => d.id === preferred) ?? directory.devices[0]
+  const { info } = useDevice(step === "newAgent" ? device?.id : undefined)
+  const engines = info.status?.runtimes ?? device?.engines ?? []
   const draft =
-    draftInput && draftInput.device_id === device?.id
+    draftInput && draftInput.device_id === device?.id && draftInput.agent
       ? draftInput
       : {
-          agent: device?.engines[0]?.id ?? "",
+          agent: engines[0]?.id ?? "",
           device_id: device?.id ?? "",
-          display_name: "",
+          display_name: draftInput?.display_name ?? "",
         }
   // An explicit "No project" (null) must win over a later recommendation, including after a device switch.
   const [picks, setPicks] = useState(() => new Map<string, string | null>())
@@ -215,8 +83,8 @@ export function CreateGroupDialog({
     try {
       await onSubmit(title.trim(), selected)
       close()
-    } catch {
-      toast.error(t("group.failed"))
+    } catch (error) {
+      toast.error(t(groupError(error)))
       setSaving(false)
     }
   }
@@ -369,12 +237,17 @@ export function CreateGroupDialog({
             </div>
             <div className={fieldStyle}>
               {t("group.engine")}
+              {!engines.length && (
+                <p className="text-xs text-muted-foreground">
+                  {t(info.loading ? "group.loading" : "group.noAgent")}
+                </p>
+              )}
               <DropdownSelect
                 label={t("group.engine")}
                 size="default"
                 className="justify-between"
                 value={draft.agent}
-                options={device.engines.map((a) => ({
+                options={engines.map((a) => ({
                   value: a.id,
                   label: (
                     <span className="flex items-center gap-2">

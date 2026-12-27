@@ -19,6 +19,7 @@ import { DesktopUpdateProvider } from "@/components/desktop/desktop-update-provi
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
+import { GroupHost } from "@/components/groups/group-host"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { CommandPalette } from "@/components/workbench/command-palette"
@@ -42,7 +43,7 @@ import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
 import { Slot } from "@/lib/kernel"
 import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
-import { safeNextPath } from "@/lib/oauth/consent"
+import { buildSignInHref, safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
@@ -203,7 +204,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       return next
     })
     setManualFallbackDeviceId(deviceId)
-  }, [])
+  }, [setDismissedFallbackIds, setManualFallbackDeviceId])
 
   const orchesEnabled = preferences.orchesEnabled !== false
   const isNewConversationRoute = pathname === "/new" || pathname === "/"
@@ -341,10 +342,14 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   // Web browser requires an active account; Desktop works Local-First offline without sign-in.
   useEffect(() => {
-    if (ready && !activeAccount && !desktopMode) {
+    if (!ready || activeAccount) return
+    if (pathname.startsWith("/groups/")) {
+      // Preserve the invite across both web sign-in and the desktop sign-in dialog.
+      router.replace(buildSignInHref(window.location.pathname + window.location.search))
+    } else if (!desktopMode) {
       router.replace("/sign-in")
     }
-  }, [ready, activeAccount, desktopMode, router])
+  }, [ready, activeAccount, desktopMode, pathname, router])
 
   // Desktop menu `Cmd+,` opens SettingsDialog in-place without navigating away from current conversation.
   useEffect(() => {
@@ -419,7 +424,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       orchesEnabled,
       headerBlur,
     }),
-    [headerBlur, orchesEnabled, requestNormalFallbackConfirm, router]
+    [
+      headerBlur, orchesEnabled, requestNormalFallbackConfirm, router,
+      setPaletteOpen, setRegisterMethod, setRegisterOpen, setAddLanDeviceOpen,
+      setSettingsSection, setSettingsOpen, setSignInAddAccount, setSignInNextPath,
+      setSignInOpen, setMobileLoginQrOpen, setOnboardingOpen, setFullscreenExit,
+    ]
   )
 
   return (
@@ -429,6 +439,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         <FullPageSpinner label={t("common.loading")} />
       ) : (
         <WorkbenchUiContext.Provider value={ui}>
+      <GroupHost>
       <DesktopUpdateProvider>
       <SidebarProvider
         ref={shellRef}
@@ -624,6 +635,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         <ClientTelemetryMonitor />
       </SidebarProvider>
       </DesktopUpdateProvider>
+      </GroupHost>
     </WorkbenchUiContext.Provider>
       )}
     </>

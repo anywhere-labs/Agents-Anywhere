@@ -5,7 +5,7 @@ Agents Anywhere v3 的新一代跨端工作台前端，基于 **Next.js 16 (App 
 ## 快速运行
 
 ```bash
-cd web-v3
+cd alpha/web-alpha
 corepack yarn install
 corepack yarn contracts:sync
 # 指定 server-v3 控制面地址（通过 Next.js /api/control 代理转发，避免本地 CORS 问题）
@@ -36,6 +36,17 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
   - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
 - **移动端嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3`）**：由纯 Next.js 16 静态导出生成 `out-mobile/`，复用于 iOS / Android 原生 WebView（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，协议见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)）。历史 Vite 渲染包 `embed/`（`aa.render/2`）已废弃。
 
+## 群聊协同
+
+在侧边栏「群聊」旁点「+」新建群聊，也可以从单聊的更多菜单开始。添加 Agent 时可以搜索已有对话，或选择设备、Agent 和群内昵称来新建对话。所选对话使用同一项目时，会优先选中该项目。你也可以选「不选择项目」或新建项目。在通用设置中打开「在侧边栏二级页面中显示群聊」，即可单独浏览群列表。
+
+- 群聊仅支持云端标准保护。使用同步加密 PIN、端到端加密设备或本地直连时，无法将对话加入群聊。
+- 输入 `@` 并选中成员即可点名。点击群头像打开成员面板，点击面板顶部群名进入群设置。群主可以邀请他人或指定组长。受邀成员可以查看完整群历史，入群不会授予设备访问或审批权限。
+- 有设备权限的成员可以在标签页中与 Agent 单聊，或在群消息中点「查看详情」，直接在输入栏上方处理审批。私聊正文不会自动发到群里。确认转发后，所有群成员都能看到你转发的内容。
+- 服务器支持交付物时，文件气泡可打开交付物列表，支持下载云盘文件、打开 GitHub 链接和复制分支名。旧服务器仍可正常使用群聊。
+
+客户端根据 [群聊契约](../contracts/aa-chat-v1/README.md) 归并实时消息与历史记录。运行 `corepack yarn contracts:sync` 从 `../server-alpha/generated/aa-chat-v1.meshcall.json` 生成 `lib/generated/chat.ts`。在工作设备上直接读取和处理审批及单聊回复，群服务只收到确认转发的文本和来源回执 ID。
+
 ## Desktop 静态导出
 
 [`desktop-v3`](../desktop-v3/README.md) 通过 `corepack yarn build:web` 调用本应用静态导出并打包到 `desktop-v3/build/web/`：
@@ -61,19 +72,22 @@ AA_DESKTOP_EXPORT=1 corepack yarn build   # 静态产物输出到 .next-desktop/
 ## 注意事项
 
 - 遵循仓库规范：**不提交 `yarn.lock`**、`.next*`、`out/` 与 `tsconfig.tsbuildinfo`。
-- `lib/generated/*.ts` 由 `scripts/sync-contracts.mjs` 从 `../connector-v3/generated/clients/` 同步生成，禁止手工修改。
+- `lib/generated/*.ts` 由 `scripts/sync-contracts.mjs` 同步生成，禁止手工修改。
 - 严格遵守 `AGENTS.md` 与 `tests/design-discipline.test.ts`（禁止在 TSX 中硬编码十六进制色值、保持 G2 圆角与 `en`/`zh-CN` i18n 键 100% 对齐）。
 
 ## 开发与验证命令
 
 ```bash
-cd web-v3
+cd alpha/web-alpha
 corepack yarn contracts:check
 corepack yarn typecheck
 corepack yarn lint
+corepack yarn lint:arch
 corepack yarn test
+corepack yarn i18n:check
 corepack yarn build
-AA_DESKTOP_EXPORT=1 corepack yarn build
+corepack yarn build:desktop
+corepack yarn mobile:build
 ```
 
 ## 相关文档索引

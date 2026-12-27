@@ -113,7 +113,8 @@
       {
         "name": "Agents Anywhere Alpha",
         "schemes": [
-          "dev.agentsanywhere.desktop.v3.alpha"
+          "dev.agentsanywhere.desktop.v3.alpha",
+          "aa"
         ]
       }
     ],

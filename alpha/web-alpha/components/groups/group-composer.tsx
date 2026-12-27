@@ -8,6 +8,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { GLASS_PILL_SURFACE } from "@/components/ui/glass-pill"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { groupError } from "@/lib/groups/membership"
 import type { GroupActions, Member, Part } from "@/lib/groups/model"
 import { cn } from "@/lib/utils"
 import {
@@ -79,8 +80,8 @@ export function GroupComposer({
       await send(parts)
       setDraft([])
       setQuery(null)
-    } catch {
-      toast.error(t("group.failed"))
+    } catch (error) {
+      toast.error(t(groupError(error)))
     } finally {
       setSending(false)
     }

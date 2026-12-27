@@ -10,6 +10,8 @@
     "dev:alpha": "NEXT_PUBLIC_AA_CHANNEL=alpha NEXT_PUBLIC_AA_CLOUD_URL=https://alpha.agents-anywhere.com/api/control next dev -p 3001",
     "prebuild": "node scripts/generate-changelog.mjs",
     "build": "next build",
+    "build:desktop": "AA_DESKTOP_EXPORT=1 next build",
+    "i18n:check": "vitest run tests/i18n.test.ts",
     "start": "next start",
     "lint": "eslint",
     "lint:arch": "eslint --no-inline-config --config eslint.arch.config.mjs app components lib",

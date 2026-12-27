@@ -132,6 +132,27 @@ export async function getAapAgents(
   })
 }
 
+// One-shot reads never attach a competing watch or overwrite the live session bridge.
+export function readSessionSnapshot(host: TunnelRpcHost, device: TunnelDeviceRef, sessionId: string, signal: AbortSignal) {
+  return host.withRefresh(device, mesh => connectAapWeb(mesh, { instance: device.id })
+    .getSnapshot({ session_id: sessionId, max_turns: 25, include_commands: false }, { signal }))
+}
+
+// Read a single older page without merging it into the open conversation's bridge.
+export function readSessionPage(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  sessionId: string,
+  epoch: string,
+  before: number,
+  signal: AbortSignal
+) {
+  return host.withRefresh(device, mesh => connectAapWeb(mesh, { instance: device.id }).getTimeline(
+    { session_id: sessionId, epoch, before_turn_seq: before, max_turns: HISTORY_PAGE_MAX_TURNS },
+    { signal }
+  ))
+}
+
 export async function createSession(
   host: TunnelRpcHost,
   device: TunnelDeviceNamedRef,
