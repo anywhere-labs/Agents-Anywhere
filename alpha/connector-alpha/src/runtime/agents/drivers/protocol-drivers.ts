@@ -2,7 +2,7 @@
  * Built-in generic protocol Agent Driver Plugins + composite bundle:
  *  - `AcpDriverPlugin`      (priority 50, generic ACP v1/v2 over JSON-RPC stdio)
  *  - `StdioAapDriverPlugin` (priority 10, fallback for custom native AAP binaries)
- *  - `BuiltinAgentDriversPlugin` (mounts all 8 built-in drivers as child Fibers)
+ *  - `BuiltinAgentDriversPlugin` (mounts all 9 built-in drivers as child Fibers)
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -11,8 +11,8 @@ import readline from "node:readline";
 import type { Context } from "cordis";
 import { AapError, connectStdio } from "@anywhere-labs/aap";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
-import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 
+import { launchAcpAdapter } from "./acp-launch.js";
 import {
   AgyDriverPlugin,
   ClaudeDriverPlugin,
@@ -21,6 +21,7 @@ import {
   PiDriverPlugin,
   WorkBuddyDriverPlugin,
 } from "./native-drivers.js";
+import { OpenCodeDriverPlugin } from "./opencode-driver.js";
 import { aapClientToHandler, defineAgentDriverPlugin } from "./registry.js";
 import type { BuiltinAgentDriverDeps } from "./types.js";
 
@@ -28,43 +29,7 @@ export const AcpDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:acp",
   id: "acp",
   priority: 50,
   matches: (spec) => !spec.native && spec.protocol === "acp",
-  async launch({ spec, title, defaultCwd, env, initialCatalog, onStderr, signal }) {
-    const rpc = AcpJsonRpcConnection.spawn(spec.command, spec.args, {
-      cwd: defaultCwd,
-      env,
-      onStderr,
-    });
-    const onStartAbort = () => {
-      void rpc.close().catch(() => undefined);
-    };
-    signal?.addEventListener("abort", onStartAbort, { once: true });
-    let adapter: AcpAgentAdapter;
-    try {
-      adapter = await AcpAgentAdapter.connect(rpc, {
-        agentId: spec.agentId,
-        agentTitle: title,
-        defaultCwd,
-        preferredVersion: spec.acpPreferredVersion ?? "auto",
-        strictHardGate: true,
-        ...(initialCatalog ? { initialCatalog } : {}),
-      });
-    } catch (err) {
-      await rpc.close().catch(() => undefined);
-      throw err;
-    } finally {
-      signal?.removeEventListener("abort", onStartAbort);
-    }
-    if (signal?.aborted) {
-      await adapter.close().catch(() => undefined);
-      throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
-    }
-    return {
-      handler: adapter,
-      protocolVersion: adapter.negotiatedProtocolVersion,
-      close: () => adapter.close(),
-      onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),
-    };
-  },
+  launch: (input) => launchAcpAdapter(input),
 }));
 
 export const StdioAapDriverPlugin = defineAgentDriverPlugin<void>(
@@ -151,7 +116,7 @@ export const StdioAapDriverPlugin = defineAgentDriverPlugin<void>(
 );
 
 /**
- * Composite Cordis plugin mounting all 8 built-in Agent drivers onto `ctx.agentDrivers`.
+ * Composite Cordis plugin mounting all 9 built-in Agent drivers onto `ctx.agentDrivers`.
  * Each driver runs in its own child Fiber so individual backends can be inspected,
  * replaced via `ctx[Context.components].replace(...)`, or overridden by higher-priority plugins.
  */
@@ -166,6 +131,7 @@ export const BuiltinAgentDriversPlugin = {
       ctx.use(PiDriverPlugin, deps),
       ctx.use(DshDriverPlugin),
       ctx.use(WorkBuddyDriverPlugin),
+      ctx.use(OpenCodeDriverPlugin),
       ctx.use(AcpDriverPlugin),
       ctx.use(StdioAapDriverPlugin),
     ]);

@@ -26,14 +26,19 @@ import java.net.URI
  */
 
 object InteractionPermissionInference {
+    /**
+     * Maps an action id/tone to `allow_once` / `allow_always` / `reject_once` / `reject_always`.
+     * Accepts both standard ids (`allow_once`, `allow_always`, `reject_once`) and the legacy short
+     * connector ids (`once`, `always`, `reject`): a bare `always` without a decline root is still
+     * allow-always, and a bare `once` falls through to `allow_once`.
+     */
     fun inferKind(id: String, tone: String?): String {
         val lower = id.lowercase()
         val isAlways = "always" in lower
-        val isAllow = "allow" in lower || "approve" in lower
         val isDecline = "deny" in lower || "decline" in lower || "reject" in lower || "cancel" in lower
         return when {
-            isAlways && isAllow -> "allow_always"
             isAlways && isDecline -> "reject_always"
+            isAlways -> "allow_always"
             tone == "danger" || isDecline -> "reject_once"
             else -> "allow_once"
         }
