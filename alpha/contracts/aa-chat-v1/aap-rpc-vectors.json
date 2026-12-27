@@ -1,0 +1,27 @@
+{
+  "service": "aap.v1.Sessions",
+  "requests": [
+    {"method":"get_session","payload":{"session_id":"codex:e2e1"}},
+    {"method":"get_sessions","payload":{"summary_only":true,"limit":1}},
+    {"method":"get_snapshot","payload":{"session_id":"codex:e2e1","max_turns":1}},
+    {"method":"get_timeline","payload":{"session_id":"codex:e2e1","max_turns":1,"before_turn_seq":2}},
+    {"method":"create","payload":{"agent":"codex","client_request_id":"req_1","cwd":"/workspace"}},
+    {"method":"send","payload":{"session_id":"codex:e2e1","parts":[{"type":"text","text":"test"}],"delivery":"auto","client_msg_id":"chat_msg_dlv_test"}},
+    {"method":"interrupt","payload":{"session_id":"codex:e2e1"}},
+    {"method":"interact","payload":{"session_id":"codex:e2e1","interaction_id":"approval","action_id":"yes"}}
+  ],
+  "invalid":[
+    {"method":"get_snapshot","payload":{"session_id":"codex:e2e1","max_turns":0}},
+    {"method":"get_timeline","payload":{"session_id":"codex:e2e1","max_turns":-1}},
+    {"method":"send","payload":{"session_id":"codex:e2e1","parts":[]}},
+    {"method":"send","payload":{"session_id":"codex:e2e1","client_msg_id":"x","delivery":"defer","parts":[]}},
+    {"method":"send","payload":{"session_id":"codex:e2e1","client_msg_id":"x","parts":[{"type":"text"}]}},
+    {"method":"interact","payload":{"session_id":"codex:e2e1","interaction_id":"approval","action_id":""}}
+  ],
+  "receipts":[
+    {"outcome":"started","turn_id":"t1","item_id":"i1"},
+    {"outcome":"steered","turn_id":"t1","item_id":"i2"},
+    {"outcome":"queued","queue_id":"q1"}
+  ],
+  "invalid_receipts":[{"ok":true},{"accepted_delivery":"direct"},{"outcome":"queued"}]
+}
