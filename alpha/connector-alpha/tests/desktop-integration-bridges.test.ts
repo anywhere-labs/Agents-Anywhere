@@ -6,11 +6,21 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { Context, type Component } from "cordis";
+import { AgyAgentAdapter, type AgyAdapterOptions } from "@anywhere-labs/aap-adapter-agy";
+
+import { createBuiltinAntigravityPlugin } from "../src/plugins/builtin/antigravity-plugin.js";
+import { AgentPlatformService } from "../src/plugin-host/agent-platform-service.js";
+import { ConfigUtilsPluginService } from "../src/plugins/support/config-utils-plugin.js";
+import { HostRuntimePluginService } from "../src/plugins/support/host-runtime-plugin.js";
+import { UpdateUtilsPluginService } from "../src/plugins/support/update-utils-plugin.js";
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
 import {
   resolveAgyDesktopIntegration,
   resolveAgyTransport,
 } from "../src/runtime/agents/agent-process.js";
+import { AgyDriverPlugin } from "../src/runtime/agents/drivers/native-drivers.js";
+import { AgentDriverRegistryService } from "../src/runtime/agents/drivers/registry.js";
 import {
   AGY_SIDECAR_EXPECTED_VERSION,
   installAgySidecarPlugin,
@@ -552,4 +562,110 @@ process.stdout.write(JSON.stringify([{ name: "agents-anywhere", enabled: true, v
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("AgyDriverPlugin and builtin-antigravity forward NativeOptions.desktopIntegration directly instead of overriding desktop", async (t) => {
+  const captured: AgyAdapterOptions[] = [];
+  const fakeAdapter = {
+    setCreateAppDataDir() {},
+    async authenticate() {
+      return { authenticated: false };
+    },
+    async close() {},
+  } as unknown as AgyAgentAdapter;
+
+  t.mock.method(AgyAgentAdapter, "connect", async (opts: AgyAdapterOptions) => {
+    captured.push(opts);
+    return fakeAdapter;
+  });
+
+  // 1. AgyDriverPlugin (native-drivers.ts): default off -> desktopIntegration: false, explicit on -> true
+  const driverCtx = new Context();
+  const driverRegistry = await driverCtx.use(AgentDriverRegistryService);
+  await driverCtx.use(AgyDriverPlugin);
+  t.after(() => driverCtx.fiber.dispose());
+
+  const agyDriver = driverRegistry.list().find((d) => d.id === "agy");
+  assert.ok(agyDriver, "expected AgyDriverPlugin to register agy driver");
+
+  const baseSpec = {
+    agentId: "antigravity",
+    name: "Antigravity",
+    protocol: "acp" as const,
+    native: "agy" as const,
+    command: "agy",
+    args: ["acp"],
+    env: {},
+    fingerprint: "test-agy-native",
+    agyTransport: "native" as const,
+  };
+
+  await agyDriver.launch({
+    spec: baseSpec,
+    title: "Antigravity",
+    defaultCwd: process.cwd(),
+    env: { AGY_GEMINI_DIR: "/tmp/aa-test-gemini" },
+    onStderr: () => undefined,
+  });
+  await agyDriver.launch({
+    spec: baseSpec,
+    title: "Antigravity",
+    defaultCwd: process.cwd(),
+    env: { AGY_GEMINI_DIR: "/tmp/aa-test-gemini", AA_AGY_DESKTOP_INTEGRATION: "1" },
+    onStderr: () => undefined,
+  });
+
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0]?.transport, "native");
+  assert.equal(captured[0]?.native?.desktopIntegration, false);
+  assert.equal("desktop" in (captured[0]?.native ?? {}), false);
+  assert.equal(captured[1]?.transport, "native");
+  assert.equal(captured[1]?.native?.desktopIntegration, true);
+  assert.equal("desktop" in (captured[1]?.native ?? {}), false);
+
+  // 2. builtin-antigravity plugin (createRuntime + cold signOut)
+  captured.length = 0;
+  const pluginDataDir = mkdtempSync(path.join(os.tmpdir(), "aa-agy-plugin-test-"));
+  t.after(() => rmSync(pluginDataDir, { recursive: true, force: true }));
+
+  const pluginCtx = new Context();
+  const agentPlatform = await pluginCtx.use(AgentPlatformService);
+  await pluginCtx.use(HostRuntimePluginService, { bundledNodeBin: null });
+  await pluginCtx.use(ConfigUtilsPluginService, { dataDir: pluginDataDir });
+  await pluginCtx.use(UpdateUtilsPluginService);
+  const builtinAgy = createBuiltinAntigravityPlugin();
+  await pluginCtx.use(builtinAgy.plugin as Component<void>);
+  t.after(() => pluginCtx.fiber.dispose());
+
+  await agentPlatform.startAgent("antigravity", {
+    title: "Antigravity",
+    defaultCwd: process.cwd(),
+    args: [],
+    env: { AGY_GEMINI_DIR: "/tmp/aa-test-gemini" },
+    settings: { agy_transport: "native", agy_desktop_integration: false },
+  });
+  await agentPlatform.stopAgent("antigravity");
+
+  await agentPlatform.startAgent("antigravity", {
+    title: "Antigravity",
+    defaultCwd: process.cwd(),
+    args: [],
+    env: { AGY_GEMINI_DIR: "/tmp/aa-test-gemini" },
+    settings: { agy_transport: "native", agy_desktop_integration: true },
+  });
+  await agentPlatform.stopAgent("antigravity");
+
+  await agentPlatform.signOutAgent("antigravity", {
+    program: "agy",
+    env: { AGY_GEMINI_DIR: "/tmp/aa-test-gemini" },
+    settings: { agy_transport: "native", agy_desktop_integration: false },
+  });
+
+  assert.equal(captured.length, 3);
+  assert.equal(captured[0]?.native?.desktopIntegration, false);
+  assert.equal("desktop" in (captured[0]?.native ?? {}), false);
+  assert.equal(captured[1]?.native?.desktopIntegration, true);
+  assert.equal("desktop" in (captured[1]?.native ?? {}), false);
+  assert.equal(captured[2]?.native?.desktopIntegration, false);
+  assert.equal("desktop" in (captured[2]?.native ?? {}), false);
 });

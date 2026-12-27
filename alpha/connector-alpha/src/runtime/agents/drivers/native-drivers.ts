@@ -52,7 +52,7 @@ export const AgyDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:agy",
             native: {
               pluginDirectory: resolveAgyPluginDirectory(env),
               ...(standaloneNode ? { node: standaloneNode } : {}),
-              ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
+              desktopIntegration,
               idleMs: 60_000,
             },
           }

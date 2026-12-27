@@ -332,7 +332,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                       native: {
                         pluginDirectory: resolveAgyPluginDirectory(signOutCtx.env),
                         ...(standaloneNode ? { node: standaloneNode } : {}),
-                        ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
+                        desktopIntegration,
                         idleMs: 15_000,
                       },
                     }
@@ -460,7 +460,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                   native: {
                     pluginDirectory: resolveAgyPluginDirectory(launchCtx.env),
                     ...(standaloneNode ? { node: standaloneNode } : {}),
-                    ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
+                    desktopIntegration,
                     idleMs: 60_000,
                   },
                 }
