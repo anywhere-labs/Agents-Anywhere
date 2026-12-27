@@ -1217,7 +1217,7 @@ async def test_busy_strategy_and_correlated_once_only_nudge(group, outcome):
 
 async def test_offline_cancel_and_reconnect_no_stale_interrupt(group):
     g = group
-    presence=await g.chat.ctx.presence.get_presence(g.did)
+    presence = await g.chat.ctx.presence.get_presence(g.did)
     await g.chat.ctx.presence.clear_presence(g.did)
     d = (await deliver(g, policy="interrupt")).deliveries[0]
     await g.chat.delivery.run_once()
@@ -1235,3 +1235,115 @@ async def test_offline_cancel_and_reconnect_no_stale_interrupt(group):
     await g.chat.delivery.run_once()
     assert (await receipt(g)).status == "delivered"
     assert not any(x.method == "interrupt" for x in g.pool.calls)
+
+
+async def test_cold_agent_wakes_and_racing_publishers_share_one_result(group):
+    g = group
+
+    def cold(service, method, payload, meta):
+        response = device_rpc(service, method, payload, meta)
+        if method == "get_session":
+            response["session"]["capabilities"]["send"].update(
+                available=False, reason="agent_not_running"
+            )
+        return response
+
+    g.pool.rpc_handlers[g.did] = cold
+    d = (await deliver(g)).deliveries[0]
+    await g.chat.delivery.run_once()
+    assert (await receipt(g)).execution_status == "running"
+    await report(g, d, has_final_reply=True)
+    a, b = await asyncio.gather(
+        g.chat.messages.send_message(
+            g.uid, g.rid, [_text_part("forward")], "human", source_delivery_id=d.id
+        ),
+        g.chat.messages.send_message(
+            g.uid,
+            g.rid,
+            [_text_part("public")],
+            "agent",
+            as_handle="a1",
+            in_reply_to_delivery_ids=[d.id],
+        ),
+    )
+    assert a.deduplicated != b.deduplicated
+    assert a.event.id == b.event.id == (await receipt(g)).reply_event_id
+    assert len((await g.chat.views.list_events(g.uid, g.rid)).events) == 3
+
+
+async def test_transaction_rollback_hop_limit_leader_and_interrupt(group, monkeypatch):
+    from aa_control.infra.db.repos.chat_deliveries import Deliveries
+
+    g = group
+    bot = (
+        await g.chat.rooms.add_agent_participant(g.uid, g.rid, g.did, "s2", handle="reviewer")
+    ).participant
+    await g.chat.rooms.update_orchestration(
+        g.uid, g.rid, leader_participant_id=bot.id, max_auto_hops=1
+    )
+    original = Deliveries.add
+
+    async def fail_second(self, event, pid, role, policy, initiator):
+        if role == "leader_cc":
+            raise RuntimeError("injected rollback")
+        return await original(self, event, pid, role, policy, initiator)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Deliveries, "add", fail_second)
+        with pytest.raises(RuntimeError, match="injected rollback"):
+            await deliver(g)
+    page = await g.chat.views.list_events(g.uid, g.rid)
+    assert not page.deliveries and not any(e.message for e in page.events)
+
+    def busy(service, method, payload, meta):
+        response = device_rpc(service, method, payload, meta)
+        if method == "get_session":
+            response["session"]["status"] = "running"
+        return response
+
+    g.pool.rpc_handlers[g.did] = busy
+    sent = await deliver(g, policy="interrupt")
+    assert {r.role: r.requested_policy for r in sent.deliveries} == {
+        "primary": "interrupt",
+        "leader_cc": "queue",
+    }
+    await g.chat.delivery.run_once()
+    assert [c.payload["session_id"] for c in g.pool.calls if c.method == "interrupt"] == ["s1"]
+
+    async def agent(key, policy=None):
+        return await g.chat.messages.send_message(
+            g.uid, g.rid, [mention(bot)], key, policy, as_handle=g.p.handle
+        )
+
+    with pytest.raises(ForbiddenError):
+        await agent("forbidden", "interrupt")
+    assert len((await agent("first")).deliveries) == 1
+    assert not (await agent("second")).deliveries
+    room = await g.chat.views.get_room(g.uid, g.rid)
+    assert room.room.orchestration.pause_reason == "auto_hop_limit"
+
+
+async def test_expiry_retry_and_deferred_only_until_idle(group):
+    g = group
+    d = (await deliver(g)).deliveries[0]
+    async with g.chat.ctx.db.transaction(g.rid) as tx:
+        await tx.deliveries.update([d.id], expires_at="2000-01-01T00:00:00Z")
+    await g.chat.delivery.run_once()
+    expired = await receipt(g)
+    assert expired.status == "expired" and expired.allowed_actions == ["retry"]
+    await g.chat.messages.retry_delivery(g.uid, g.rid, d.id, "defer", expired.version)
+
+    def busy(service, method, payload, meta):
+        response = device_rpc(service, method, payload, meta)
+        response["session"]["status"] = "running"
+        return response
+
+    g.pool.rpc_handlers[g.did] = busy
+    await g.chat.delivery.run_once()
+    assert (await receipt(g)).status == "deferred"
+    assert not [c for c in g.pool.calls if c.method == "send"]
+    g.pool.rpc_handlers[g.did] = device_rpc
+    async with g.chat.ctx.db.transaction(g.rid) as tx:
+        await tx.deliveries.update([d.id], next_attempt_at=1)
+    await g.chat.delivery.run_once()
+    assert (await receipt(g)).status == "delivered"

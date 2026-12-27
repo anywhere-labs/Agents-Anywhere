@@ -11,7 +11,7 @@ Shared by ``orches group`` CLI and external Cloud MCP clients via the same ``Cha
 from __future__ import annotations
 
 import secrets
-from typing import Any
+from typing import Any, Protocol
 
 from aa_control.core.chat_models import (
     BusyDeliveryPolicy,
@@ -20,8 +20,21 @@ from aa_control.core.chat_models import (
     TextPartPayload,
 )
 from aa_control.core.errors import NotFoundError, UpstreamUnavailableError, ValidationError
-from aa_control.infra.db.repositories import ControlRepository, McpGrantRow
 from aa_control.services.chat import ChatService
+
+
+class GroupGrant(Protocol):
+    @property
+    def user_id(self) -> str: ...
+    @property
+    def device_ids(self) -> list[str]: ...
+
+
+class Audit(Protocol):
+    async def record_audit(
+        self, *, user_id: str, actor: str, action: str, metadata: dict[str, Any] | None = None
+    ): ...
+
 
 MCP_GROUP_TOOL_NAMES = frozenset(
     {
@@ -166,8 +179,8 @@ def _clamp_limit(raw: Any, default: int = 50) -> int:
 async def execute_mcp_group_tool(
     *,
     chat_service: ChatService | None,
-    repo: ControlRepository,
-    grant: McpGrantRow,
+    repo: Audit,
+    grant: GroupGrant,
     actor: str,
     tool_name: str,
     arguments: dict[str, Any],

@@ -16,6 +16,7 @@ from aa_control.core.utc import utc_now, utc_now_iso
 
 from .envelope import envelope, instructions
 from .ports import Context
+from .rooms import system
 
 
 def policy(info, d):
@@ -97,7 +98,7 @@ class DeliveryWorker:
         now = int(time.time())
         lease = secrets.token_hex(12)
         async with self.ctx.write(rid) as (tx, ch):
-            scheduled = await tx.deliveries.list(rid, pid=pid, scheduled=True)
+            scheduled = await tx.deliveries.list(rid, pid=pid, scheduled=True, limit=2)
             if not scheduled:
                 return
             d = scheduled[0]
@@ -210,7 +211,10 @@ class DeliveryWorker:
         await self._presence(did, "offline")
 
     async def _presence(self, did, state):
-        for p in await self.ctx.device_members(did):
+        members = await self.ctx.device_members(did)
+        if not members:
+            return
+        for p in members:
             if p.activity == state or (
                 state == "idle" and p.activity not in ("offline", "paused_e2ee")
             ):
@@ -219,8 +223,6 @@ class DeliveryWorker:
                 current = member_by_id(await tx.members(p.room_id), p.id)
                 await activity(tx, ch, current, state)
                 if state == "paused_e2ee":
-                    from .rooms import system
-
                     await system(tx, ch, "member_paused_e2ee", "设备已开启端到端加密，成员已暂停")
                 ch.acl = True
         if state == "idle":
@@ -400,7 +402,12 @@ class DeliveryWorker:
             ):
                 return
             current = (await tx.deliveries.list(p.room_id, ids=[d.id]))[0]
-            if current.reply_event_id or current.nudged_at or current.status == "steered":
+            if (
+                current.reply_event_id
+                or current.nudged_at
+                or current.status == "steered"
+                or d.status == "pending"
+            ):
                 return
             member_by_id(await tx.members(p.room_id), p.id)
             await self.ctx.require_device(tx, p)

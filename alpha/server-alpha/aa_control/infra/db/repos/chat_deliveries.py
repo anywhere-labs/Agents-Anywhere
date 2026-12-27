@@ -49,7 +49,9 @@ class Deliveries:
         )
         return did
 
-    async def list(self, rid, *, events=None, ids=None, pid=None, source=None, scheduled=False):
+    async def list(
+        self, rid, *, events=None, ids=None, pid=None, source=None, scheduled=False, limit=None
+    ):
         q = select(D).where(D.c.room_id == rid)
         if events is not None:
             q = q.where(D.c.event_id.in_(events))
@@ -61,6 +63,8 @@ class Deliveries:
             q = q.where(D.c.aap_client_msg_id == source)
         if scheduled:
             q = q.where(D.c.next_attempt_at.is_not(None))
+        if limit is not None:
+            q = q.limit(limit)
         return [
             receipt(row)
             for row in (await self.c.execute(q.order_by(D.c.event_seq, D.c.created_at)))
@@ -77,17 +81,27 @@ class Deliveries:
             )
 
     async def ready(self):
+        # Consider only the head of each participant queue. A later ready item behind
+        # a deferred send must not occupy a sweep slot or starve unrelated sessions.
+        heads = (
+            select(func.min(D.c.event_seq).label("seq"), D.c.target_participant_id.label("pid"))
+            .where(D.c.next_attempt_at.is_not(None))
+            .group_by(D.c.target_participant_id)
+            .subquery()
+        )
         q = (
             select(D.c.room_id, D.c.target_participant_id)
             .join(R, R.c.id == D.c.room_id)
+            .join(
+                heads, (heads.c.pid == D.c.target_participant_id) & (heads.c.seq == D.c.event_seq)
+            )
             .where(
                 D.c.next_attempt_at <= int(time.time()),
                 R.c.paused.is_(False),
                 R.c.archived_at.is_(None),
                 or_(D.c.lease_until.is_(None), D.c.lease_until <= int(time.time())),
             )
-            .group_by(D.c.room_id, D.c.target_participant_id)
-            .order_by(func.min(D.c.next_attempt_at))
+            .order_by(D.c.next_attempt_at)
             .limit(64)
         )
         return (await self.c.execute(q)).all()

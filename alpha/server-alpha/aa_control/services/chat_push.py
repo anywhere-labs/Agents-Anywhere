@@ -6,19 +6,27 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 from aa_control.core.utc import utc_now_iso
-from aa_control.infra.db.repositories import ControlRepository, UserPushPreferencesRow
-from aa_control.infra.redis_store import RedisControlStore
 
 
-async def enqueue_chat_mention_pushes(
+class PushClients(Protocol):
+    async def list_push_clients_for_user(self, user_id: str): ...
+
+
+class PushJobs(Protocol):
+    async def claim_push_event_dedup(self, *, user_id: str, event_id: str) -> bool: ...
+    async def get_client_push_preferences(self, *, user_id: str, client_id: str): ...
+    async def enqueue_push_job(self, job: dict[str, Any]): ...
+
+
+async def enqueue_chat_mention_pushes[Prefs](
     *,
-    repo: ControlRepository,
-    redis_store: RedisControlStore,
-    get_user_prefs: Callable[[str], Awaitable[UserPushPreferencesRow]],
-    merge_effective_prefs: Callable[[UserPushPreferencesRow, dict[str, Any] | None], dict[str, Any]],
+    repo: PushClients,
+    redis_store: PushJobs,
+    get_user_prefs: Callable[[str], Awaitable[Prefs]],
+    merge_effective_prefs: Callable[[Prefs, dict[str, Any] | None], dict[str, Any]],
     user_id: str,
     room_id: str,
     room_title: str,

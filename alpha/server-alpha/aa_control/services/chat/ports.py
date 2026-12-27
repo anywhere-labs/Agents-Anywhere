@@ -4,13 +4,23 @@ from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from loguru import logger
 
 from aa_control.core import chat_models as m
 from aa_control.core.chat_rules import Acceptance, Change, Member, SessionInfo
 from aa_control.core.errors import ForbiddenError
+
+
+class Presence(Protocol):
+    async def get_presence(self, device_id: str): ...
+
+
+class Push(Protocol):
+    async def notify_chat_mention(
+        self, *, user_id, room_id, room_title, sender_display_name, preview_text, event_id
+    ): ...
 
 
 class Device(Protocol):
@@ -40,8 +50,8 @@ class Context:
     accounts: Accounts
     bus: Notifications
     device: Device
-    presence: Any
-    push: Any
+    presence: Presence
+    push: Push
     command: str
     origin: str
 

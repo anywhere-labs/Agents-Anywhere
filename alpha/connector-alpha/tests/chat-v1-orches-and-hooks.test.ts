@@ -856,6 +856,7 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
   // Normal mode + allowCloudMcp=false: non-allowlisted Sessions methods & ALL other services REJECTED!
   const forbiddenCases: Array<[string, string]> = [
     [AAP_MESHCALL_SESSIONS_SERVICE, "create"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot"],
     [AAP_MESHCALL_SESSIONS_SERVICE, "get_timeline"],
     [AAP_MESHCALL_SESSIONS_SERVICE, "fork"],
     ["aa.v3.Terminals", "exec_command"],

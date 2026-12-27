@@ -59,7 +59,9 @@ class ChatAAP:
 
             def available(name):
                 cap = session["capabilities"][name]
-                return cap["supported"] is True and cap["available"] is True
+                # MultiAgentAapHub returns coldCapabilities until send wakes a sleeping runtime.
+                can_wake = name == "send" and cap.get("reason") == "agent_not_running"
+                return cap["supported"] is True and (cap["available"] is True or can_wake)
 
             return SessionInfo(
                 id=sid,

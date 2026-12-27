@@ -191,7 +191,7 @@ class Rooms:
 
     async def agents(self, did, sid=None):
         q = select(P).where(P.c.device_id == did, P.c.kind == "agent", P.c.removed_at.is_(None))
-        if sid:
+        if sid is not None:
             q = q.where(P.c.session_id == sid)
         return [Member.model_validate(p) for p in (await self.c.execute(q)).mappings()]
 
@@ -265,10 +265,20 @@ class ChatStore:
                     )
                 yield Rooms(c)
         except IntegrityError as exc:
-            code = (
-                m.ERR_HANDLE_TAKEN if "handle" in str(exc.orig) else m.ERR_SESSION_ALREADY_IN_ROOM
-            )
-            raise ConflictError("membership conflict", code=code) from exc
+            error = str(exc.orig)
+            if (
+                "uq_chat_participants_room_handle_active" in error
+                or "chat_participants.handle" in error
+            ):
+                raise ConflictError("handle taken", code=m.ERR_HANDLE_TAKEN) from exc
+            if (
+                "uq_chat_participants_agent_session_active" in error
+                or "chat_participants.session_id" in error
+            ):
+                raise ConflictError(
+                    "session already bound", code=m.ERR_SESSION_ALREADY_IN_ROOM
+                ) from exc
+            raise
         finally:
             if sqlite:
                 self.lock.release()

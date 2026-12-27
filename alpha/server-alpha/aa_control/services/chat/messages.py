@@ -136,7 +136,7 @@ class Messages:
             for d in sources:
                 if d.reply_event_id:
                     return await response(await tx.events.get(room_id, d.reply_event_id), True)
-                if not d.dispatched_at or d.status in ("cancelled", "expired", "failed", "queued"):
+                if not d.dispatched_at or d.status in ("cancelled", "expired"):
                     raise ConflictError("delivery not accepted")
             targets = [] if forwarded else routes(v.room, sender, members, mentions)
             orch = v.room.orchestration
@@ -146,6 +146,10 @@ class Messages:
                         "device permission required", code=m.ERR_DEVICE_PERMISSION_REQUIRED
                     )
             for p, _ in targets:
+                if grant is not None and p.device_id not in grant:
+                    raise ForbiddenError(
+                        "target outside grant", code=m.ERR_DEVICE_PERMISSION_REQUIRED
+                    )
                 await self.ctx.require_device(tx, p)
             payload = m.MessagePayload(
                 sender_participant_id=sender.id,

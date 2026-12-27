@@ -17,7 +17,7 @@
 
 import { MeshCallError, MethodNotFoundError, PermissionDeniedError, type Mesh } from "meshcall";
 
-import {observeChatTurn, type ChatTurn} from "./chat-turn.js";
+import { observeChatTurn, type ChatTurn } from "./chat-turn.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 
 export const CHAT_SERVICE_NAME = "aa.chat.v1.Chat";
@@ -85,14 +85,10 @@ function isServerSourcedError(error: unknown): boolean {
 
 export class ChatActivityReporter {
   private readonly getContext: () => ChatActivityContext | null;
-  private readonly onPermissionDeniedRefresh:
-    | ((failedToken: string) => Promise<boolean>)
-    | undefined;
+  private readonly onPermissionDeniedRefresh: ((failedToken: string) => Promise<boolean>) | undefined;
   private readonly refreshIntervalMs: number;
   private readonly timeoutMs: number;
-  private readonly log:
-    | ((level: "debug" | "info" | "warn", message: string) => void)
-    | undefined;
+  private readonly log: ((level: "debug" | "info" | "warn", message: string) => void) | undefined;
 
   private readonly turns = new Map<string, AbortController>();
   private readonly trackedSessions = new Set<string>();
@@ -205,40 +201,48 @@ export class ChatActivityReporter {
 
     // Inbound group-router messages and 1-shot nudges: enroll instantly for zero-lag tracking,
     // and never echo back as private 1v1 chat activity.
-    if (
-      cmid.startsWith(CHAT_MSG_CLIENT_ID_PREFIX) ||
-      cmid.startsWith(CHAT_NUDGE_CLIENT_ID_PREFIX)
-    ) {
+    if (cmid.startsWith(CHAT_MSG_CLIENT_ID_PREFIX) || cmid.startsWith(CHAT_NUDGE_CLIENT_ID_PREFIX)) {
       this.trackSession(sid);
       if (event.chatTurn && !this.turns.has(cmid)) {
         const ac = new AbortController();
-        this.turns.set(cmid,ac);
-        const timeout = setTimeout(() => ac.abort(), 24*60*60*1000);
+        this.turns.set(cmid, ac);
+        const timeout = setTimeout(() => ac.abort(), 24 * 60 * 60 * 1000);
         timeout.unref();
-        void observeChatTurn(event.chatTurn,cmid,ac.signal,async data => {
-          for (let attempt=0;attempt<2;attempt++) {
+        void observeChatTurn(event.chatTurn, cmid, ac.signal, async (data) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
             const active = this.getContext();
             if (ac.signal.aborted || active?.mode !== "normal" || active.deviceId !== ctx.deviceId) return;
             try {
-              const result = await active.mesh.unary<Record<string,unknown>,{ok?:boolean}>(
-                CHAT_SERVICE_NAME,"report_agent_activity",
-                {session_id:sid,client_msg_id:cmid,...data},{timeoutMs:this.timeoutMs},
+              const result = await active.mesh.unary<Record<string, unknown>, { ok?: boolean }>(
+                CHAT_SERVICE_NAME,
+                "report_agent_activity",
+                { session_id: sid, client_msg_id: cmid, ...data },
+                { timeoutMs: this.timeoutMs },
               );
               if (result?.ok === false) ac.abort();
               return;
-            } catch(error) {
-              if (isMethodNotFoundChatError(error)) { ac.abort(); return; }
-              if (attempt || (isPermissionDeniedChatError(error) &&
-                !(await this.tryRefreshOnceForPermissionDenied(active,error)))) throw error;
+            } catch (error) {
+              if (isMethodNotFoundChatError(error)) {
+                ac.abort();
+                return;
+              }
+              if (
+                attempt ||
+                (isPermissionDeniedChatError(error) &&
+                  !(await this.tryRefreshOnceForPermissionDenied(active, error)))
+              )
+                throw error;
             }
           }
-        }).catch(() => {
-          if (!ac.signal.aborted) this.log?.("debug","Group activity stream unavailable");
-        }).finally(() => {
-          clearTimeout(timeout);
-          ac.abort();
-          if (this.turns.get(cmid) === ac) this.turns.delete(cmid);
-        });
+        })
+          .catch(() => {
+            if (!ac.signal.aborted) this.log?.("debug", "Group activity stream unavailable");
+          })
+          .finally(() => {
+            clearTimeout(timeout);
+            ac.abort();
+            if (this.turns.get(cmid) === ac) this.turns.delete(cmid);
+          });
       }
       return;
     }

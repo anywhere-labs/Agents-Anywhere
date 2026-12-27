@@ -114,7 +114,7 @@ def connector_build():
     peer = connector / "dist/tests/chat-device-peer.js"
     node = "node"
     if not peer.exists():
-        # The standalone server CI job starts with neither a submodule nor a Node toolchain.
+        # The standalone server job has no submodule or pinned Node toolchain.
         if os.environ.get("GITHUB_ACTIONS") == "true":
             subprocess.run(
                 ["git", "submodule", "update", "--init", "--depth", "1", "alpha/vendor/aap"],
@@ -440,6 +440,13 @@ async def test_aa_chat_v1_real_local_router_e2e(
                     chat = app.state.chat_service
                     await chat.delivery.run_once()
                     page = await chat.views.list_events(uid, room_id)
+                    async with asyncio.timeout(5):
+                        while not page.deliveries[0].completion:
+                            await asyncio.sleep(0.02)
+                            page = await chat.views.list_events(uid, room_id)
+                    assert page.deliveries[0].completion.publication == "unpublished"
+                    assert page.deliveries[0].aap_epoch == "ep-77"
+                    assert "PRIVATE ANSWER" not in page.model_dump_json()
                     assert page.deliveries[0].aap_turn_id == "t1", page.deliveries
                     payload = json.loads(await asyncio.wait_for(peer.readline(), 3))
                     assert payload["session_id"] == "codex:e2e1"

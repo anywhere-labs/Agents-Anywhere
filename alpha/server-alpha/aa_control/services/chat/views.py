@@ -83,8 +83,8 @@ class Viewer:
             else None,
             activity_revision=p.activity_revision or 0,
             can_open_session=allowed,
-            can_preview=allowed,
-            can_forward=allowed,
+            can_preview=allowed and p.activity != "offline",
+            can_forward=allowed and p.activity != "offline",
             agent_label=p.agent_name if allowed else None,
             subject=subject,
         )
@@ -113,7 +113,11 @@ class Viewer:
                 publication = "not_required"
             elif allowed and d.has_final_reply is not None:
                 publication = "unpublished" if d.has_final_reply else "no_reply"
-                if d.has_final_reply and d.aap_turn_id:
+                if (
+                    d.has_final_reply
+                    and d.aap_turn_id
+                    and self.members[d.target_participant_id].activity != "offline"
+                ):
                     actions.extend(["preview", "forward"])
             completion = m.Completion(
                 result=d.execution_status,
@@ -187,9 +191,8 @@ class Viewer:
                 n.target_participant_id not in self.access
                 or n.actor_participant_id not in self.members
             ):
-                n.actor_user_id = n.target_participant_id = n.target_handle = (
-                    n.target_display_name
-                ) = ""
+                n.actor_user_id = n.target_participant_id = ""
+                n.target_handle = n.target_display_name = ""
                 n.actor_participant_id = None
                 n.actor_display_name = "有人"
         if e.system:
