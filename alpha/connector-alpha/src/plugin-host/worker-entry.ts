@@ -29,6 +29,7 @@ import {
   AcpRuntimePluginService,
   ConfigUtilsPluginService,
   createDefaultBuiltinPlugins,
+  getReservedBuiltinAgentIds,
   HostRuntimePluginService,
   PluginKvService,
   UpdateUtilsPluginService,
@@ -228,7 +229,10 @@ async function main(): Promise<void> {
   // Verify bidirectional Core <-> PluginHost connectivity over LocalRouterHost before loading plugins.
   await mesh.unary(PLUGIN_HOST_SERVICE, "ping", {}, { timeoutMs: 5_000 });
 
-  const agentPlatform = await cordisRoot.use(AgentPlatformService);
+  const agentPlatform = await cordisRoot.use(AgentPlatformService, {
+    reservedBuiltinIds: getReservedBuiltinAgentIds(),
+    allowBuiltinOverride: bootstrap.allow_builtin_override === true,
+  });
   agentPlatform.onStderr((agentId, line) => {
     if (line.trim()) {
       emitHostLog(agentId, "debug", line);
@@ -313,6 +317,7 @@ async function main(): Promise<void> {
     enablePlugin: (pluginId) => pluginLoader.enablePlugin(pluginId),
     disablePlugin: (pluginId) => pluginLoader.disablePlugin(pluginId),
     reloadPlugin: (pluginId) => pluginLoader.reloadPlugin(pluginId),
+    rescanPlugins: (opts) => pluginLoader.rescanUserPlugins(opts),
     probeAgent: (agentId, ctx) =>
       runWithAapErrors(() =>
         agentPlatform.probeAgent(agentId, {

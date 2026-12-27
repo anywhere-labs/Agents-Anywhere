@@ -558,6 +558,11 @@ test("Wave P3-B (Scenario 3a): runtime_epoch early-exit tombstone prevents dead 
     ready: Promise.resolve(),
     listCatalog: async () => [manifest],
     listPlugins: async () => [],
+    enablePlugin: async (id) => ({ id, name: id, version: "1.0.0", source: "user", enabled: true, status: "loaded", error: null }),
+    disablePlugin: async (id) => ({ id, name: id, version: "1.0.0", source: "user", enabled: false, status: "disabled", error: null }),
+    reloadPlugin: async (id) => ({ id, name: id, version: "1.0.0", source: "user", enabled: true, status: "loaded", error: null }),
+    rescanPlugins: async () => [],
+    exitSafeMode: async () => ({ state: "running", pid: 1, instanceId: "fake", safeMode: false, restartCount: 0, lastError: null }),
     probeAgent: async () => ({ installed: true, program: "/virtual/tombstone", version: "1.0.0" }),
     resolveStartupTimeout: async (_id, defaultMs) => defaultMs,
     async startAgent(params) {

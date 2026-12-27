@@ -5,7 +5,7 @@
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
+import { AlertTriangleIcon, ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -19,6 +19,7 @@ import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/age
 import { InstallProgressBar, installStageLabelKey } from "@/components/workbench/install-progress-bar"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
@@ -64,6 +65,7 @@ export function DeviceAgents({
   hideSectionHeader = false,
   onRefresh,
   onOpenTerminal,
+  onOpenPlugins,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
@@ -85,6 +87,7 @@ export function DeviceAgents({
   hideSectionHeader?: boolean
   onRefresh: () => void
   onOpenTerminal?: () => void
+  onOpenPlugins?: () => void
 }) {
   const { t } = useI18n()
   const [unfolded, setUnfolded] = useState<boolean | null>(defaultUnfolded ? true : null)
@@ -93,6 +96,7 @@ export function DeviceAgents({
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [restarting, setRestarting] = useState<string | null>(null)
+  const [exitingSafeMode, setExitingSafeMode] = useState(false)
   const [authByAgentId, setAuthByAgentId] = useState<Record<string, AgentAuthStatus>>({})
   const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
   const authProbedKeyRef = useRef<string>("")
@@ -232,14 +236,67 @@ export function DeviceAgents({
         toast.success(t("agent.restarted"))
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(inspectRpcError(err).message)
     } finally {
       setRestarting(null)
     }
   }
 
+  const handleExitSafeMode = async () => {
+    if (!tunnelManager || !device) return
+    setExitingSafeMode(true)
+    try {
+      await tunnelManager.exitSafeMode(device)
+      toast.success(t("plugins.safeModeExited"))
+      await state.load()
+      onRefresh()
+    } catch (err) {
+      toast.error(inspectRpcError(err).message)
+    } finally {
+      setExitingSafeMode(false)
+    }
+  }
+
   return (
     <section>
+      {state.pluginHost?.safe_mode && !readOnly && (
+        <div
+          role="alert"
+          data-slot="plugin-safe-mode-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-warning/10 px-4 py-3 text-sm"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium text-foreground">{t("plugins.safeModeBannerTitle")}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("plugins.safeModeBannerDesc")}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {onOpenPlugins && (
+              <Button type="button" size="sm" variant="ghost" onClick={onOpenPlugins}>
+                {t("plugins.managePlugins")}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!online || exitingSafeMode}
+              onClick={() => void handleExitSafeMode()}
+            >
+              {exitingSafeMode ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <RotateCwIcon className="size-3.5" />
+              )}
+              {exitingSafeMode ? t("plugins.exitingSafeMode") : t("plugins.exitSafeModeShort")}
+            </Button>
+          </div>
+        </div>
+      )}
       {!hideSectionHeader && (
         <SectionLabel
           action={
@@ -295,6 +352,7 @@ export function DeviceAgents({
           {usable.map((a) => (
             <UsableAgent
               key={a.id}
+              deviceId={device?.id}
               agent={a}
               online={online}
               restarting={restarting === a.id}
@@ -349,7 +407,14 @@ export function DeviceAgents({
             {!open && (
               <span className="ml-auto flex h-4 min-w-0 flex-wrap items-center justify-end gap-x-3 overflow-hidden">
                 {more.slice(0, PREVIEW_ICONS).map((a) => (
-                  <AgentIcon key={a.id} agent={a.id} name={a.name} className="size-4" />
+                  <AgentIcon
+                    key={a.id}
+                    agent={a.id}
+                    name={a.name}
+                    iconHash={a.entry?.icon_hash}
+                    deviceId={device?.id}
+                    className="size-4"
+                  />
                 ))}
               </span>
             )}
@@ -462,6 +527,7 @@ function AgentListSkeleton() {
 
 /** An agent that is there: its state, auth badge, update pill, settings, restart and switch. */
 function UsableAgent({
+  deviceId,
   agent: a,
   online,
   restarting,
@@ -476,6 +542,7 @@ function UsableAgent({
   onUpdate,
   onToggle,
 }: {
+  deviceId?: string
   agent: ListedAgent
   online: boolean
   restarting: boolean
@@ -583,7 +650,7 @@ function UsableAgent({
             (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
-          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <AgentIcon agent={a.id} name={a.name} iconHash={entry?.icon_hash} deviceId={deviceId} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
             {meta && (
@@ -608,7 +675,7 @@ function UsableAgent({
             (!a.enabled || !a.installed) && "opacity-60"
           )}
         >
-          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <AgentIcon agent={a.id} name={a.name} iconHash={entry?.icon_hash} deviceId={deviceId} className="size-5 text-foreground" />
           <span className="min-w-0 flex-1">
             <span className="flex items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{a.name}</span>
@@ -761,7 +828,13 @@ function InstallableAgent({
       className="flex h-full min-h-12 w-full min-w-0 flex-col justify-center gap-2 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
     >
       <span className="flex w-full min-w-0 items-center gap-3">
-        <AgentIcon agent={a.id} name={a.name} className="size-5 shrink-0 text-foreground" />
+        <AgentIcon
+          agent={a.id}
+          name={a.name}
+          iconHash={a.entry?.icon_hash}
+          deviceId={deviceId}
+          className="size-5 shrink-0 text-foreground"
+        />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm text-foreground">{a.name}</span>
           {meta && <span className="block truncate text-xs text-muted-foreground">{meta}</span>}

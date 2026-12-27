@@ -25,6 +25,7 @@ function parseDeviceSection(raw?: string): DeviceSection | null {
     raw === "encryption" ||
     raw === "permissions" ||
     raw === "sharing" ||
+    raw === "plugins" ||
     raw === "hidden"
   ) {
     return raw
@@ -64,8 +65,8 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
   const status = info.status
   const settings = info.settings
 
-  const effectiveDevice = useMemo(
-    () =>
+  const effectiveDevice = useMemo(() => {
+    const base =
       device ??
       tunnelDevice ??
       (deviceId
@@ -74,9 +75,16 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
             mode_hint: encrypted ? ("encrypted" as const) : ("normal" as const),
             presence: "online" as const,
           }
-        : null),
-    [device, deviceId, encrypted, tunnelDevice]
-  )
+        : null)
+    if (!base) return null
+    const ownership = route.is_shared
+      ? ("shared" as const)
+      : (device?.ownership ?? ("owned" as const))
+    return {
+      ...base,
+      ownership,
+    }
+  }, [device, deviceId, encrypted, route.is_shared, tunnelDevice])
 
   const deviceRecord = useMemo<DeviceRecord | null>(() => {
     if (!deviceId) return null

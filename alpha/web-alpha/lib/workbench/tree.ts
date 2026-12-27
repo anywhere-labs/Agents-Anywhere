@@ -2,6 +2,7 @@
 // Framework-free so the sidebar, ⌘K and the device page agree on one shape.
 
 import type { DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
+import { resolveDynamicAgentName } from "@/lib/workbench/agent-icon-store"
 
 export type SortMode = "recent" | "manual"
 
@@ -60,10 +61,12 @@ const KNOWN_AGENTS: Record<string, string> = {
   wb: "WorkBuddy",
 }
 
-/** How an agent id reads: the device's own runtime name when known, else a known label, else the id capitalised. */
+/** How an agent id reads: the device's own runtime name when known, else dynamically registered name, else known built-in label, else capitalised id. */
 export function agentLabel(agent: string, runtimes?: { id: string; name: string }[]): string {
   const fromDevice = runtimes?.find((r) => r.id === agent)?.name
   if (fromDevice) return fromDevice
+  const dynamic = resolveDynamicAgentName(agent)
+  if (dynamic) return dynamic
   const known = KNOWN_AGENTS[agent.toLowerCase()]
   if (known) return known
   return agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : agent

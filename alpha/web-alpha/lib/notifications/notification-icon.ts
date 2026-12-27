@@ -1,5 +1,6 @@
-import { AGENT_MARKS, type AgentMark } from "@/components/workbench/agent-marks"
+import type { AgentMark } from "@/components/workbench/agent-marks"
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
+import { resolveAgentIconHash, resolveAgentMark } from "@/lib/workbench/agent-icon-store"
 
 /**
  * Exact hex values matching `--series-1..8` in `app/globals.css` (dark-surface high-contrast values)
@@ -36,22 +37,12 @@ const ICON_SIZE = 128
 const MAX_CACHE_ENTRIES = 64
 const dataUrlCache = new Map<string, string>()
 
-export function resolveAgentMarkForNotification(agent?: string | null): AgentMark | undefined {
+export function resolveAgentMarkForNotification(
+  agent?: string | null,
+  deviceId?: string | null
+): AgentMark | undefined {
   if (!agent) return undefined
-  const id = agent.trim().toLowerCase()
-  if (!id) return undefined
-  if (Object.hasOwn(AGENT_MARKS, id)) return AGENT_MARKS[id]
-  if (id.startsWith("claude")) return AGENT_MARKS.claude
-  if (id.startsWith("codebuddy") || id === "cbc") return AGENT_MARKS.codebuddy
-  if (id.startsWith("codex")) return AGENT_MARKS.codex
-  if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
-  if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
-  if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
-  if (id.startsWith("omp") || id === "oh-my-pi" || id === "ohmypi") return AGENT_MARKS.omp
-  if (id.startsWith("qoder")) return AGENT_MARKS.qoder
-  if (id.startsWith("workbuddy") || id === "wb") return AGENT_MARKS.workbuddy
-  if (id.startsWith("pi-")) return AGENT_MARKS.pi
-  return undefined
+  return resolveAgentMark(agent, undefined, deviceId ?? undefined)
 }
 
 export function resolveNotificationDeviceColorHex(
@@ -83,7 +74,7 @@ function renderInnerMarkSvg(spec: NotificationIconSpec): string {
     return `<svg x="28" y="28" width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="${fg}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5"/><path d="M12 8a4 4 0 1 0 4 4"/><circle cx="19" cy="5" r="2" fill="${fg}" stroke="none"/></svg>`
   }
 
-  const mark = resolveAgentMarkForNotification(spec.agent)
+  const mark = resolveAgentMarkForNotification(spec.agent, spec.deviceId)
   if (mark) {
     const paths = mark.shapes
       .map((shape) => {
@@ -132,6 +123,19 @@ export function buildNotificationIconSvg(spec: NotificationIconSpec): string | n
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${ICON_SIZE}" height="${ICON_SIZE}" viewBox="0 0 ${ICON_SIZE} ${ICON_SIZE}"><rect x="4" y="4" width="120" height="120" rx="28" fill="#18181b" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>${innerMark}${dotMarkup}</svg>`
 }
 
+export function buildNotificationIconCacheKey(spec: NotificationIconSpec): string {
+  const color = resolveNotificationDeviceColorHex(spec.deviceId, spec.deviceColor)
+  const agentKey = spec.isOrches ? "orches" : (spec.agent ?? spec.agentName ?? "").trim().toLowerCase()
+  const dynamicHash =
+    !spec.isOrches && spec.agent
+      ? resolveAgentIconHash(spec.agent, undefined, spec.deviceId ?? undefined)
+      : null
+  const iconVariant = spec.isOrches
+    ? "orches"
+    : dynamicHash ?? (resolveAgentMarkForNotification(spec.agent, spec.deviceId) ? "builtin" : "fallback")
+  return `${agentKey}|${color?.id ?? ""}|${iconVariant}`
+}
+
 /**
  * Rasterizes the Agent + device color dot badge into a cached 128x128 PNG data URL
  * suitable for Electron `Notification({ icon })` and Web `new Notification({ icon })`.
@@ -141,8 +145,7 @@ export async function renderNotificationIconDataUrl(spec: NotificationIconSpec):
   const svg = buildNotificationIconSvg(spec)
   if (!svg) return null
 
-  const color = resolveNotificationDeviceColorHex(spec.deviceId, spec.deviceColor)
-  const cacheKey = `${spec.isOrches ? "orches" : (spec.agent ?? spec.agentName ?? "").trim().toLowerCase()}|${color?.id ?? ""}`
+  const cacheKey = buildNotificationIconCacheKey(spec)
   const cached = dataUrlCache.get(cacheKey)
   if (cached) return cached
 

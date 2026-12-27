@@ -25,6 +25,7 @@ import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.j
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
+import { BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
 
 export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
   const catalogEntry = AGENT_CATALOG.find((a) => a.id === "claude")!;
@@ -55,7 +56,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           website: catalogEntry.website,
           protocol: "aap",
           platforms: ["macos", "linux", "windows"],
-          aliases: ["claude-code", "claudecode"],
+          aliases: BUILTIN_AGENT_ALIASES.claude!,
           icon: mark,
           programs: catalogEntry.programs,
           ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),

@@ -21,13 +21,7 @@ import type { AcpRuntimePluginService } from "../support/acp-runtime-plugin.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
-
-const ALIASES_BY_AGENT: Readonly<Record<string, readonly string[]>> = {
-  codebuddy: ["codebuddy-code", "codebuddycode", "cbc"],
-  minimax: ["mcode"],
-  omp: ["oh-my-pi", "ohmypi"],
-  qoder: ["qodercli", "qoder-cli"],
-};
+import { BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
 
 const SKILL_TARGETS_BY_AGENT: Readonly<Record<string, readonly PluginSkillTarget[]>> = {
   cursor: [
@@ -128,7 +122,7 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
           website: catalogEntry.website,
           protocol: "acp",
           platforms: [...platforms],
-          ...(ALIASES_BY_AGENT[catalogEntry.id] ? { aliases: ALIASES_BY_AGENT[catalogEntry.id] } : {}),
+          ...(BUILTIN_AGENT_ALIASES[catalogEntry.id] ? { aliases: BUILTIN_AGENT_ALIASES[catalogEntry.id] } : {}),
           ...(mark ? { icon: mark } : {}),
           programs: catalogEntry.programs,
           ...(catalogEntry.serverPrograms ? { serverPrograms: catalogEntry.serverPrograms } : {}),

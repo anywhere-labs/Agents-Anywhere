@@ -1,0 +1,15 @@
+{
+  "name": "starter-agent-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Minimal reference third-party Agent plugin for Agents Anywhere v3",
+  "agentsAnywhere": {
+    "id": "starter-agent",
+    "name": "Starter Echo Agent",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "entry": "./index.mjs",
+    "icon": "./icon.svg",
+    "description": "Reference third-party Cordis Agent plugin demonstrating icon.svg, declarative settings (including write-only secrets), actions, addon status, and skillDirs."
+  }
+}

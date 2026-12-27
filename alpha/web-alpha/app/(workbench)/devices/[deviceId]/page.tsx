@@ -132,6 +132,7 @@ function resolveDeviceSettingsDeepLink(raw: string | null): DeviceSection | null
   if (normalized === "lan" || normalized === "local-network" || normalized === "network") return "lan"
   if (normalized === "permissions" || normalized === "mcp" || normalized === "external") return "permissions"
   if (normalized === "sharing" || normalized === "share" || normalized === "collaborators") return "sharing"
+  if (normalized === "plugins" || normalized === "plugin") return "plugins"
   if (normalized === "hidden" || normalized === "archived") return "hidden"
   return "general"
 }
@@ -1320,6 +1321,10 @@ function DeviceWorkbenchPageInner() {
                     setNewTerminal(true)
                     setTab("terminals")
                   }}
+                  onOpenPlugins={() => {
+                    setSettingsSection("plugins")
+                    setSettingsOpen(true)
+                  }}
                 />
 
                 {/* Persistent Projects (Spec §7) */}
@@ -2181,6 +2186,10 @@ function DeviceWorkbenchPageInner() {
             : undefined
         }
         onLeftShare={() => router.replace("/")}
+        onPluginsChanged={() => {
+          void deviceAgents.load()
+          refresh()
+        }}
       />
 
       <PairDeviceDialog

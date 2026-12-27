@@ -148,6 +148,22 @@ export class PluginRuntimeClient {
     );
   }
 
+  async rescanPlugins(
+    opts: { reloadPluginId?: string; removePluginId?: string } = {},
+    timeoutMs = 15_000,
+  ): Promise<PluginSummary[]> {
+    const res = await this._getMesh().unary<Record<string, unknown>, { plugins: PluginSummary[] }>(
+      PLUGIN_RUNTIME_SERVICE,
+      "rescan_plugins",
+      {
+        ...(opts.reloadPluginId ? { reload_plugin_id: opts.reloadPluginId } : {}),
+        ...(opts.removePluginId ? { remove_plugin_id: opts.removePluginId } : {}),
+      },
+      this._opts(timeoutMs),
+    );
+    return res.plugins;
+  }
+
   async probeAgent(agentId: string, ctx: AgentProbeContext, timeoutMs = 15_000): Promise<AgentProbeResult> {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(ctx.env)) {

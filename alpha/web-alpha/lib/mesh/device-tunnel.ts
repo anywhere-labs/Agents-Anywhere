@@ -33,6 +33,7 @@ import type {
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 import { PairingError } from "@/lib/mesh/pairing"
 import * as agentsApi from "@/lib/mesh/tunnel/agents-api"
+import * as pluginsApi from "@/lib/mesh/tunnel/plugins-api"
 import * as deviceApi from "@/lib/mesh/tunnel/device-api"
 import { createLocalLanRelayRpc } from "@/lib/mesh/tunnel/lan-relay"
 import {
@@ -1185,6 +1186,7 @@ export class DeviceTunnelManager {
           update.codex_desktop_bridge !== undefined ||
           update.auto_title !== undefined ||
           update.proxy !== undefined ||
+          update.settings !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -1203,7 +1205,8 @@ export class DeviceTunnelManager {
             update.proxy,
             undefined,
             update.agy_transport,
-            update.codex_desktop_bridge
+            update.codex_desktop_bridge,
+            update.settings
           )
           latestSettings = res.settings
         }
@@ -1291,6 +1294,16 @@ export class DeviceTunnelManager {
   restoreCodexDesktopConfig(device: TunnelDeviceRef) {
     return agentsApi.restoreCodexDesktopConfig(this.rpcHost, device)
   }
+
+  getAgentIcons(device: TunnelDeviceRef, agentIds: readonly string[]) { return pluginsApi.getAgentIcons(this.rpcHost, device, agentIds) }
+  invokeAgentAction(device: TunnelDeviceRef, agentId: string, actionId: string, input?: Record<string, unknown>) { return pluginsApi.invokeAgentAction(this.rpcHost, device, agentId, actionId, input) }
+  listPlugins(device: TunnelDeviceRef) { return pluginsApi.listPlugins(this.rpcHost, device) }
+  installPlugin(device: TunnelDeviceRef, input: pluginsApi.InstallPluginInput) { return pluginsApi.installPlugin(this.rpcHost, device, input) }
+  uninstallPlugin(device: TunnelDeviceRef, pluginId: string) { return pluginsApi.uninstallPlugin(this.rpcHost, device, pluginId) }
+  enablePlugin(device: TunnelDeviceRef, pluginId: string) { return pluginsApi.enablePlugin(this.rpcHost, device, pluginId) }
+  disablePlugin(device: TunnelDeviceRef, pluginId: string) { return pluginsApi.disablePlugin(this.rpcHost, device, pluginId) }
+  reloadPlugin(device: TunnelDeviceRef, pluginId: string) { return pluginsApi.reloadPlugin(this.rpcHost, device, pluginId) }
+  exitSafeMode(device: TunnelDeviceRef) { return pluginsApi.exitSafeMode(this.rpcHost, device) }
 
   listAgentConfigs(device: TunnelDeviceRef, agentIds?: string[]) {
     return agentsApi.listAgentConfigs(this.rpcHost, device, agentIds)

@@ -375,6 +375,11 @@ export class MultiAgentAapHub implements AapHandler {
     return this.ownInProcessBridge;
   }
 
+  /** Non-initializing snapshot of the live Plugin Host (returns `null` if no bridge has been mounted). */
+  peekPluginHostSnapshot() {
+    return this.externalBridge?.getHostSnapshot() ?? this.ownInProcessBridge?.getHostSnapshot() ?? null;
+  }
+
   get cordisContext(): Context {
     return this.hubCtx;
   }
@@ -525,6 +530,24 @@ export class MultiAgentAapHub implements AapHandler {
 
   notifyAgentChanged(agentId: string): void {
     this.hubBus.emit("runtime", agentId);
+  }
+
+  notifyCatalogChanged(): void {
+    this.hubBus.emit("runtime", "__catalog_changed__");
+  }
+
+  async refreshPluginCatalog(): Promise<{ added: string[]; removed: string[] }> {
+    const prevIds = new Set(this.catalogRegistry.listManifests().map((m) => m.id));
+    await this.catalogRegistry.refreshCatalog();
+    const nextIds = new Set(this.catalogRegistry.listManifests().map((m) => m.id));
+    const added = [...nextIds].filter((id) => !prevIds.has(id));
+    const removed = [...prevIds].filter((id) => !nextIds.has(id));
+    for (const id of removed) {
+      await this.dropRuntime(id).catch(noop);
+    }
+    this.catalogRegistry.invalidateScanCache();
+    this.notifyCatalogChanged();
+    return { added, removed };
   }
 
   lastDescriptor(agentId: string): AgentDescriptor | undefined {

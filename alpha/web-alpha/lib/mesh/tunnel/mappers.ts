@@ -175,6 +175,8 @@ export function mapGeneratedAgentToEntry(
       ? { codex_desktop_bridge: settings?.codex_desktop_bridge ?? info.codex_desktop_bridge }
       : {}),
     auto_title: settings?.auto_title ?? info.auto_title,
+    ...(info.icon_hash ? { icon_hash: info.icon_hash } : {}),
+    ...(info.capabilities ? { capabilities: { ...info.capabilities } } : {}),
   }
 }
 

@@ -7486,6 +7486,9 @@
                   "items": {
                     "$ref": "#/$defs/AgentInfo"
                   }
+                },
+                "plugin_host": {
+                  "$ref": "#/$defs/PluginHostStatus"
                 }
               },
               "required": [
@@ -7664,6 +7667,12 @@
                     },
                     "cc_switch_supported": {
                       "type": "boolean"
+                    },
+                    "icon_hash": {
+                      "type": "string"
+                    },
+                    "capabilities": {
+                      "$ref": "#/$defs/AgentCapabilitiesSummary"
                     }
                   },
                   "required": [
@@ -7807,6 +7816,45 @@
                     "method",
                     "state",
                     "started_at"
+                  ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "PluginHostStatus": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "safe_mode": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "safe_mode",
+                    "last_error"
                   ]
                 }
               }
@@ -8040,6 +8088,12 @@
                     },
                     "cc_switch_supported": {
                       "type": "boolean"
+                    },
+                    "icon_hash": {
+                      "type": "string"
+                    },
+                    "capabilities": {
+                      "$ref": "#/$defs/AgentCapabilitiesSummary"
                     }
                   },
                   "required": [
@@ -8184,6 +8238,23 @@
                     "state",
                     "started_at"
                   ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -8224,6 +8295,9 @@
                   "items": {
                     "$ref": "#/$defs/AgentInfo"
                   }
+                },
+                "plugin_host": {
+                  "$ref": "#/$defs/PluginHostStatus"
                 }
               },
               "required": [
@@ -8402,6 +8476,12 @@
                     },
                     "cc_switch_supported": {
                       "type": "boolean"
+                    },
+                    "icon_hash": {
+                      "type": "string"
+                    },
+                    "capabilities": {
+                      "$ref": "#/$defs/AgentCapabilitiesSummary"
                     }
                   },
                   "required": [
@@ -8545,6 +8625,45 @@
                     "method",
                     "state",
                     "started_at"
+                  ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "PluginHostStatus": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "safe_mode": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "safe_mode",
+                    "last_error"
                   ]
                 }
               }
@@ -8754,6 +8873,41 @@
                 "proxy": {
                   "$ref": "#/$defs/ProxySettings"
                 },
+                "settings_schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/PluginSettingField"
+                  }
+                },
+                "settings_values": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "configured_secret_keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/PluginActionDescriptor"
+                  }
+                },
+                "addon_status": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PluginAddonStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "updated_at": {
                   "type": [
                     "string",
@@ -8807,6 +8961,192 @@
                     "url",
                     "no_proxy"
                   ]
+                },
+                "PluginSettingField": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "boolean",
+                        "select",
+                        "text",
+                        "secret"
+                      ]
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "defaultValue": {
+                      "type": [
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginSettingOption"
+                      }
+                    },
+                    "confirmPrompt": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "restartRequired": {
+                      "type": "boolean"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "macos",
+                          "linux",
+                          "windows"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "type",
+                    "label"
+                  ]
+                },
+                "LocalizedString": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string"
+                        },
+                        "i18n": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "default"
+                      ]
+                    }
+                  ]
+                },
+                "PluginSettingOption": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "label"
+                  ]
+                },
+                "PluginActionDescriptor": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "destructive": {
+                      "type": "boolean"
+                    },
+                    "confirmPrompt": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "macos",
+                          "linux",
+                          "windows"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ]
+                },
+                "PluginAddonStatus": {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginStatusRow"
+                      }
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginActionDescriptor"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ]
+                },
+                "PluginStatusRow": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "tone": {
+                      "type": "string",
+                      "enum": [
+                        "neutral",
+                        "ok",
+                        "warn",
+                        "error"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "value"
+                  ]
                 }
               }
             }
@@ -8817,7 +9157,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
+          "description": "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, declarative plugin settings (write-only secrets omitted), actions, and addon status.",
           "annotations": {
             "idempotent": true,
             "read_only": true,
@@ -8951,6 +9291,13 @@
                     "boolean",
                     "null"
                   ]
+                },
+                "settings": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
                 }
               },
               "required": [
@@ -9002,7 +9349,8 @@
             "proxy",
             "validate_command",
             "agy_transport",
-            "codex_desktop_bridge"
+            "codex_desktop_bridge",
+            "settings"
           ],
           "response": {
             "module": "typescript",
@@ -9128,6 +9476,41 @@
                     "proxy": {
                       "$ref": "#/$defs/ProxySettings"
                     },
+                    "settings_schema": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginSettingField"
+                      }
+                    },
+                    "settings_values": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    },
+                    "configured_secret_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginActionDescriptor"
+                      }
+                    },
+                    "addon_status": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/PluginAddonStatus"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "updated_at": {
                       "type": [
                         "string",
@@ -9181,6 +9564,192 @@
                     "url",
                     "no_proxy"
                   ]
+                },
+                "PluginSettingField": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "boolean",
+                        "select",
+                        "text",
+                        "secret"
+                      ]
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "defaultValue": {
+                      "type": [
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginSettingOption"
+                      }
+                    },
+                    "confirmPrompt": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "restartRequired": {
+                      "type": "boolean"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "macos",
+                          "linux",
+                          "windows"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "type",
+                    "label"
+                  ]
+                },
+                "LocalizedString": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string"
+                        },
+                        "i18n": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "default"
+                      ]
+                    }
+                  ]
+                },
+                "PluginSettingOption": {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    }
+                  },
+                  "required": [
+                    "value",
+                    "label"
+                  ]
+                },
+                "PluginActionDescriptor": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "destructive": {
+                      "type": "boolean"
+                    },
+                    "confirmPrompt": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "macos",
+                          "linux",
+                          "windows"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ]
+                },
+                "PluginAddonStatus": {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginStatusRow"
+                      }
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginActionDescriptor"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ]
+                },
+                "PluginStatusRow": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "tone": {
+                      "type": "string",
+                      "enum": [
+                        "neutral",
+                        "ok",
+                        "warn",
+                        "error"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "value"
+                  ]
                 }
               }
             }
@@ -9191,7 +9760,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+          "description": "Change an agent's local settings including declarative plugin settings (secret fields are write-only; null clears). Launch-affecting changes mark restart_required or restart when restart_if_running is true.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -9482,6 +10051,12 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "icon_hash": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "$ref": "#/$defs/AgentCapabilitiesSummary"
                 }
               },
               "required": [
@@ -9626,6 +10201,23 @@
                     "state",
                     "started_at"
                   ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -9898,6 +10490,12 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "icon_hash": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "$ref": "#/$defs/AgentCapabilitiesSummary"
                 }
               },
               "required": [
@@ -10042,6 +10640,23 @@
                     "state",
                     "started_at"
                   ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -10258,6 +10873,12 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "icon_hash": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "$ref": "#/$defs/AgentCapabilitiesSummary"
                 }
               },
               "required": [
@@ -10402,6 +11023,23 @@
                     "state",
                     "started_at"
                   ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -10618,6 +11256,12 @@
                 },
                 "cc_switch_supported": {
                   "type": "boolean"
+                },
+                "icon_hash": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "$ref": "#/$defs/AgentCapabilitiesSummary"
                 }
               },
               "required": [
@@ -10762,6 +11406,23 @@
                     "state",
                     "started_at"
                   ]
+                },
+                "AgentCapabilitiesSummary": {
+                  "type": "object",
+                  "properties": {
+                    "supports_config": {
+                      "type": "boolean"
+                    },
+                    "supports_settings": {
+                      "type": "boolean"
+                    },
+                    "supports_actions": {
+                      "type": "boolean"
+                    },
+                    "supports_usage": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -15804,6 +16465,974 @@
             "key": null
           },
           "description": "Restore ~/.codex/config.toml from the saved backup and uninstall the Codex desktop bridge service (retained for backward compatibility).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "get_agent_icons",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceGetAgentIconsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_ids": {
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "agent_ids"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "GetAgentIconsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "icons": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/AgentIconEntry"
+                  }
+                }
+              },
+              "required": [
+                "icons"
+              ],
+              "$defs": {
+                "AgentIconEntry": {
+                  "type": "object",
+                  "properties": {
+                    "icon_hash": {
+                      "type": "string"
+                    },
+                    "mark": {
+                      "$ref": "#/$defs/AgentMark"
+                    }
+                  },
+                  "required": [
+                    "icon_hash",
+                    "mark"
+                  ]
+                },
+                "AgentMark": {
+                  "type": "object",
+                  "properties": {
+                    "viewBox": {
+                      "type": "string"
+                    },
+                    "shapes": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "d": {
+                                "type": "string"
+                              },
+                              "evenOdd": {
+                                "type": "boolean",
+                                "const": true
+                              },
+                              "stroke": {
+                                "type": "number"
+                              },
+                              "opacity": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "d"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "viewBox",
+                    "shapes"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Fetch compiled monochrome vector icons (AgentMark JSON) for up to 64 agents on demand.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "invoke_agent_action",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceInvokeAgentActionRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agent_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "action_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "input": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "agent_id",
+                "action_id"
+              ]
+            }
+          },
+          "parameters": [
+            "agent_id",
+            "action_id",
+            "input"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PluginActionResult",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "message": {
+                  "$ref": "#/$defs/LocalizedString"
+                },
+                "status": {
+                  "$ref": "#/$defs/PluginAddonStatus"
+                },
+                "restart_required": {
+                  "type": "boolean"
+                },
+                "data": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "$defs": {
+                "LocalizedString": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string"
+                        },
+                        "i18n": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "default"
+                      ]
+                    }
+                  ]
+                },
+                "PluginAddonStatus": {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginStatusRow"
+                      }
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/PluginActionDescriptor"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rows"
+                  ]
+                },
+                "PluginStatusRow": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "tone": {
+                      "type": "string",
+                      "enum": [
+                        "neutral",
+                        "ok",
+                        "warn",
+                        "error"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "value"
+                  ]
+                },
+                "PluginActionDescriptor": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "description": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "destructive": {
+                      "type": "boolean"
+                    },
+                    "confirmPrompt": {
+                      "$ref": "#/$defs/LocalizedString"
+                    },
+                    "platforms": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "macos",
+                          "linux",
+                          "windows"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Invoke a declared plugin maintenance or integration action for an agent (owner-only).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_plugins",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceListPluginsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "ListPluginsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugins": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AgentPluginSummary"
+                  }
+                },
+                "plugin_host": {
+                  "$ref": "#/$defs/PluginHostStatus"
+                }
+              },
+              "required": [
+                "plugins",
+                "plugin_host"
+              ],
+              "$defs": {
+                "AgentPluginSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "user"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "loaded",
+                        "disabled",
+                        "error"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "source",
+                    "enabled",
+                    "status"
+                  ]
+                },
+                "PluginHostStatus": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "safe_mode": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "safe_mode",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List all built-in and third-party Agent plugins together with Plugin Host health and Safe Mode state (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_plugin",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceInstallPluginRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "source_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "archive_base64": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "filename": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "overwrite": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "parameters": [
+            "source_path",
+            "archive_base64",
+            "filename",
+            "overwrite"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PluginMutationResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin": {
+                  "$ref": "#/$defs/AgentPluginSummary"
+                }
+              },
+              "required": [
+                "plugin"
+              ],
+              "$defs": {
+                "AgentPluginSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "user"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "loaded",
+                        "disabled",
+                        "error"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "source",
+                    "enabled",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Install a validated third-party Agent plugin from a local directory/archive path or base64 .tgz upload (owner-only).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "uninstall_plugin",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceUninstallPluginRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "plugin_id"
+              ]
+            }
+          },
+          "parameters": [
+            "plugin_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "UninstallPluginResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "removed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "removed"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Uninstall a third-party Agent plugin and stop its agents (refuses built-in plugins; owner-only).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "enable_plugin",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceEnablePluginRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "plugin_id"
+              ]
+            }
+          },
+          "parameters": [
+            "plugin_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PluginMutationResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin": {
+                  "$ref": "#/$defs/AgentPluginSummary"
+                }
+              },
+              "required": [
+                "plugin"
+              ],
+              "$defs": {
+                "AgentPluginSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "user"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "loaded",
+                        "disabled",
+                        "error"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "source",
+                    "enabled",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Enable a plugin and persist its enabled state across Plugin Host restarts (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "disable_plugin",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceDisablePluginRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "plugin_id"
+              ]
+            }
+          },
+          "parameters": [
+            "plugin_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PluginMutationResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin": {
+                  "$ref": "#/$defs/AgentPluginSummary"
+                }
+              },
+              "required": [
+                "plugin"
+              ],
+              "$defs": {
+                "AgentPluginSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "user"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "loaded",
+                        "disabled",
+                        "error"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "source",
+                    "enabled",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Disable a plugin, stop its agents, and persist its disabled state across Plugin Host restarts (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "reload_plugin",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceReloadPluginRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "plugin_id"
+              ]
+            }
+          },
+          "parameters": [
+            "plugin_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "PluginMutationResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin": {
+                  "$ref": "#/$defs/AgentPluginSummary"
+                }
+              },
+              "required": [
+                "plugin"
+              ],
+              "$defs": {
+                "AgentPluginSummary": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "user"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "loaded",
+                        "disabled",
+                        "error"
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "source",
+                    "enabled",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Hot-reload a plugin and refresh the dynamic Agent catalog (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "exit_safe_mode",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "AgentsServiceExitSafeModeRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "ExitSafeModeResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "plugin_host": {
+                  "$ref": "#/$defs/PluginHostStatus"
+                }
+              },
+              "required": [
+                "plugin_host"
+              ],
+              "$defs": {
+                "PluginHostStatus": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string"
+                    },
+                    "safe_mode": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "safe_mode",
+                    "last_error"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Reset Plugin Host crash counters, exit Safe Mode, and reload user plugins (owner-only).",
           "annotations": {
             "idempotent": true,
             "read_only": false,

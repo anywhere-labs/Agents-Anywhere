@@ -9,9 +9,17 @@
  * - ZERO hardcoded Agent IDs in this file or `src/services/agents/*`.
  */
 
+import path from "node:path";
+
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
-import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  collaboratorForbiddenError,
+  defaultResolveCaller,
+  isCollaboratorCaller,
+  mcpForbiddenError,
+  type CallerIdentity,
+} from "../common/caller.js";
 import { ProxySettingsInputSchema } from "../common/proxy-schemas.js";
 import type { PluginRuntimeBridge } from "../plugin-host/bridge.js";
 import type { CacheDb } from "../storage/cache-db.js";
@@ -28,57 +36,28 @@ import type { CcSwitchStore, ProviderApiFormat, ProviderModelSpec } from "../run
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { AgentsAuthUsageController } from "./agents/agents-auth-usage-controller.js";
 import { AgentsInstallJobsController } from "./agents/agents-install-jobs.js";
+import { AgentsPluginsController, MAX_AGENT_ICONS_BATCH } from "./agents/agents-plugins-controller.js";
 import { AgentsProviderController } from "./agents/agents-provider-controller.js";
 import { AgentsSettingsController } from "./agents/agents-settings-controller.js";
 import { AgentServiceHubAccessor } from "./agents/hub-accessor.js";
 import {
-  AgentAuthStatusSchema,
-  AgentConfigApplyInputFields,
-  AgentConfigInspectionSchema,
-  AgentConfigModelSpecSchema,
-  AgentDesktopIntegrationStatusSchema,
-  AgentInfoSchema,
-  AgentProtocolSchema,
-  AgentSettingsResultSchema,
-  AgentSettingsSchema,
-  AgentsEventSchema,
-  AgentsListResponseSchema,
-  AgyAppDataDirSchema,
-  AgyTransportSchema,
-  AppliedBindingSummarySchema,
-  ApplyAgentConfigResponseSchema,
-  CancelSignInResponseSchema,
-  CcSwitchProviderInfoSchema,
-  CheckAgentUpdatesResponseSchema,
-  DeleteLocalProfileResponseSchema,
-  DiffAgentConfigResponseSchema,
-  InstallAgentResponseSchema,
-  InstallAgySidecarResultSchema,
-  InstallCodexBridgeResultSchema,
-  ListAgentConfigsResponseSchema,
-  ListLocalProfilesResponseSchema,
-  ListProviderBindingsResponseSchema,
-  ListProvidersResponseSchema,
-  LocalProfileSummarySchema,
-  MAX_AGENTS_WATCH_QUEUE,
-  ProfileEndpointInputSchema,
-  ProviderApiFormatSchema,
-  ProviderModelSpecSchema,
-  RefreshSessionsResponseSchema,
-  RemoveCustomAgentResponseSchema,
-  RemoveProviderResponseSchema,
-  RestoreAgentConfigResponseSchema,
-  RestoreCodexDesktopConfigResultSchema,
-  SignInResultSchema,
-  SignOutResultSchema,
-  SubscriptionUsageResponseSchema,
-  SwitchProviderResponseSchema,
-  UninstallCodexBridgeResultSchema,
-  UpdateAgentResponseSchema,
-  platformOf,
-  toMeshError,
-  type AgentInstallJobInfo,
-  type AgentsServiceOptions,
+  AgentAuthStatusSchema, AgentConfigApplyInputFields, AgentConfigInspectionSchema,
+  AgentConfigModelSpecSchema, AgentDesktopIntegrationStatusSchema, AgentInfoSchema,
+  AgentProtocolSchema, AgentSettingsResultSchema, AgentSettingsSchema, AgentsEventSchema,
+  AgentsListResponseSchema, AgyAppDataDirSchema, AgyTransportSchema, AppliedBindingSummarySchema,
+  ApplyAgentConfigResponseSchema, CancelSignInResponseSchema, CcSwitchProviderInfoSchema,
+  CheckAgentUpdatesResponseSchema, DeleteLocalProfileResponseSchema, DiffAgentConfigResponseSchema,
+  ExitSafeModeResponseSchema, GetAgentIconsResponseSchema, InstallAgentResponseSchema,
+  InstallAgySidecarResultSchema, InstallCodexBridgeResultSchema, ListAgentConfigsResponseSchema,
+  ListLocalProfilesResponseSchema, ListPluginsResponseSchema, ListProviderBindingsResponseSchema,
+  ListProvidersResponseSchema, LocalProfileSummarySchema, MAX_AGENTS_WATCH_QUEUE,
+  PluginActionResultSchema, PluginMutationResponseSchema, ProfileEndpointInputSchema,
+  ProviderApiFormatSchema, ProviderModelSpecSchema, RefreshSessionsResponseSchema,
+  RemoveCustomAgentResponseSchema, RemoveProviderResponseSchema, RestoreAgentConfigResponseSchema,
+  RestoreCodexDesktopConfigResultSchema, SignInResultSchema, SignOutResultSchema,
+  SubscriptionUsageResponseSchema, SwitchProviderResponseSchema, UninstallCodexBridgeResultSchema,
+  UninstallPluginResponseSchema, UpdateAgentResponseSchema, platformOf, toMeshError,
+  type AgentInstallJobInfo, type AgentsServiceOptions,
 } from "./agents/schemas.js";
 import {
   forwardLegacyDesktopAction,
@@ -117,6 +96,7 @@ export class AgentsService {
   private readonly providers: AgentsProviderController;
   private readonly settingsController: AgentsSettingsController;
   private readonly authUsage: AgentsAuthUsageController;
+  private readonly pluginsController: AgentsPluginsController;
 
   constructor(options: AgentsServiceOptions) {
     this.hub = options.hub;
@@ -198,6 +178,14 @@ export class AgentsService {
       platform: this.platform,
       invalidateUsage: (id) => this.authUsage.invalidateUsage(id),
     });
+
+    this.pluginsController = new AgentsPluginsController({
+      dataDir: options.dataDir ?? path.dirname(this.stateDb.dbPath),
+      hub: this.hub,
+      hubAccess: this.hubAccess,
+      cacheDb: this.cacheDb,
+      getBridge,
+    });
   }
 
   /** @internal Live detached install job map exposed for synchronous test observation. */
@@ -213,6 +201,12 @@ export class AgentsService {
     const caller = this.resolveCaller(ctx);
     if (caller.kind === "mcp" || caller.kind === "control_plane") throw mcpForbiddenError("aa.v3.Agents");
     this.hub.noteActivity();
+    return caller;
+  }
+
+  private assertOwnerAllowed(ctx: RpcContext, methodName: string): CallerIdentity {
+    const caller = this.assertAllowed(ctx);
+    if (isCollaboratorCaller(caller)) throw collaboratorForbiddenError("aa.v3.Agents", methodName);
     return caller;
   }
 
@@ -248,8 +242,8 @@ export class AgentsService {
     output: AgentsListResponseSchema,
   })
   async list(ctx: RpcContext) {
-    this.assertAllowed(ctx);
-    return this.settingsController.list(false);
+    const caller = this.assertAllowed(ctx);
+    return this.settingsController.list(false, caller);
   }
 
   @stream({
@@ -258,7 +252,7 @@ export class AgentsService {
     output: AgentsEventSchema,
   })
   async *watch(ctx: RpcContext) {
-    this.assertAllowed(ctx);
+    const caller = this.assertAllowed(ctx);
     if (ctx.signal.aborted) return;
     const pending: string[] = [];
     let notify: (() => void) | null = null;
@@ -276,7 +270,7 @@ export class AgentsService {
     };
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const first = await this.settingsController.list(false);
+      const first = await this.settingsController.list(false, caller);
       yield { type: "snapshot" as const, agents: first.agents };
       while (!ctx.signal.aborted) {
         const next = pending.shift();
@@ -286,8 +280,8 @@ export class AgentsService {
           });
           continue;
         }
-        if (!this.hub.isKnownAgent(next)) {
-          const snapshot = await this.settingsController.list(false);
+        if (next === "__catalog_changed__" || !this.hub.isKnownAgent(next)) {
+          const snapshot = await this.settingsController.list(false, caller);
           yield { type: "snapshot" as const, agents: snapshot.agents };
           continue;
         }
@@ -309,8 +303,8 @@ export class AgentsService {
     output: AgentsListResponseSchema,
   })
   async refresh_scan(ctx: RpcContext) {
-    this.assertAllowed(ctx);
-    return this.settingsController.list(true);
+    const caller = this.assertAllowed(ctx);
+    return this.settingsController.list(true, caller);
   }
 
   @mutates({
@@ -340,19 +334,19 @@ export class AgentsService {
 
   @query({
     description:
-      "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
+      "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, declarative plugin settings (write-only secrets omitted), actions, and addon status.",
     input: { agent_id: z.string().min(1) },
     output: AgentSettingsSchema,
   })
   async get_settings(agent_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    return this.settingsController.settingsOf(agent_id);
+    return this.settingsController.settingsOf(agent_id, { includeAddonStatus: true });
   }
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings including declarative plugin settings (secret fields are write-only; null clears). Launch-affecting changes mark restart_required or restart when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -369,6 +363,7 @@ export class AgentsService {
       validate_command: z.boolean().optional(),
       agy_transport: AgyTransportSchema.nullable().optional(),
       codex_desktop_bridge: z.boolean().nullable().optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -387,6 +382,7 @@ export class AgentsService {
     validate_command: boolean | undefined,
     agy_transport: AgyTransport | null | undefined,
     codex_desktop_bridge: boolean | null | undefined,
+    settings: Record<string, unknown> | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
@@ -406,6 +402,7 @@ export class AgentsService {
       validate_command,
       agy_transport,
       codex_desktop_bridge,
+      settings,
     });
   }
 
@@ -985,5 +982,101 @@ export class AgentsService {
     } catch (err) {
       throw toMeshError(err);
     }
+  }
+
+  // ── Dynamic agent icons, plugin actions & owner-only plugin management ─────────────────────────────────────────
+
+  @query({
+    description: "Fetch compiled monochrome vector icons (AgentMark JSON) for up to 64 agents on demand.",
+    input: { agent_ids: z.array(z.string().min(1)).max(MAX_AGENT_ICONS_BATCH) },
+    output: GetAgentIconsResponseSchema,
+  })
+  async get_agent_icons(agent_ids: string[], ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    return this.pluginsController.getAgentIcons(agent_ids);
+  }
+
+  @mutates({
+    description: "Invoke a declared plugin maintenance or integration action for an agent (owner-only).",
+    input: { agent_id: z.string().min(1), action_id: z.string().min(1), input: z.record(z.string(), z.unknown()).optional() },
+    output: PluginActionResultSchema,
+  })
+  async invoke_agent_action(agent_id: string, action_id: string, input: Record<string, unknown> | undefined, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "invoke_agent_action");
+    this.requireKnown(agent_id);
+    return this.pluginsController.invokeAgentAction(agent_id, action_id, input, ctx.signal);
+  }
+
+  @query({
+    description: "List all built-in and third-party Agent plugins together with Plugin Host health and Safe Mode state (owner-only).",
+    output: ListPluginsResponseSchema,
+  })
+  async list_plugins(ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "list_plugins");
+    return this.pluginsController.listPlugins();
+  }
+
+  @mutates({
+    description: "Install a validated third-party Agent plugin from a local directory/archive path or base64 .tgz upload (owner-only).",
+    input: { source_path: z.string().min(1).optional(), archive_base64: z.string().min(1).optional(), filename: z.string().min(1).max(256).optional(), overwrite: z.boolean().optional() },
+    output: PluginMutationResponseSchema,
+  })
+  async install_plugin(source_path: string | undefined, archive_base64: string | undefined, filename: string | undefined, overwrite: boolean | undefined, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "install_plugin");
+    return this.pluginsController.installPlugin({ source_path, archive_base64, filename, overwrite });
+  }
+
+  @mutates({
+    description: "Uninstall a third-party Agent plugin and stop its agents (refuses built-in plugins; owner-only).",
+    destructive: true,
+    input: { plugin_id: z.string().min(1) },
+    output: UninstallPluginResponseSchema,
+  })
+  async uninstall_plugin(plugin_id: string, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "uninstall_plugin");
+    return this.pluginsController.uninstallPlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Enable a plugin and persist its enabled state across Plugin Host restarts (owner-only).",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginMutationResponseSchema,
+  })
+  async enable_plugin(plugin_id: string, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "enable_plugin");
+    return this.pluginsController.enablePlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Disable a plugin, stop its agents, and persist its disabled state across Plugin Host restarts (owner-only).",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginMutationResponseSchema,
+  })
+  async disable_plugin(plugin_id: string, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "disable_plugin");
+    return this.pluginsController.disablePlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Hot-reload a plugin and refresh the dynamic Agent catalog (owner-only).",
+    idempotent: true,
+    input: { plugin_id: z.string().min(1) },
+    output: PluginMutationResponseSchema,
+  })
+  async reload_plugin(plugin_id: string, ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "reload_plugin");
+    return this.pluginsController.reloadPlugin(plugin_id);
+  }
+
+  @mutates({
+    description: "Reset Plugin Host crash counters, exit Safe Mode, and reload user plugins (owner-only).",
+    idempotent: true,
+    output: ExitSafeModeResponseSchema,
+  })
+  async exit_safe_mode(ctx: RpcContext) {
+    this.assertOwnerAllowed(ctx, "exit_safe_mode");
+    return this.pluginsController.exitSafeMode();
   }
 }

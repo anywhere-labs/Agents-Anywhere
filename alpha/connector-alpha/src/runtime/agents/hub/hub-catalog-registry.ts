@@ -193,7 +193,7 @@ export class HubCatalogRegistry {
         const bridge = this.getBridge();
         await bridge.ready;
         const manifests = await bridge.listCatalog();
-        if (manifests.length > 0) {
+        if (manifests.length > 0 || this.manifestOrder.length > 0) {
           this.setManifests(manifests, true);
         }
       } catch {

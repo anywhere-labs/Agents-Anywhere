@@ -238,6 +238,9 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       : null
   const degraded = Boolean(online && !isUnpaired && activeTunnelError)
 
+  const deviceOwnership = device?.ownership
+  const deviceOwnerDisplayName = device?.owner_display_name
+  const deviceShareId = device?.share_id
   const effectiveDevice = useMemo(
     () =>
       tunnelDevice ??
@@ -246,12 +249,12 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             id: deviceId,
             mode_hint: encrypted ? ("encrypted" as const) : ("normal" as const),
             presence: "online" as const,
-            ...(device?.ownership ? { ownership: device.ownership } : {}),
-            ...(device?.owner_display_name !== undefined ? { owner_display_name: device.owner_display_name } : {}),
-            ...(device?.share_id !== undefined ? { share_id: device.share_id } : {}),
+            ...(deviceOwnership ? { ownership: deviceOwnership } : {}),
+            ...(deviceOwnerDisplayName !== undefined ? { owner_display_name: deviceOwnerDisplayName } : {}),
+            ...(deviceShareId !== undefined ? { share_id: deviceShareId } : {}),
           }
         : null),
-    [device?.owner_display_name, device?.ownership, device?.share_id, deviceId, encrypted, tunnelDevice]
+    [deviceId, deviceOwnerDisplayName, deviceOwnership, deviceShareId, encrypted, tunnelDevice]
   )
 
   const deviceRecord = useMemo<DeviceRecord | null>(() => {
@@ -915,6 +918,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
                     setTab("terminals")
                     setOpenNewTerminal(true)
                   }}
+                  onOpenPlugins={() => bridge.navOpenDeviceSettings(deviceId, "plugins")}
                 />
               </MobileProvidersScope>
             )}

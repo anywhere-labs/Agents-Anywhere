@@ -699,6 +699,31 @@ export interface AgentEntry {
   codex_desktop_bridge?: boolean
   /** Absent when the agent has no configurable title generator. */
   auto_title?: boolean
+  /** Hash of the agent's compiled monochrome vector icon (fetched on demand via `get_agent_icons`). */
+  icon_hash?: string
+  /** Dynamic capabilities reported by the agent plugin manifest. */
+  capabilities?: {
+    supports_config?: boolean
+    supports_settings?: boolean
+    supports_actions?: boolean
+    supports_usage?: boolean
+  }
+}
+
+export interface PluginHostStatus {
+  state: string
+  safe_mode: boolean
+  last_error: string | null
+}
+
+export interface AgentPluginSummary {
+  id: string
+  name: string
+  version: string
+  source: "builtin" | "user"
+  enabled: boolean
+  status: "loaded" | "disabled" | "error"
+  error?: string | null
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
@@ -1027,6 +1052,8 @@ export interface AgentUpdate {
   auto_title?: boolean | null
   /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
   proxy?: AgentProxyConfig | null
+  /** Declarative plugin settings patch (`secret` fields: non-empty string overwrites, `null` clears, omitted preserves). */
+  settings?: Record<string, unknown>
 }
 
 /**

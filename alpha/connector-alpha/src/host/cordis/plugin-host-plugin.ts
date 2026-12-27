@@ -195,6 +195,10 @@ export class PluginHostService extends Service {
         getSnapshot: () => this.snapshot,
         onAgentExit: (cb) => this.onAgentExit(cb),
         onHostStateChange: (cb) => this.onStateChange(cb),
+        onSetPluginDisabled: (pluginId, disabled) => {
+          this._supervisor?.setPluginDisabled(pluginId, disabled);
+        },
+        onExitSafeMode: () => this.exitSafeMode(),
       });
     }
     return this._bridge;
@@ -226,6 +230,13 @@ export class PluginHostService extends Service {
       throw new Error("PluginHostService is disabled or not started");
     }
     return this._supervisor.restart(opts);
+  }
+
+  async exitSafeMode(): Promise<PluginHostSnapshot> {
+    if (!this._supervisor) {
+      throw new Error("PluginHostService is disabled or not started");
+    }
+    return this._supervisor.exitSafeMode();
   }
 }
 

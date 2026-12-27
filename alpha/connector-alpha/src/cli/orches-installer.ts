@@ -168,6 +168,8 @@ export interface OrchesInstallerOptions {
   desktopHost?: boolean;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  /** Optional Connector dataDir so skill inspection/install discovers third-party plugin manifests in cache.db. */
+  dataDir?: string;
   env?: NodeJS.ProcessEnv;
   /** Optional explicit install directory override (primarily for tests). */
   binDirOverride?: string;
@@ -189,6 +191,7 @@ interface ResolvedInstallerConfig {
   desktopHost: boolean;
   platform: NodeJS.Platform;
   homeDir: string;
+  dataDir?: string;
   env: NodeJS.ProcessEnv;
   binDirOverride?: string;
   skipWindowsRegistry: boolean;
@@ -311,6 +314,7 @@ function resolveInstallerConfig(opts: OrchesInstallerOptions = {}): ResolvedInst
     desktopHost,
     platform,
     homeDir,
+    ...(opts.dataDir ? { dataDir: opts.dataDir } : {}),
     env,
     binDirOverride: opts.binDirOverride,
     skipWindowsRegistry: Boolean(opts.skipWindowsRegistry),
@@ -1232,7 +1236,10 @@ export async function getOrchesSetupStatus(
     ? orches.up_to_date && (!config.cliEntry || anywhereCli.up_to_date) && pathConfigured
     : externalOrchesReady;
 
-  const skillTargets = getOrchesSkillStatus({ homeDir: config.homeDir });
+  const skillTargets = getOrchesSkillStatus({
+    homeDir: config.homeDir,
+    ...(config.dataDir ? { dataDir: config.dataDir } : {}),
+  });
 
   return {
     platform: wirePlatform(config.platform),
@@ -1393,16 +1400,25 @@ export async function uninstallOrchesCli(
   };
 }
 
-export function validateOrchesSkillTargets(targets?: readonly string[]): string[] | undefined {
+export function validateOrchesSkillTargets(
+  targets?: readonly string[],
+  options?: { homeDir?: string; dataDir?: string },
+): string[] | undefined {
   if (!targets || targets.length === 0) return undefined;
-  const validIds = new Set<string>(["all", ...ORCHES_SKILL_TARGETS.map((t) => t.id)]);
+  const knownIds = options?.dataDir
+    ? getOrchesSkillStatus({
+        ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+        dataDir: options.dataDir,
+      }).map((t) => t.id)
+    : ORCHES_SKILL_TARGETS.map((t) => t.id);
+  const validIds = new Set<string>(["all", ...knownIds]);
   const normalized: string[] = [];
   for (const raw of targets) {
     for (const piece of raw.split(",")) {
       const token = piece.trim().toLowerCase();
       if (!token) continue;
       if (!validIds.has(token)) {
-        const expected = ["all", ...ORCHES_SKILL_TARGETS.map((t) => t.id)].join("|");
+        const expected = ["all", ...knownIds].join("|");
         throw new Error(`Unknown skill target "${token}" (expected ${expected})`);
       }
       if (!normalized.includes(token)) normalized.push(token);
@@ -1416,9 +1432,13 @@ export async function installOrchesSkillsOnHost(
   targets?: readonly string[],
 ): Promise<OrchesSkillInstallResponse> {
   const config = resolveInstallerConfig(opts);
-  const normalizedTargets = validateOrchesSkillTargets(targets);
+  const normalizedTargets = validateOrchesSkillTargets(targets, {
+    homeDir: config.homeDir,
+    ...(config.dataDir ? { dataDir: config.dataDir } : {}),
+  });
   const res = installOrchesSkill({
     homeDir: config.homeDir,
+    ...(config.dataDir ? { dataDir: config.dataDir } : {}),
     ...(normalizedTargets ? { targets: normalizedTargets } : {}),
   });
   return {

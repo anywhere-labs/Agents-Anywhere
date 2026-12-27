@@ -71,11 +71,12 @@ COLLABORATOR_TUNNEL_SERVICE_METHODS: dict[str, tuple[str, ...]] = {
         "export_session_context",
         "watch",
     ),
-    # Read-only agent catalog & session refresh; denies all config, install, auth, provider & usage RPCs.
+    # Read-only agent catalog, icon marks & session refresh; denies all config, install, auth, provider, usage & plugin management RPCs.
     "aa.v3.Agents": (
         "list",
         "watch",
         "refresh_sessions",
+        "get_agent_icons",
     ),
     # Full interactive terminal collaboration.
     "aa.v3.Terminals": ("*",),

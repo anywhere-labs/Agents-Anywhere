@@ -28,6 +28,7 @@ import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
+import { BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
 
 export function createBuiltinDshPlugin(): BuiltinPluginPackage {
   const catalogEntry = AGENT_CATALOG.find((a) => a.id === "dsh")!;
@@ -58,7 +59,7 @@ export function createBuiltinDshPlugin(): BuiltinPluginPackage {
           website: catalogEntry.website,
           protocol: "aap",
           platforms: ["macos", "linux", "windows"],
-          aliases: ["deepseek-harness", "dsh-agent-bridge"],
+          aliases: BUILTIN_AGENT_ALIASES.dsh!,
           icon: mark,
           programs: catalogEntry.programs,
           ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),

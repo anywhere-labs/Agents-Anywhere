@@ -15,8 +15,8 @@ import {
 } from "react"
 import type * as React from "react"
 
-import { AGENT_MARKS, type AgentMark } from "@/components/workbench/agent-marks"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
+import { resolveAgentMark } from "@/lib/workbench/agent-icon-store"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
@@ -60,20 +60,6 @@ interface SavedInsertionPoint {
   range: Range | null
   /** Fallback text offset if the range becomes detached. */
   wasTrigger: boolean
-}
-
-function resolveAgentMark(agent: string): AgentMark | undefined {
-  const id = agent.toLowerCase()
-  if (Object.hasOwn(AGENT_MARKS, id)) return AGENT_MARKS[id]
-  if (id.startsWith("claude")) return AGENT_MARKS.claude
-  if (id.startsWith("codex")) return AGENT_MARKS.codex
-  if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
-  if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
-  if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
-  if (id.startsWith("omp") || id === "oh-my-pi" || id === "ohmypi") return AGENT_MARKS.omp
-  if (id.startsWith("workbuddy") || id === "wb") return AGENT_MARKS.workbuddy
-  if (id.startsWith("pi-")) return AGENT_MARKS.pi
-  return undefined
 }
 
 function createSvgIcon(viewBox: string, className: string): SVGSVGElement {

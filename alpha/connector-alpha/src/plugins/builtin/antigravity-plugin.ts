@@ -18,6 +18,7 @@ import {
   PLUGIN_SDK_API_VERSION,
   type AgentHandle,
   type AgentPluginDefinition,
+  type LocalizedString,
   type PluginActionDescriptor,
   type PluginAddonStatus,
   type PluginPackageManifest,
@@ -37,6 +38,7 @@ import {
   probeAgyNativeStatus,
   resolveAgyPluginDirectory,
   type AgyNativeIntegrationStatus,
+  type AgyPluginState,
   type AgyTransportMode,
 } from "../../runtime/agents/agy-native-manager.js";
 import { createExitChannel, resolveAgyTransport } from "../../runtime/agents/drivers/registry.js";
@@ -46,7 +48,7 @@ import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js
 import type { HostRuntimePluginService } from "../support/host-runtime-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
-import { AGY_SETTINGS_SCHEMA } from "./static-skill-targets.js";
+import { AGY_SETTINGS_SCHEMA, BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
 
 export { AGY_SETTINGS_SCHEMA };
 
@@ -73,6 +75,46 @@ function parseConfiguredTransport(raw: unknown): AgyTransportMode | null {
   return null;
 }
 
+function formatAgyTransport(transport: AgyTransportMode): LocalizedString {
+  return transport === "native"
+    ? { default: "Native Connect RPC", i18n: { "zh-CN": "原生 Connect RPC" } }
+    : { default: "ACP (Stable)", i18n: { "zh-CN": "ACP（稳定）" } };
+}
+
+function formatAgyPluginState(state: AgyPluginState): LocalizedString {
+  switch (state) {
+    case "installed":
+      return { default: "Installed", i18n: { "zh-CN": "已安装" } };
+    case "outdated":
+      return { default: "Update available", i18n: { "zh-CN": "有可用更新" } };
+    case "disabled":
+      return { default: "Disabled", i18n: { "zh-CN": "已停用" } };
+    case "agy_missing":
+      return { default: "Antigravity not found", i18n: { "zh-CN": "未检测到 Antigravity" } };
+    case "error":
+      return { default: "Error", i18n: { "zh-CN": "异常" } };
+    case "not_installed":
+    default:
+      return { default: "Not installed", i18n: { "zh-CN": "未安装" } };
+  }
+}
+
+function formatAgyInstallOutcome(
+  outcome: Awaited<ReturnType<typeof installAgySidecarPlugin>>["outcome"],
+): LocalizedString {
+  switch (outcome) {
+    case "installed":
+      return { default: "Antigravity Desktop Sidecar installed", i18n: { "zh-CN": "已安装 Antigravity 桌面端侧车插件" } };
+    case "updated":
+      return { default: "Antigravity Desktop Sidecar updated", i18n: { "zh-CN": "已更新 Antigravity 桌面端侧车插件" } };
+    case "disabled":
+      return { default: "Antigravity Desktop Sidecar is installed but disabled", i18n: { "zh-CN": "Antigravity 桌面端侧车插件已安装但处于停用状态" } };
+    case "current":
+    default:
+      return { default: "Antigravity Desktop Sidecar is up to date", i18n: { "zh-CN": "Antigravity 桌面端侧车插件已是最新版本" } };
+  }
+}
+
 function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonStatus {
   const pluginTone: PluginStatusRow["tone"] =
     status.plugin_state === "installed"
@@ -87,13 +129,13 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
     {
       key: "transport",
       label: { default: "Transport", i18n: { "zh-CN": "传输模式" } },
-      value: status.transport,
+      value: formatAgyTransport(status.transport),
       tone: "neutral",
     },
     {
       key: "plugin_state",
       label: { default: "Sidecar Plugin", i18n: { "zh-CN": "侧车插件状态" } },
-      value: status.plugin_state,
+      value: formatAgyPluginState(status.plugin_state),
       tone: pluginTone,
     },
     {
@@ -136,6 +178,7 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
     },
   ];
 
+  const transportLabel = formatAgyTransport(status.transport);
   return {
     summary: status.sidecar_connected
       ? {
@@ -143,8 +186,14 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
           i18n: { "zh-CN": "Antigravity 桌面端侧车已连接" },
         }
       : {
-          default: `Antigravity (${status.transport})`,
-          i18n: { "zh-CN": `Antigravity（${status.transport} 模式）` },
+          default: `Antigravity (${typeof transportLabel === "string" ? transportLabel : transportLabel.default})`,
+          i18n: {
+            "zh-CN": `Antigravity（${
+              typeof transportLabel === "string"
+                ? transportLabel
+                : (transportLabel.i18n?.["zh-CN"] ?? transportLabel.default)
+            }）`,
+          },
         },
     rows,
     actions: AGY_ACTIONS,
@@ -275,7 +324,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
           website: catalogEntry.website,
           protocol: "acp",
           platforms: ["macos", "linux", "windows"],
-          aliases: ["agy"],
+          aliases: BUILTIN_AGENT_ALIASES.antigravity!,
           icon: mark,
           programs: catalogEntry.programs,
           ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
@@ -447,7 +496,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
             });
             return {
               ok: true,
-              message: `Antigravity Desktop Sidecar ${res.outcome}`,
+              message: formatAgyInstallOutcome(res.outcome),
               status: formatAgyAddonStatus(res.status),
               restartRequired: false,
               data: res as unknown as Record<string, unknown>,
