@@ -53,6 +53,7 @@ import {
   type ExportSessionContextResponse,
 } from "../session-export.js";
 import type { SessionInteractionWatcher } from "../session-interaction-watcher.js";
+import { ChatInteractions } from "./chat-interactions.js";
 import type { HubCatalogRegistry } from "./hub-catalog-registry.js";
 import type { HubRuntimeCoordinator } from "./hub-runtime-coordinator.js";
 import type { HubSessionIndex } from "./hub-session-index.js";
@@ -83,6 +84,7 @@ export interface HubSessionMutationsOptions {
 }
 
 export class HubSessionMutations {
+  private readonly chatInteractions = new ChatInteractions();
   private readonly stateDb: StateDb;
   private readonly cacheDb: CacheDb;
   private readonly dataDir: string;
@@ -429,6 +431,7 @@ export class HubSessionMutations {
               ...(params.client_msg_id.startsWith("chat_msg_") ? {
                 chatTurn: {
                   result,
+                  onInteract: this.chatInteractions.forSession(params.session_id),
                   watch: (signal: AbortSignal) => handler.watchSession(
                     {session_id: childId, max_turns: 1, include_commands: false}, {signal},
                   ),
@@ -715,7 +718,9 @@ export class HubSessionMutations {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       this.overlay.clearInterrupted(params.session_id);
       this.overlay.recordSessionActor(params.session_id);
-      const res = await handler.interact({ ...params, session_id: childId }, ctx);
+      const res = await this.chatInteractions.interact(params.session_id, params.interaction_id, () =>
+        handler.interact({ ...params, session_id: childId }, ctx),
+      );
       if (res.resolved) {
         this.sessionIndex.ensureMeta(rt, params.session_id, childId);
         const itemId = this.overlay.interactionIndex.get(params.session_id)?.get(params.interaction_id)?.item_id;

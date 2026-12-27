@@ -1,6 +1,9 @@
-import type { Interaction, SendResult, TimelineItem, WatchEvent } from "@anywhere-labs/aap";
+import type { Interaction, SendResult, TimelineItem, Turn, WatchEvent } from "@anywhere-labs/aap";
+
+import type { InteractionAttempt } from "../runtime/agents/hub/chat-interactions.js";
 
 export interface ChatTurn {
+  onInteract?: (listener: InteractionAttempt) => () => void;
   result: SendResult;
   watch(signal: AbortSignal): AsyncIterable<WatchEvent>;
 }
@@ -12,15 +15,9 @@ function cards(items: Interaction[], turnId: string, running: boolean) {
     .filter((i) => i.blocking === true && (i.turn_id === turnId || (running && (!i.turn_id || !!i.slot_id))))
     .map((i) => ({
       interaction_id: i.id,
-      title: i.title,
+      title: i.role === "question" ? "pending_question" : "pending_approval",
       role: i.role === "question" ? "question" : "approval",
-      summary: i.summary,
-      expires_at: i.expires_at,
-      options: i.actions.every((a) => a.kind === "button" || a.kind === "text_input")
-        ? i.actions
-            .filter((a) => a.kind === "button")
-            .map((a) => ({ id: a.id, label: a.label, tone: a.tone, confirm: a.confirm }))
-        : [],
+      ...(i.expires_at ? { expires_at: i.expires_at } : {}),
     }));
 }
 
@@ -43,32 +40,13 @@ export async function observeChatTurn(
   }
   let revision = 0;
   let previous = "";
-  for await (const event of turn.watch(signal)) {
-    if (signal.aborted || event.type === "session_deleted") return;
-    const snapshot = event.type === "snapshot" ? event.snapshot : undefined;
-    const nextEpoch = "epoch" in event ? event.epoch : snapshot?.epoch;
-    if (nextEpoch && epoch && nextEpoch !== epoch) return;
-    epoch ??= nextEpoch;
-    if (snapshot) interactions = snapshot.interactions;
-    if (event.type === "interactions_upsert") interactions = event.interactions;
-    const turns = snapshot?.turns ?? (event.type === "turn_upsert" ? [event.turn] : []);
-    const match = (i: TimelineItem) => i.type === "user" && i.client_msg_id === clientMsgId;
-    // Queued receipts carry a queue ID, never a turn ID. Do not guess from the latest turn.
-    turnId ??= turns.find((t) => t.items.some(match))?.id;
-    if (!turnId && event.type === "item_upsert" && match(event.item)) turnId = event.turn_id;
-    if (!turnId || !epoch) continue;
-    const current = turns.find((t) => t.id === turnId);
-    if (snapshot || current) running = current?.status === "running";
-    if (current) {
-      tools.clear();
-      current.items.forEach(updateTool);
-    } else if (event.type === "item_upsert" && event.turn_id === turnId) {
-      if (event.item.type !== "tool" && !match(event.item)) continue;
-      updateTool(event.item);
-    } else if (event.type !== "interactions_upsert") continue;
-    const terminal = current && current.status !== "running";
-    const pending = terminal ? [] : cards(interactions, turnId, running);
-    const phase = terminal ? current.status : pending.length ? "waiting_approval" : "running";
+  let pending: ReturnType<typeof cards> = [];
+  // Reports can be coalesced while disconnected. Carry positive evidence through the last revision.
+  const resolved = new Set<string>();
+  const deciding = new Set<Promise<void>>();
+  async function emit(terminal?: Turn) {
+    if (signal.aborted) return;
+    const phase = terminal ? terminal.status : pending.length ? "waiting_approval" : "running";
     const toolKind = [...tools.values()].at(-1);
     const detail = {
       phase: pending.length ? "waiting_approval" : toolKind ? "tool" : "running",
@@ -78,14 +56,63 @@ export async function observeChatTurn(
       turn_id: turnId,
       epoch,
       phase,
+      ...(resolved.size ? { resolved_interaction_ids: [...resolved] } : {}),
       ...(terminal
-        ? { has_final_reply: current.items.some((i) => i.type === "message" && i.parts.length > 0) }
+        ? { has_final_reply: terminal.items.some((i) => i.type === "message" && i.parts.length > 0) }
         : { activity_detail: detail, interactions: pending }),
     };
     const key = JSON.stringify(payload);
-    if (key === previous) continue;
+    if (key === previous) return;
     previous = key;
     await publish({ ...payload, revision: ++revision });
-    if (terminal) return;
+  }
+
+  const detach = turn.onInteract?.((id, confirmed) => {
+    if (!pending.some((card) => card.interaction_id === id)) return;
+    const task = confirmed
+      .then(async (ok) => {
+        if (!ok || signal.aborted || resolved.has(id)) return;
+        resolved.add(id);
+        pending = pending.filter((card) => card.interaction_id !== id);
+        await emit();
+      })
+      .finally(() => deciding.delete(task));
+    deciding.add(task);
+  });
+  try {
+    for await (const event of turn.watch(signal)) {
+      if (signal.aborted || event.type === "session_deleted") return;
+      const snapshot = event.type === "snapshot" ? event.snapshot : undefined;
+      const nextEpoch = "epoch" in event ? event.epoch : snapshot?.epoch;
+      if (nextEpoch && epoch && nextEpoch !== epoch) return;
+      epoch ??= nextEpoch;
+      if (snapshot) interactions = snapshot.interactions;
+      if (event.type === "interactions_upsert") interactions = event.interactions;
+      const turns = snapshot?.turns ?? (event.type === "turn_upsert" ? [event.turn] : []);
+      const match = (i: TimelineItem) => i.type === "user" && i.client_msg_id === clientMsgId;
+      // Queued receipts carry a queue ID, never a turn ID. Do not guess from the latest turn.
+      turnId ??= turns.find((t) => t.items.some(match))?.id;
+      if (!turnId && event.type === "item_upsert" && match(event.item)) turnId = event.turn_id;
+      if (!turnId || !epoch) continue;
+      const current = turns.find((t) => t.id === turnId);
+      if (snapshot || current) running = current?.status === "running";
+      if (current) {
+        tools.clear();
+        current.items.forEach(updateTool);
+      } else if (event.type === "item_upsert" && event.turn_id === turnId) {
+        if (event.item.type !== "tool" && !match(event.item)) continue;
+        updateTool(event.item);
+      } else if (event.type !== "interactions_upsert") continue;
+      // Native removal (or even turn completion) may arrive before interact returns.
+      if (deciding.size) await Promise.all(deciding);
+      if (current && current.status !== "running") {
+        await emit(current);
+        return;
+      }
+      pending = cards(interactions, turnId, running).filter((i) => !resolved.has(i.interaction_id));
+      await emit();
+    }
+  } finally {
+    detach?.();
   }
 }

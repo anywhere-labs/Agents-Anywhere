@@ -5,6 +5,8 @@ import pytest
 
 from aa_control.core.chat_models import (
     AgentSessionRef,
+    InteractionButtonOption,
+    InteractionPayload,
     MentionPartPayload,
     MessagePart,
     TextPartPayload,
@@ -122,3 +124,21 @@ async def report(g, d, phase="completed", revision=1, **kwargs):
 
 async def receipt(g):
     return (await g.chat.views.list_events(g.uid, g.rid)).deliveries[-1]
+
+
+async def legacy_approval(g, d):
+    # Existing clients can still finish cards issued before minimal reporting.
+    ix = InteractionPayload(
+        source_participant_id=g.p.id,
+        device_id=g.did,
+        session_id="s1",
+        interaction_id="ix",
+        delivery_id=d.id,
+        role="approval",
+        title="legacy /secret/path",
+        summary="legacy details",
+        can_answer_inline=True,
+        options=[InteractionButtonOption(id="yes", label="Allow", tone="accent")],
+    )
+    async with g.chat.ctx.db.transaction(g.rid, lock=True) as tx:
+        await tx.events.append(g.rid, "interaction", ix)

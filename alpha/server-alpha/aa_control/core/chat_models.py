@@ -394,9 +394,10 @@ class InteractionPayload(BaseModel):
     """Lightweight timeline projection of an AAP blocking approval or question."""
 
     source_participant_id: str
-    device_id: str
-    session_id: str
-    interaction_id: str
+    # No locator keys on the wire for a viewer without access. Accept legacy empty strings.
+    device_id: str = Field(default="", exclude_if=lambda value: not value)
+    session_id: str = Field(default="", exclude_if=lambda value: not value)
+    interaction_id: str = Field(default="", exclude_if=lambda value: not value)
     role: InteractionRole
     blocking: bool = True
     title: str
@@ -410,8 +411,16 @@ class InteractionPayload(BaseModel):
     resolved_at: str | None = None
     delivery_id: str | None = None
     can_answer: bool = False
+    can_open_interaction: bool = False
+    result_code: str | None = None
     version: int = 1
     expires_at: str | None = None
+
+    def strip_details(self) -> None:
+        """Do not project pre-upgrade command text or native action labels."""
+        self.title = f"pending_{self.role}" if self.status == "pending" else self.status
+        self.summary = self.resolved_option_label = None
+        self.options = []
 
 
 class ActivityInteraction(BaseModel):

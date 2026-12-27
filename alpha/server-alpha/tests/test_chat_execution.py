@@ -7,13 +7,14 @@ from meshcall import MeshCallError
 
 from aa_control.core import chat_models as m
 from aa_control.core.chat_rules import DeviceError
-from aa_control.core.errors import ConflictError, ForbiddenError
+from aa_control.core.errors import ConflictError, ForbiddenError, ValidationError
 from aa_control.core.models import UpdateDeviceRequest
 from tests.chat_fixtures import (
     _register_user_and_device,
     _text_part,
     deliver,
     device_rpc,
+    legacy_approval,
     mention,
     receipt,
     report,
@@ -225,13 +226,7 @@ async def test_interact_cleanup_and_resolver_identity(group, monkeypatch):
     g = group
     d = (await deliver(g)).deliveries[0]
     await g.chat.delivery.run_once()
-    card = m.ActivityInteraction(
-        interaction_id="ix",
-        title="confirm",
-        role="approval",
-        options=[m.InteractionButtonOption(id="yes", label="Allow")],
-    )
-    await report(g, d, "waiting_approval", interactions=[card])
+    await legacy_approval(g, d)
 
     async def event():
         return (await g.chat.views.list_events(g.uid, g.rid)).events[-1]
@@ -336,3 +331,125 @@ async def test_crash_after_early_terminal_never_replays_or_regresses(group):
     assert recovered.execution_status == "completed" and not recovered.lease_token
     assert recovered.next_attempt_at is None
     assert not any(c.method == "send" for c in g.pool.calls)
+
+
+async def test_minimal_interaction_ingress_and_native_result(group):
+    g = group
+    d = (await deliver(g)).deliveries[0]
+    await g.chat.delivery.run_once()
+    # A mixed-version connector may still send these. Check the row itself, not only its projection.
+    cards = [
+        m.ActivityInteraction(
+            interaction_id="ix",
+            role="approval",
+            title="PRIVATE command",
+            summary="PRIVATE arguments",
+            options=[
+                m.InteractionButtonOption(
+                    id="secret-id", label="PRIVATE option", confirm="PRIVATE question"
+                )
+            ],
+        ),
+        m.ActivityInteraction(interaction_id="form", role="question", title="PRIVATE form"),
+    ]
+    assert await report(g, d, "waiting_approval", interactions=cards)
+    async with g.chat.ctx.db.transaction() as tx:
+        stored_cards = await tx.events.pending(g.p.id)
+        assert len(stored_cards) == 2
+        for row in stored_cards:
+            assert (
+                "PRIVATE" not in row.model_dump_json() and "secret-id" not in row.model_dump_json()
+            )
+            assert not row.interaction.options and not row.interaction.summary
+            assert not row.interaction.can_open_interaction
+    stream = g.chat.views.watch_room(g.uid, g.rid)
+    snapshot = (await anext(stream)).snapshot
+    events = {e.interaction.interaction_id: e for e in snapshot.events if e.interaction}
+    assert set(events) == {"ix", "form"}
+    for ev in events.values():
+        ix = ev.interaction
+        assert ix.can_open_interaction and not ix.can_answer_inline and not ix.can_answer
+        assert ix.title == "pending_" + ix.role and ix.device_id == g.did and ix.session_id == "s1"
+        assert ix.result_code is None
+    with pytest.raises(ValidationError) as err:
+        await g.chat.messages.answer_interaction(g.uid, g.rid, events["ix"].id, "secret-id")
+    assert err.value.code == m.ERR_INTERACTION_NOT_INLINE
+    # Confirm only one of two cards. Stale watch contents must not reopen it.
+    assert await report(
+        g,
+        d,
+        "waiting_approval",
+        2,
+        interactions=cards,
+        resolved_interaction_ids=["ix", "unrelated"],
+    )
+    async with asyncio.timeout(3):
+        while True:
+            frame = await anext(stream)
+            if frame.type == "event_upsert":
+                break
+    await stream.aclose()
+    assert frame.event.id == events["ix"].id
+    ix = frame.event.interaction
+    assert (
+        ix.status == ix.result_code == "resolved" and ix.resolved_at and not ix.can_open_interaction
+    )
+    assert ix.version == events["ix"].interaction.version + 1
+    assert not ix.resolved_by_user_id and not ix.resolved_option_label
+    assert await report(g, d, "completed", 3, resolved_interaction_ids=["ix"])
+    page = await g.chat.views.list_events(g.uid, g.rid)
+    end = {e.id: e.interaction for e in page.events if e.interaction}
+    assert len(end) == 2 and end[events["ix"].id].version == ix.version
+    missing = end[events["form"].id]
+    assert (
+        missing.status == "dismissed"
+        and missing.result_code is None
+        and not missing.can_open_interaction
+    )
+
+
+async def test_resolution_requires_same_delivery_and_turn(group):
+    g = group
+    first = (await deliver(g)).deliveries[0]
+    await g.chat.delivery.run_once()
+    card = m.ActivityInteraction(
+        interaction_id="request", role="question", title="pending_question"
+    )
+    assert await report(g, first, "waiting_approval", interactions=[card])
+    second = (await deliver(g, key="next")).deliveries[0]
+    await g.chat.delivery.run_once()
+    assert await report(g, second, "completed", resolved_interaction_ids=["request"])
+    assert not await g.chat.delivery.report_agent_activity(
+        g.did,
+        "s1",
+        "chat_msg_" + first.id,
+        "wrong-turn",
+        "opaque:epoch",
+        2,
+        "running",
+        resolved_interaction_ids=["request"],
+    )
+    async with g.chat.ctx.db.transaction() as tx:
+        pending = await tx.events.pending(g.p.id)
+        assert len(pending) == 1 and pending[0].interaction.delivery_id == first.id
+    assert await report(g, first, "completed", 2, resolved_interaction_ids=["request"])
+    final = next(
+        e.interaction
+        for e in (await g.chat.views.list_events(g.uid, g.rid)).events
+        if e.interaction
+    )
+    assert final.status == final.result_code == "resolved"
+
+
+def test_legacy_interaction_defaults():
+    ix = m.InteractionPayload.model_validate(
+        dict(
+            source_participant_id="p",
+            device_id="d",
+            session_id="s",
+            interaction_id="i",
+            role="approval",
+            title="old",
+        )
+    )
+    assert not ix.can_open_interaction and ix.result_code is None

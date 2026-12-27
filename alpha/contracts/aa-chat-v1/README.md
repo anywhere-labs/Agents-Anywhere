@@ -12,7 +12,10 @@
 
 ## 可见性与执行
 
-- `viewer_capabilities` 包含 `editable_participant_ids`、`interruptible_participant_ids`、`removable_participant_ids`。成员的 `can_preview / can_open_session / can_forward` 控制设备入口。无权时省略 `subject.aap_session`，审批只显示安全状态，旧协议要求的设备、会话、审批 ID 用空字符串，选项为空。附件只显示文件名，不下发路径、云盘地址、类型和大小。以卡片的 `can_answer` 为准，`answer_interaction` 可携带 `expected_version`。设备离线返回 `aa.chat.v1.device_offline`。按钮与可选文本输入并存时可在群内点按钮，包含表单或外链的审批需打开原会话。
+- `viewer_capabilities` 包含 `editable_participant_ids`、`interruptible_participant_ids`、`removable_participant_ids`。成员的 `can_preview / can_open_session / can_forward` 控制设备入口。无权时省略 `subject.aap_session`。附件只显示文件名，不下发路径、云盘地址、类型和大小。
+- 群内审批只显示状态。仅在 `can_open_interaction=true` 时显示「查看详情」，通过原生设备隧道打开对应会话的 ApprovalDock，提交走 `aap.v1.Sessions/interact`。按钮、表单、问题和外链使用同一入口。字段缺失按 false 处理。无设备权限时省略 `device_id`、`session_id`、`interaction_id`，撤权时立即清除缓存的定位信息并关闭详情。
+- Connector 仅上报交互 ID、角色、固定标题 `pending_approval` 或 `pending_question` 和可选过期时间。原生通道确认处理成功后，在同一轮的 `report_agent_activity` 中附带 `resolved_interaction_ids`。群内按原事件 ID 更新为 `status=resolved`、`result_code=resolved`，显示「已处理」。仅从待办消失时按 `dismissed` 或 `expired` 处理。客户端不能据此推断已允许或已拒绝。
+- `answer_interaction` 仅用于兼容升级前已下发的行内按钮。新卡片不含命令、选项、输入内容或拒绝原因，`can_answer_inline` 不控制详情入口。
 - 人类点名的 Agent 为主责，未点名时可交给组长，已点名其他人时组长仅旁听。Agent 仅唤醒明确提及者。忙时 queue 优先 steer，再排队，否则延后。中断只接受有设备权限的人类显式指令。暂停期间不为新发言排队，已有未发送任务恢复后继续。单个设备失去权限只影响该目标的回执。切到端到端加密后该目标进入 `paused_e2ee`，切回标准保护时唤醒。
 - `Delivery.status` 表示投递。执行看 `execution_status`，回群看 `reply_event_id`。离线为 `offline_queued`，延后为 `deferred`，失败为 `failed`，取消为 `cancelled`。显示 `reason_code`、`retry_after`，只呈现 `allowed_actions` 中的 retry、cancel、preview、forward。重试与撤销带 `expected_version`，过期时返回当前回执。
 - 设备以 `report_agent_activity(session_id,client_msg_id,turn_id,epoch,revision,phase,...)` 对账。排队回执只有 queue_id，必须等到对应的 user item 才关联轮次。成员的 `activity_detail` 只有阶段、工具类别、步骤计数和时间戳。进度只发 `participant_upsert`，审批使用独立卡片。更多细节由有权端按需直连设备。
