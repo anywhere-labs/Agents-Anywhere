@@ -8,6 +8,7 @@
  * routing metadata (`matchRoute` / `isAvailable`) and zero render-callback adapters.
  */
 
+import { SidebarGroups } from "@/components/groups/group-navigation"
 import { SidebarAdminDrillPane } from "@/components/workbench/sidebar-admin-pane"
 import { SidebarDeviceDrillPane } from "@/components/workbench/sidebar-device-pane"
 import {
@@ -70,6 +71,7 @@ export function registerBuiltinWebSlots(registry: SlotRegistry): void {
     { name: "sidebar.nav.top", id: "new-conversation", order: 10 },
     SidebarNewChatTopItem,
   )
+  registry.register({ name: "sidebar.nav.top", id: "groups", order: 15 }, SidebarGroups)
   registry.register({ name: "sidebar.nav.top", id: "orches", order: 20 }, SidebarOrchesTopItem)
   registry.register({ name: "sidebar.nav.top", id: "drive", order: 30 }, SidebarDriveTopItem)
   registry.register(

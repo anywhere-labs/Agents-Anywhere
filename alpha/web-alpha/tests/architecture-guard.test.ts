@@ -338,6 +338,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     }
     expect(desktopKernel.slots.getEntries("sidebar.nav.top").map((e) => e.id)).toEqual([
       "new-conversation",
+      "groups",
       "orches",
       "drive",
       "mobile-connect",

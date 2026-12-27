@@ -1,0 +1,217 @@
+"use client"
+
+import { CheckCheckIcon, CheckIcon, MessageCircleQuestionIcon, ShieldCheckIcon } from "lucide-react"
+import { useLayoutEffect, useRef, useState } from "react"
+import { UserAvatar } from "@/components/console/user-avatar"
+import { useI18n } from "@/components/i18n-provider"
+import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
+import { Marker, MarkerContent } from "@/components/ui/marker"
+import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message"
+import { AgentIcon } from "@/components/workbench/agent-icon"
+import type { Member, Part, RequestStatus, RoomView } from "@/lib/groups/model"
+import { cn } from "@/lib/utils"
+
+export function MemberIcon({ member }: { member: Member }) {
+  return member.kind === "agent" ? (
+    <AgentIcon agent={member.agent ?? ""} name={member.display_name} className="size-5" />
+  ) : (
+    <UserAvatar user={member} className="size-6" />
+  )
+}
+
+function GroupBubble({ parts, mine }: { parts: Part[]; mine: boolean }) {
+  const text = useRef<HTMLDivElement>(null)
+  const [single, setSingle] = useState(true)
+  useLayoutEffect(() => {
+    const node = text.current
+    if (!node) return
+    // Measure the actual text box (including inline chips) when fonts, dock or viewport change.
+    const measure = () =>
+      setSingle(node.getBoundingClientRect().height <= parseFloat(getComputedStyle(node).lineHeight) * 1.45)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  const pill = single && !parts.some((part) => part.type === "text" && part.text.text.includes("\n"))
+  return (
+    <Bubble align={mine ? "end" : "start"} variant="secondary" className="max-w-[90%] md:max-w-[82%]">
+      <BubbleContent
+        data-user-bubble-shape={pill ? "pill" : "multiline"}
+        className={cn(
+          "border-0 px-4.5 py-2.5 text-reading whitespace-pre-wrap text-foreground",
+          mine ? "bg-surface-raised!" : "bg-card!",
+          pill ? "rounded-full" : "rounded-3xl"
+        )}
+      >
+        <div ref={text} className="leading-[1.7] [overflow-wrap:anywhere]">
+          {parts.map((part, i) =>
+            part.type === "text" ? (
+              part.text.text
+            ) : (
+              <span
+                key={i}
+                className="inline-block max-w-full rounded-full bg-foreground/8 px-2 align-baseline text-sm leading-6 font-medium"
+              >
+                @{part.mention.display_name}
+              </span>
+            )
+          )}
+        </div>
+      </BubbleContent>
+    </Bubble>
+  )
+}
+
+export function interactionLabel(ix: RequestStatus) {
+  if (ix.status === "pending") return ix.can_open_interaction ? ix.role : "waiting"
+  if (ix.status !== "resolved") return "expired"
+  return ix.result ?? "resolved"
+}
+function InteractionState({ ix, open }: { ix: RequestStatus; open: () => void }) {
+  const { t } = useI18n()
+  const pending = ix.status === "pending"
+  if (pending && !ix.can_open_interaction)
+    return (
+      <span data-group-request={ix.status} className="pl-1 text-sm text-muted-foreground">
+        {t("group.waiting")}
+      </span>
+    )
+  const Icon = pending ? (ix.role === "question" ? MessageCircleQuestionIcon : ShieldCheckIcon) : CheckIcon
+  return (
+    <div
+      data-group-request={ix.status}
+      className={cn(
+        "flex w-fit max-w-full items-center gap-2 text-sm",
+        pending && ix.can_open_interaction
+          ? "rounded-full bg-card py-1.5 pr-1.5 pl-4"
+          : "text-muted-foreground"
+      )}
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" />
+      <span>
+        {t(`group.${interactionLabel(ix)}`)}
+        {ix.status === "resolved" && ix.actor && ` · ${ix.actor}`}
+      </span>
+      {pending && ix.can_open_interaction && (
+        <Button variant="outline" size="sm" className="ml-2 h-9 md:h-8" onClick={open}>
+          {t("group.details")}
+        </Button>
+      )}
+    </div>
+  )
+}
+export function GroupThread({
+  room,
+  onInteraction,
+  onReply,
+  onPreview,
+}: {
+  room: RoomView
+  onInteraction: (id: string) => void
+  onReply: (id: string, forward: boolean) => void
+  onPreview: (id: string) => void
+}) {
+  const { t, locale } = useI18n()
+  const roster = new Map(room.members.map((m) => [m.id, m]))
+  const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hour12: false })
+  const list = new Intl.ListFormat(locale, { style: "short", type: "conjunction" })
+  return (
+    <div
+      className="mx-auto flex w-full max-w-[720px] flex-col gap-5 py-5 md:gap-6"
+      role="log"
+      aria-label={room.title}
+    >
+      {room.rows.map((row) => {
+        const author = roster.get(row.sender)
+        if (!author) return null
+        const mine = row.sender === room.self
+        if (row.kind === "notice") {
+          const names = row.targets.map((id) => roster.get(id)?.display_name).filter((s): s is string => !!s)
+          if (!names.length) return null
+          return (
+            <Marker key={row.id} className="justify-center text-center text-xs">
+              <MarkerContent>
+                {t("group.notice", {
+                  sender: mine ? t("group.me") : author.display_name,
+                  targets: list.format(names),
+                  count: row.count,
+                })}
+              </MarkerContent>
+            </Marker>
+          )
+        }
+        const compact = row.kind === "interaction" && row.interaction.status !== "pending"
+        const reply = row.kind === "message" ? row.reply : undefined
+        const source = reply && roster.get(reply.participant_id)
+        return (
+          <Message key={row.id} align={mine ? "end" : "start"} className="gap-2.5 md:gap-3">
+            {!mine && (
+              <div className="flex size-7 shrink-0 items-center justify-center">
+                {author.can_preview ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={author.display_name}
+                    onClick={() => onPreview(author.id)}
+                  >
+                    <MemberIcon member={author} />
+                  </Button>
+                ) : (
+                  <MemberIcon member={author} />
+                )}
+              </div>
+            )}
+            <MessageContent className={cn("gap-1.5", compact && "flex-row flex-wrap items-center gap-3")}>
+              {!mine && (
+                <MessageHeader className="gap-2.5 px-1 pt-1">
+                  <span className="text-sm text-foreground">{author.display_name}</span>
+                  {!compact && (
+                    <time className="font-normal tabular-nums" dateTime={row.created_at}>
+                      {clock.format(new Date(row.created_at))}
+                    </time>
+                  )}
+                </MessageHeader>
+              )}
+              {row.kind === "interaction" ? (
+                <InteractionState ix={row.interaction} open={() => onInteraction(row.id)} />
+              ) : (
+                <GroupBubble parts={row.parts} mine={mine} />
+              )}
+              {mine && row.kind === "message" && row.delivered && (
+                <MessageFooter className="gap-1 font-normal">
+                  <CheckCheckIcon className="size-3.5" />
+                  {t("group.delivered")}
+                </MessageFooter>
+              )}
+              {reply && source?.can_preview && (
+                <MessageFooter className="flex-wrap gap-x-3 gap-y-1 px-1 text-sm font-normal">
+                  <span>{t("group.unshared", { name: source.display_name })}</span>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="h-7 px-0"
+                    onClick={() => onReply(row.id, false)}
+                  >
+                    {t("group.viewReply")}
+                  </Button>
+                  {reply.can_forward && (
+                    <Button
+                      variant="link"
+                      size="sm"
+                      className="h-7 px-0"
+                      onClick={() => onReply(row.id, true)}
+                    >
+                      {t("group.forward")}
+                    </Button>
+                  )}
+                </MessageFooter>
+              )}
+            </MessageContent>
+          </Message>
+        )
+      })}
+    </div>
+  )
+}
