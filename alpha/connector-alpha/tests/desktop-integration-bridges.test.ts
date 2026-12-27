@@ -7,8 +7,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { AGENT_CATALOG, resolveAgentLaunchSpec } from "../src/runtime/agents/agent-catalog.js";
-import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
 import {
+  resolveAgyDesktopIntegration,
+  resolveAgyTransport,
+} from "../src/runtime/agents/agent-process.js";
+import {
+  AGY_SIDECAR_EXPECTED_VERSION,
+  installAgySidecarPlugin,
   isBundledStandardNodePath,
   isElectronExecutablePath,
   resolveStandaloneNodeExecutable,
@@ -241,6 +246,13 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
     assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "native" }, "acp"), "acp");
     assert.equal(resolveAgyTransport({}, "native"), "native");
 
+    assert.equal(resolveAgyDesktopIntegration({}), false);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "1" }), true);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "true" }), true);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "true" }, false), false);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "false" }, true), true);
+    assert.equal(resolveAgyDesktopIntegration({ AA_AGY_DESKTOP_INTEGRATION: "0" }), false);
+
     const agyAcp = resolveAgentLaunchSpec({
       agentId: "antigravity",
       catalog: AGENT_CATALOG,
@@ -292,7 +304,8 @@ test("StateDb, resolveAgyTransport, and resolveAgentLaunchSpec persist and finge
       assert.notEqual(codexOff.spec.fingerprint, codexOn.spec.fingerprint);
     }
 
-    // Standalone Node resolver must reject Electron paths.
+    // Standalone Node resolver must reject Electron paths, and expected Sidecar version tracks 0.1.8.
+    assert.equal(AGY_SIDECAR_EXPECTED_VERSION, "0.1.8");
     const nodePath = resolveStandaloneNodeExecutable({
       AA_NODE_BIN: "/Applications/Agents Anywhere Alpha.app/Contents/MacOS/Agents Anywhere Alpha",
       PATH: "",
@@ -408,6 +421,75 @@ test("agy-native-manager accepts Desktop bundled standard Node inside .app/resou
       ),
       null,
     );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("installAgySidecarPlugin writes Sidecar 0.1.8 manifest from vendored @anywhere-labs/aap-adapter-agy", async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "aa-agy-sidecar-018-"));
+  const installedDir = path.join(tmp, "installed-plugin");
+  const fakeAgyScript = path.join(tmp, process.platform === "win32" ? "fake-agy.cmd" : "fake-agy");
+  const fakeAgyJs = path.join(tmp, "fake-agy.mjs");
+  try {
+    writeFileSync(
+      fakeAgyJs,
+      `
+import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const installedDir = ${JSON.stringify(installedDir)};
+
+if (args[0] === "plugin" && args[1] === "list") {
+  const manifestPath = path.join(installedDir, "plugin.json");
+  if (!existsSync(manifestPath)) {
+    process.stdout.write("[]");
+  } else {
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    process.stdout.write(JSON.stringify([{
+      name: manifest.name,
+      version: manifest.version,
+      enabled: true,
+      path: installedDir,
+    }]));
+  }
+  process.exit(0);
+}
+if (args[0] === "plugin" && args[1] === "install" && args[2]) {
+  rmSync(installedDir, { recursive: true, force: true });
+  cpSync(args[2], installedDir, { recursive: true });
+  process.exit(0);
+}
+process.exit(1);
+`,
+      "utf8",
+    );
+    if (process.platform === "win32") {
+      writeFileSync(fakeAgyScript, `@echo off\r\n"${process.execPath}" "${fakeAgyJs}" %*\r\n`, "utf8");
+    } else {
+      writeFileSync(fakeAgyScript, `#!/bin/sh\nexec "${process.execPath}" "${fakeAgyJs}" "$@"\n`, { mode: 0o755 });
+    }
+
+    const res = await installAgySidecarPlugin({
+      transport: "native",
+      desktopIntegrationEnabled: true,
+      agyCommand: fakeAgyScript,
+      env: { ...process.env, AGY_GEMINI_DIR: path.join(tmp, ".gemini"), AA_NODE_BIN: process.execPath },
+      homeDir: tmp,
+    });
+    assert.equal(res.outcome, "installed");
+    assert.equal(res.status.plugin_state, "installed");
+    assert.equal(res.status.plugin_version, "0.1.8");
+    assert.equal(res.status.expected_plugin_version, "0.1.8");
+    assert.equal(res.status.desktop_integration_enabled, true);
+
+    const writtenManifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8")) as {
+      name: string;
+      version: string;
+    };
+    assert.equal(writtenManifest.name, "agents-anywhere");
+    assert.equal(writtenManifest.version, "0.1.8");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

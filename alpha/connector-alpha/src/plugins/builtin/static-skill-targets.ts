@@ -46,6 +46,24 @@ export const AGY_SETTINGS_SCHEMA: readonly PluginSettingField[] = [
     ],
   },
   {
+    key: "agy_desktop_integration",
+    type: "boolean",
+    defaultValue: false,
+    restartRequired: true,
+    label: {
+      default: "Enable Desktop Integration",
+      i18n: { "zh-CN": "启用桌面端联动" },
+    },
+    description: {
+      default:
+        "When running in Native Connect RPC mode, attach via the Sidecar plugin to a running Antigravity Desktop app (default off; follows AA_AGY_DESKTOP_INTEGRATION).",
+      i18n: {
+        "zh-CN":
+          "在原生 Connect RPC 模式下通过侧车插件连接正在运行的 Antigravity 桌面端（默认关闭，也可由环境变量 AA_AGY_DESKTOP_INTEGRATION 开启）。",
+      },
+    },
+  },
+  {
     key: "agy_app_data_dir",
     type: "select",
     defaultValue: "antigravity-cli",

@@ -543,6 +543,10 @@ export function mapAapItemToMessage(
   const isEdeInterrupted =
     turn.status === "error" && isClaudeEdeInterruptedMessage(turn.error?.message)
   const interrupted = turn.status === "interrupted" || isEdeInterrupted ? true : undefined
+  const itemCreatedAt =
+    typeof item.ext?.["aap/created_at"] === "string" && item.ext["aap/created_at"]
+      ? item.ext["aap/created_at"]
+      : turn.started_at
 
   if (item.type === "user") {
     const ext = item.ext ?? {}
@@ -562,7 +566,7 @@ export function mapAapItemToMessage(
       done: true,
       role: "user",
       turn_id: turn.id,
-      created_at: turn.started_at,
+      created_at: itemCreatedAt,
       ...(author ? { author } : {}),
       ...(authorPlatform ? { author_platform: authorPlatform } : {}),
       ...(authorUserId ? { author_user_id: authorUserId } : {}),
@@ -685,8 +689,28 @@ export function mapAapItemToMessage(
         ...(tokensBefore !== undefined ? { tokens_before: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { tokens_after: tokensAfter } : {}),
         ...(summary ? { summary } : {}),
-        at: turn.started_at,
+        at: itemCreatedAt,
         ...(turn.ended_at ? { ended_at: turn.ended_at } : {}),
+      }
+    } else if (item.kind === "task_notification") {
+      const exitCode =
+        typeof item.ext?.["agy/exit_code"] === "number" ? item.ext["agy/exit_code"] : undefined
+      const command =
+        typeof item.ext?.["agy/command"] === "string" && item.ext["agy/command"]
+          ? item.ext["agy/command"]
+          : undefined
+      const status = exitCode !== undefined && exitCode !== 0 ? "failed" : "completed"
+      const outputObj: Record<string, unknown> = {}
+      if (item.detail) outputObj.output = item.detail
+      if (exitCode !== undefined) outputObj.exitCode = exitCode
+      part = {
+        type: "tool",
+        id: item.id,
+        title: item.title,
+        kind: "execute",
+        status,
+        ...(command ? { input: { command } } : {}),
+        ...(Object.keys(outputObj).length > 0 ? { output: outputObj } : {}),
       }
     } else {
       const text = item.detail ? `> **${item.title}** — ${item.detail}` : `> ${item.title}`
@@ -709,16 +733,32 @@ export function mapAapItemToMessage(
     done:
       item.type === "tool"
         ? item.status === "completed" || item.status === "failed"
-        : part.type === "compaction"
-          ? part.status !== "running"
-          : streamDone,
+        : part.type === "tool"
+          ? part.status === "completed" || part.status === "failed"
+          : part.type === "compaction"
+            ? part.status !== "running"
+            : streamDone,
     role: "assistant",
     turn_id: turn.id,
-    created_at: turn.started_at,
+    created_at: itemCreatedAt,
     ...(interrupted ? { interrupted: true } : {}),
     parts: [part],
   }
   return msg
+}
+
+/** Counts distinct turns represented in a loaded message list (fallback when older Connectors undercount). */
+export function countLoadedTurns(messages: readonly Message[]): number {
+  const turnIds = new Set<string>()
+  let unturnedUsers = 0
+  for (const m of messages) {
+    if (m.turn_id) {
+      turnIds.add(m.turn_id)
+    } else if (m.role === "user") {
+      unturnedUsers += 1
+    }
+  }
+  return turnIds.size + unturnedUsers
 }
 
 export function mapAapTurnsToMessages(

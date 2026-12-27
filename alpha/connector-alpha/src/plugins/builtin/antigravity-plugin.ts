@@ -41,7 +41,11 @@ import {
   type AgyPluginState,
   type AgyTransportMode,
 } from "../../runtime/agents/agy-native-manager.js";
-import { createExitChannel, resolveAgyTransport } from "../../runtime/agents/drivers/registry.js";
+import {
+  createExitChannel,
+  resolveAgyDesktopIntegration,
+  resolveAgyTransport,
+} from "../../runtime/agents/drivers/registry.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
@@ -73,6 +77,10 @@ const AGY_ACTIONS: readonly PluginActionDescriptor[] = [
 function parseConfiguredTransport(raw: unknown): AgyTransportMode | null {
   if (raw === "acp" || raw === "native") return raw;
   return null;
+}
+
+function parseConfiguredBoolean(raw: unknown): boolean | null {
+  return typeof raw === "boolean" ? raw : null;
 }
 
 function formatAgyTransport(transport: AgyTransportMode): LocalizedString {
@@ -131,6 +139,14 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
       label: { default: "Transport", i18n: { "zh-CN": "传输模式" } },
       value: formatAgyTransport(status.transport),
       tone: "neutral",
+    },
+    {
+      key: "desktop_integration_enabled",
+      label: { default: "Desktop Integration", i18n: { "zh-CN": "桌面端联动" } },
+      value: status.desktop_integration_enabled
+        ? { default: "Enabled", i18n: { "zh-CN": "已启用" } }
+        : { default: "Disabled", i18n: { "zh-CN": "未启用" } },
+      tone: status.desktop_integration_enabled ? "ok" : "neutral",
     },
     {
       key: "plugin_state",
@@ -203,6 +219,7 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
 
 interface LiveAgyHandleState {
   readonly transport: AgyTransportMode;
+  readonly desktopIntegration: boolean;
   readonly env: NodeJS.ProcessEnv;
 }
 
@@ -279,6 +296,10 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                 signOutCtx.env,
                 parseConfiguredTransport(signOutCtx.settings?.agy_transport),
               );
+              const desktopIntegration = resolveAgyDesktopIntegration(
+                signOutCtx.env,
+                parseConfiguredBoolean(signOutCtx.settings?.agy_desktop_integration),
+              );
               const standaloneNode =
                 transport === "native" ? hostRuntime.resolveStandaloneNode(signOutCtx.env) : null;
               const agyCommand =
@@ -294,6 +315,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                       native: {
                         pluginDirectory: resolveAgyPluginDirectory(signOutCtx.env),
                         ...(standaloneNode ? { node: standaloneNode } : {}),
+                        ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
                         idleMs: 15_000,
                       },
                     }
@@ -391,6 +413,10 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
             launchCtx.env,
             parseConfiguredTransport(launchCtx.settings.agy_transport),
           );
+          const desktopIntegration = resolveAgyDesktopIntegration(
+            launchCtx.env,
+            parseConfiguredBoolean(launchCtx.settings.agy_desktop_integration),
+          );
           const standaloneNode =
             transport === "native" ? hostRuntime.resolveStandaloneNode(launchCtx.env) : null;
           const createAppDataDir =
@@ -417,6 +443,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                   native: {
                     pluginDirectory: resolveAgyPluginDirectory(launchCtx.env),
                     ...(standaloneNode ? { node: standaloneNode } : {}),
+                    ...(!desktopIntegration ? { desktop: async () => undefined } : {}),
                     idleMs: 60_000,
                   },
                 }
@@ -438,7 +465,7 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
             close: () => adapter.close(),
             onExit: exit.onExit,
           };
-          liveStateByHandle.set(handle, { transport, env: launchCtx.env });
+          liveStateByHandle.set(handle, { transport, desktopIntegration, env: launchCtx.env });
           return handle;
         },
         ops,
@@ -470,9 +497,14 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
               env,
               parseConfiguredTransport(settings.agy_transport),
             );
+            const desktopIntegrationEnabled = resolveAgyDesktopIntegration(
+              env,
+              parseConfiguredBoolean(settings.agy_desktop_integration),
+            );
             const agyCommand = resolveAgyCommand(env, settings);
             const status = await probeAgyNativeStatus({
               transport,
+              desktopIntegrationEnabled,
               agyCommand,
               env,
               bundledNodeBin: hostRuntime.bundledNodeBin,
@@ -487,9 +519,14 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
               env,
               parseConfiguredTransport(settings.agy_transport),
             );
+            const desktopIntegrationEnabled = resolveAgyDesktopIntegration(
+              env,
+              parseConfiguredBoolean(settings.agy_desktop_integration),
+            );
             const agyCommand = resolveAgyCommand(env, settings);
             const res = await installAgySidecarPlugin({
               transport,
+              desktopIntegrationEnabled,
               agyCommand,
               env,
               bundledNodeBin: hostRuntime.bundledNodeBin,
@@ -518,7 +555,18 @@ export function createBuiltinAntigravityPlugin(): BuiltinPluginPackage {
                 liveState?.env ?? {},
                 parseConfiguredTransport(nextSettings.agy_transport),
               );
-              restartRequired = liveState ? nextTransport !== liveState.transport : true;
+              if (liveState ? nextTransport !== liveState.transport : true) {
+                restartRequired = true;
+              }
+            }
+            if (Object.prototype.hasOwnProperty.call(nextSettings, "agy_desktop_integration")) {
+              const nextDesktopIntegration = resolveAgyDesktopIntegration(
+                liveState?.env ?? {},
+                parseConfiguredBoolean(nextSettings.agy_desktop_integration),
+              );
+              if (liveState ? nextDesktopIntegration !== liveState.desktopIntegration : true) {
+                restartRequired = true;
+              }
             }
             return { restartRequired };
           },

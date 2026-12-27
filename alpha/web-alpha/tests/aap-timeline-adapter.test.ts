@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import type { AapSnapshot, AapWatchEvent } from "@/lib/aap/web-client"
 import {
+  countLoadedTurns,
   createAapSessionBridgeState,
   globalItemSeq,
   mapAapSessionSummary,
@@ -873,5 +874,131 @@ describe("AAP v0.1 to TimelineStore adapter", () => {
     expect(store.snapshot().messages.find((m) => m.id === "th1")?.done).toBe(true)
     expect(store.snapshot().messages.find((m) => m.id === "th2")?.done).toBe(true)
     expect(store.snapshot().messages.find((m) => m.id === "t2")?.done).toBe(false)
+  })
+
+  it("maps task_notification notices to collapsible execute tool cards and uses per-item aap/created_at with turn.started_at fallback", () => {
+    const bridge = createAapSessionBridgeState()
+    const store = new TimelineStore()
+    const dev = { id: "dev_uuid_1", name: "Studio Mac" }
+
+    const snap = makeSnapshot()
+    snap.session.turn_count = 2
+    snap.turns = [
+      {
+        id: "turn_67",
+        seq: 67,
+        status: "completed",
+        started_at: "2026-12-25T10:00:00Z",
+        items: [
+          {
+            id: "u67",
+            seq: 0,
+            type: "user",
+            parts: [{ type: "text", text: "Build app" }],
+            ext: { "aap/created_at": "2026-12-25T10:00:00.500Z" },
+          },
+          {
+            id: "notif_ok",
+            seq: 1,
+            type: "notice",
+            kind: "task_notification",
+            title: "Build finished",
+            detail: "Completed (exit code 0)",
+            ext: {
+              "agy/exit_code": 0,
+              "agy/command": "yarn build",
+              "agy/source_item_id": "track:1986",
+              "aap/created_at": "2026-12-25T10:01:00Z",
+            },
+          },
+          {
+            id: "notif_fail",
+            seq: 2,
+            type: "notice",
+            kind: "task_notification",
+            title: "Dev server finished",
+            detail: "Exited with code 1",
+            ext: {
+              "agy/exit_code": 1,
+              "aap/created_at": "2026-12-25T10:02:00Z",
+            },
+          },
+          {
+            id: "notif_legacy",
+            seq: 3,
+            type: "notice",
+            kind: "task_notification",
+            title: "Legacy daemon finished",
+            detail: "line 1\nline 2\nraw terminal output from older connector",
+          },
+          {
+            id: "msg_legacy_ts",
+            seq: 4,
+            type: "message",
+            parts: [{ type: "text", text: "Done." }],
+          },
+        ],
+      },
+    ]
+
+    for (const ev of reduceAapWatchEventToUiEvents(bridge, { type: "snapshot", snapshot: snap }, dev)) {
+      store.apply(ev)
+    }
+
+    const state = store.snapshot()
+    expect(state.session?.device).toEqual({ id: "dev_uuid_1", name: "Studio Mac" })
+
+    const userMsg = state.messages.find((m) => m.id === "u67")
+    expect(userMsg?.created_at).toBe("2026-12-25T10:00:00.500Z")
+
+    const okMsg = state.messages.find((m) => m.id === "notif_ok")
+    expect(okMsg?.done).toBe(true)
+    expect(okMsg?.created_at).toBe("2026-12-25T10:01:00Z")
+    expect(okMsg?.role === "assistant" ? okMsg.parts[0] : null).toEqual({
+      type: "tool",
+      id: "notif_ok",
+      title: "Build finished",
+      kind: "execute",
+      status: "completed",
+      input: { command: "yarn build" },
+      output: { output: "Completed (exit code 0)", exitCode: 0 },
+    })
+
+    const failMsg = state.messages.find((m) => m.id === "notif_fail")
+    expect(failMsg?.done).toBe(true)
+    expect(failMsg?.created_at).toBe("2026-12-25T10:02:00Z")
+    expect(failMsg?.role === "assistant" ? failMsg.parts[0] : null).toEqual({
+      type: "tool",
+      id: "notif_fail",
+      title: "Dev server finished",
+      kind: "execute",
+      status: "failed",
+      output: { output: "Exited with code 1", exitCode: 1 },
+    })
+
+    const legacyNotif = state.messages.find((m) => m.id === "notif_legacy")
+    expect(legacyNotif?.done).toBe(true)
+    expect(legacyNotif?.created_at).toBe("2026-12-25T10:00:00Z")
+    expect(legacyNotif?.role === "assistant" ? legacyNotif.parts[0] : null).toEqual({
+      type: "tool",
+      id: "notif_legacy",
+      title: "Legacy daemon finished",
+      kind: "execute",
+      status: "completed",
+      output: { output: "line 1\nline 2\nraw terminal output from older connector" },
+    })
+
+    // Legacy item without aap/created_at falls back cleanly to turn.started_at.
+    const legacyReply = state.messages.find((m) => m.id === "msg_legacy_ts")
+    expect(legacyReply?.created_at).toBe("2026-12-25T10:00:00Z")
+
+    // countLoadedTurns deduplicates messages sharing turn_id and counts distinct loaded turns.
+    expect(countLoadedTurns(state.messages)).toBe(1)
+    const extraOlder: Parameters<typeof countLoadedTurns>[0] = [
+      { id: "h1", seq: 1, done: true, role: "user", turn_id: "history_0", created_at: "2026-12-25T09:00:00Z", parts: [{ type: "text", text: "hi" }] },
+      { id: "h2", seq: 2, done: true, role: "assistant", turn_id: "history_0", created_at: "2026-12-25T09:00:01Z", parts: [{ type: "text", text: "yo" }] },
+      { id: "h3", seq: 3, done: true, role: "user", turn_id: "history_2", created_at: "2026-12-25T09:01:00Z", parts: [{ type: "text", text: "next" }] },
+    ]
+    expect(countLoadedTurns([...extraOlder, ...state.messages])).toBe(3)
   })
 })

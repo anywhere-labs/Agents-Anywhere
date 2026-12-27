@@ -115,7 +115,7 @@ test(
     assert.deepEqual(agy.skillDirs, ["~/.gemini/skills"]);
     assert.deepEqual(
       agy.settingsSchema?.map((f) => f.key),
-      ["agy_transport", "agy_app_data_dir"],
+      ["agy_transport", "agy_desktop_integration", "agy_app_data_dir"],
     );
     assert.deepEqual(
       agy.actions?.map((a) => a.id),
@@ -165,7 +165,7 @@ test(
         process.exit(0);
       }
       if (args[0] === "plugin" && args[1] === "list") {
-        process.stdout.write(JSON.stringify([{ name: "agents-anywhere", enabled: true, version: "0.1.7" }]));
+        process.stdout.write(JSON.stringify([{ name: "agents-anywhere", enabled: true, version: "0.1.8" }]));
         process.exit(0);
       }
 
@@ -267,12 +267,18 @@ test(
       });
     }, 5_000);
 
-    // 4. Changing agy_transport MUST return restart_required: true
+    // 4. Changing agy_transport or agy_desktop_integration MUST return restart_required: true
     const transportChange = await client.updateAgentRuntime({
       agentId: "antigravity",
       settings: { agy_transport: "native" },
     });
     assert.equal(transportChange.restart_required, true);
+
+    const desktopToggleChange = await client.updateAgentRuntime({
+      agentId: "antigravity",
+      settings: { agy_desktop_integration: true },
+    });
+    assert.equal(desktopToggleChange.restart_required, true);
 
     // 5. signOutAgent invokes live AAP authenticate({ method_id: "logout" }) -> JSON-RPC auth/logout
     const signedOut = await client.signOutAgent("antigravity", {
@@ -286,10 +292,10 @@ test(
       .map((l) => JSON.parse(l) as { event?: string });
     assert.ok(events.some((e) => e.event === "auth_logout"), "expected live ACP auth/logout call");
 
-    // 6. getAddonStatus reports Antigravity Sidecar status cleanly
+    // 6. getAddonStatus reports Antigravity Sidecar 0.1.8 & desktop_integration_enabled status cleanly
     const addonStatus = await client.getAddonStatus("antigravity", {
       env: { HOME: fakeHome, USERPROFILE: fakeHome, AGY_GEMINI_DIR: path.join(fakeHome, ".gemini") },
-      settings: { agy_transport: "native", command: fakeAgy },
+      settings: { agy_transport: "native", agy_desktop_integration: true, command: fakeAgy },
     });
     assert.ok(addonStatus, "expected non-null addon status for antigravity");
     const rowByKey = new Map(addonStatus.rows.map((r) => [r.key, r.value]));
@@ -297,12 +303,24 @@ test(
       default: "Native Connect RPC",
       i18n: { "zh-CN": "原生 Connect RPC" },
     });
+    assert.deepEqual(rowByKey.get("desktop_integration_enabled"), {
+      default: "Enabled",
+      i18n: { "zh-CN": "已启用" },
+    });
     assert.deepEqual(rowByKey.get("plugin_state"), {
       default: "Installed",
       i18n: { "zh-CN": "已安装" },
     });
     assert.equal(addonStatus.raw?.transport, "native");
+    assert.equal(addonStatus.raw?.desktop_integration_enabled, true);
     assert.equal(addonStatus.raw?.plugin_state, "installed");
+    assert.equal(addonStatus.raw?.expected_plugin_version, "0.1.8");
+
+    const addonStatusDefaultOff = await client.getAddonStatus("antigravity", {
+      env: { HOME: fakeHome, USERPROFILE: fakeHome, AGY_GEMINI_DIR: path.join(fakeHome, ".gemini") },
+      settings: { agy_transport: "native", command: fakeAgy },
+    });
+    assert.equal(addonStatusDefaultOff?.raw?.desktop_integration_enabled, false);
 
     // 7. prepareAgentUpdate marks stopRunning: true (for stagedBinary swap)
     const beforeUpd = await client.prepareAgentUpdate("antigravity", { platform: "macos" });
