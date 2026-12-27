@@ -10,9 +10,10 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+from aa_control.core.chat_models import ERR_ARTIFACT_NOT_FOUND
 from aa_control.core.config import S3ObjectStoreConfig
 from aa_control.core.drive import presign_s3_url, sign_s3_request_headers
-from aa_control.core.errors import UpstreamUnavailableError
+from aa_control.core.errors import ConflictError, NotFoundError, UpstreamUnavailableError
 from aa_control.core.models import PresignedHttpTarget
 
 
@@ -226,7 +227,8 @@ class S3ObjectStore:
         end = offset + length - 1
         extra = {"Range": f"bytes={offset}-{end}"}
         if etag:
-            extra["If-Match"] = f'"{etag}"'
+            clean_etag = etag.strip().removeprefix("W/").strip().strip('"')
+            extra["If-Match"] = f'"{clean_etag}"'
         url, headers = sign_s3_request_headers(
             method="GET",
             endpoint=self._config.endpoint,
@@ -238,10 +240,16 @@ class S3ObjectStore:
             path_style=self._config.path_style,
             extra_headers=extra,
         )
+        # Transport negotiation stays outside the SigV4 signed headers.
+        headers["Accept-Encoding"] = "identity"
         try:
             async with self._http.stream(
                 "GET", url, headers=headers, follow_redirects=False
             ) as resp:
+                if resp.status_code == 404:
+                    raise NotFoundError("artifact unavailable", code=ERR_ARTIFACT_NOT_FOUND)
+                if resp.status_code == 412:
+                    raise ConflictError("Drive file changed")
                 if (
                     resp.status_code != 206
                     or resp.headers.get("content-range") != f"bytes {offset}-{end}/{total}"

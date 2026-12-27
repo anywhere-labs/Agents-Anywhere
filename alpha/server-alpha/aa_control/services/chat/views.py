@@ -344,14 +344,22 @@ class Views:
                 kind, change = await receive(heartbeat_seconds)
 
     async def watch_room(self, user_id, room_id, max_events=50, heartbeat_seconds=15):
+        async def window():
+            frame = await self.snapshot(user_id, room_id, max_events)
+            # Each replacement snapshot establishes a new contiguous history window.
+            events = frame.snapshot.events
+            return frame, events[0].seq if events else 0
+
         async with self.ctx.bus.subscribe(user_id) as receive:
-            yield await self.snapshot(user_id, room_id, max_events)
+            frame, floor_seq = await window()
+            yield frame
             while True:
                 kind, ch = await receive(heartbeat_seconds)
                 if kind == "closed":
                     return
                 if kind == "resync":
-                    yield await self.snapshot(user_id, room_id, max_events)
+                    frame, floor_seq = await window()
+                    yield frame
                     continue
                 if ch and ch.room_id != room_id:
                     continue
@@ -387,6 +395,8 @@ class Views:
                                 )
                         for eid in ch.events:
                             if e := await tx.events.get(room_id, eid):
+                                if e.seq < floor_seq:
+                                    continue  # Older edits arrive via list_events, never as a gap.
                                 frames.append(
                                     m.RoomWatchFrame(type="event_upsert", event=v.event(e))
                                 )
@@ -405,4 +415,5 @@ class Views:
                 for frame in frames:
                     yield frame
                 if ch and ch.acl:
-                    yield await self.snapshot(user_id, room_id, max_events)
+                    frame, floor_seq = await window()
+                    yield frame

@@ -133,7 +133,7 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 ### `publish_group_artifact` (`sessions:write`, Cloud MCP)
 - Run `orches group artifact push <group> --kind <kind> [--title T] [--summary TEXT] [--as HANDLE] [--client-artifact-id KEY] [--no-message] [--json]`. Use `orches-alpha` on Alpha.
 - Pass `room_id`, `kind`, and `client_artifact_id` to MCP. Optional fields are `title`, `summary`, `as_handle`, and `post_message` (defaults to true). Reuse the key for retries. Returns `{ artifact, event?, deduplicated }`.
-- For `github_pr` and `github_issue`, use `--url` to infer `repo` and `number`, or pass `--repo org/repo --number 42`. Add `--state` if known. For `git_branch`, provide `--repo` and `--branch`, optionally `--commit-sha` and `--url`. For `link`, provide an HTTP(S) URL.
+- For `github_pr` and `github_issue`, use `--url` to infer `repo` and `number`, or pass `--repo org/repo --number 42`. GitHub cards require HTTPS on `github.com` or `www.github.com`. Use `--kind link` for GitHub Enterprise and self-hosted Git URLs. Add `--state` to GitHub cards if known. For `git_branch`, provide `--repo` and `--branch`, optionally `--commit-sha` and `--url`. For `link`, provide an HTTP(S) URL.
 - For `drive_file`, use `--drive-file` with the `file.id` from `save_to_drive` (MCP field `drive_file_id`). Only share your own unencrypted transfers intended for every current and future member.
 
 ### `list_group_artifacts` (`sessions:read`, Cloud MCP)
@@ -161,11 +161,13 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 - **Returns**: `{ device_id, path, size_bytes, mtime, sha256 }`.
 
 ### `list_drive_files` (`devices:read`, read-only, Cloud MCP)
+- The default table shows each file’s `drv_…` in the `ID` column. Pass that ID to `group artifact push <group> --kind drive_file --drive-file <id>`.
 - **CLI**: `orches drive ls [folder] [--query Q] [--limit N] [--offset N]`
 - **Inputs**: `folder?` (default `"/"`), `query?`, `limit?` (1–200, default 50), `offset?` (default 0).
 - **Returns**: `{ path, ref, folders, files: [{ id, name, path, ref, filename, mime_type, size_bytes, source_device_id, created_at, expires_at }], total_files, offset, limit, has_more, next_offset?, quota }`.
 
 ### `save_to_drive` (`sessions:write`, Cloud MCP)
+- Default output includes the Cloud Drive reference and `file.id` in parentheses. Use the `drv_…` ID for `--drive-file`.
 - **CLI**: `orches drive save <device_id> <file_path> [--folder DIR] [--filename NAME] [--on-conflict rename|replace|fail]`
 - **Inputs**: `device_id`, `file_path`, `drive_folder?`, `filename?`, `on_conflict?` (`"rename" | "replace" | "fail"`, default `"rename"`).
 - **Returns**: `{ device_id, source_path, file: { id, name, path, ref, filename, mime_type, size_bytes, sha256, expires_at } }`. Streams directly from Connector to Cloud Drive object storage.

@@ -9,6 +9,7 @@
 3. `update_participant(room_id,participant_id,display_name?,handle?,expected_roster_version?)` 修改群内昵称或别名。昵称去首尾空白，1–32 个 Unicode 码点，允许同名。CLI 别名在活跃成员中唯一，格式为 `^[a-z0-9][a-z0-9_-]{0,31}$`，缺省从短词或 a1、a2 分配。发生 `roster_conflict` 时刷新成员。提及使用 `{"type":"mention","mention":{"participant_id":"pt_…"}}`，服务端回填昵称和别名，旧消息不跟着改名。普通 RPC 文本里的 @ 无派发语义。
 4. 邀请预览返回 `full_history=true` 和 `eligibility`。Sync PIN 阻止入群时仍返回群信息和 `{allowed:false,reason:"sync_pin_enabled"}`，接受邀请时仍会拒绝。受邀邮箱不匹配返回 `aa.chat.v1.invite_email_mismatch`，过期或撤销返回 `aa.chat.v1.invite_invalid`。新成员可查看入群前全部群消息及已确认的公开转发。已读游标只参与未读计数。通过 `list_events(before_seq?|after_seq?,limit?)` 互斥地向前或向后翻页，最多 200 条，结果升序。
 5. `watch_room`、`watch_rooms` 先发快照，后续按实体 ID 替换。重连或溢出后重建快照。历史分页与实时流合并时，按 `activity_revision`、回执和审批的 `version` 拒绝过期状态。权限变化后清除本地私有预览、审批和旧页缓存。Redis 仅向逐用户通道发布变更 ID，各读取路径按当前权限投影。
+6. 保持历史窗口连续。每次收到快照，按其中最早的消息或事件序号重设窗口下界。若 `has_more_before=true`，且 `event_upsert` 的 ID 尚未加载、`seq < min_loaded_seq`，丢弃该帧。只有主动调用 `list_events(before_seq=min_loaded_seq)` 才能向前扩展窗口。已加载事件仍按 ID 更新。
 
 ## 可见性与执行
 
@@ -33,7 +34,7 @@
 | `archive_artifact(room_id, artifact_id)` | 提交账号或群主可归档。返回与发布相同的结构，重复归档和重试原发布都不会恢复已归档项。保留原消息，更新 `archived_at` 并禁用打开入口，不删除云盘原件。 |
 | `read_artifact_chunk(room_id, artifact_id, offset=0, limit=524288)` | 返回 `{offset, size_bytes, data_base64, next_offset?}`。以字节为单位，每次最多 1 MiB。逐块解码并写入，按 `next_offset` 继续，缺失或为空表示结束。失败时停止下载并清除不完整文件。 |
 
-`artifact` 入参使用 `ArtifactInput`。共用字段为 `kind`、可选的 `title`（最多 256 字符）和 `summary`（最多 2000 字符）。返回的 `Artifact` 还包括 `artifact_id`、`room_id`、`producer_participant_id`、`producer_display_name`、`source_event_seq?`、`created_at` 和 `archived_at?`。所有链接仅允许 HTTP(S)，禁止内嵌账号密码。服务端不访问链接，仓库状态由提交者填写。
+`artifact` 入参使用 `ArtifactInput`。共用字段为 `kind`、可选的 `title`（最多 256 字符）和 `summary`（最多 2000 字符）。返回的 `Artifact` 还包括 `artifact_id`、`room_id`、`producer_participant_id`、`producer_display_name`、`source_event_seq?`、`created_at` 和 `archived_at?`。所有链接仅允许 HTTP(S)，禁止内嵌账号密码。`github_pr` 和 `github_issue` 卡片仅接受 `github.com` 或 `www.github.com` 的 HTTPS 地址。GitHub Enterprise 和自建 Git 的外部链接请用 `link`。服务端不访问链接，仓库状态由提交者填写。
 
 | kind | 其他字段 |
 | --- | --- |
@@ -46,9 +47,9 @@
 ### 消息与侧栏
 
 - 默认在同一事务中写入一条普通消息。收到 `event_upsert` 时用 `event.message.artifact` 绘制一个气泡，`parts` 中的标题和说明供旧端回退，避免重复渲染。群内展示的署名取发布时快照。说明中的 @ 不派发任务。若需回应投递，仍用 `group post` 关联回执。
-- `post_message=false` 仅加入侧栏，不产生消息序号。发布和归档都会让 `watch_room` 发出带 `artifacts_changed=true` 的 `room_upsert`。首次打开、收到此标记和重连快照时刷新列表。归档后还会推送原消息的 `event_upsert`，按 ID 覆盖，迟到的旧数据不能清空 `archived_at`。
+- `post_message=false` 仅加入侧栏，不产生消息序号。发布和归档都会让 `watch_room` 发出带 `artifacts_changed=true` 的 `room_upsert`。首次打开、收到此标记和重连快照时刷新列表。归档时仅在原消息位于订阅窗口内时推送 `event_upsert`，按 ID 覆盖，迟到的旧数据不能清空 `archived_at`。窗口外的旧消息在翻页时读取最新归档态，侧栏照常刷新。
 - 云盘仅接受提交账号拥有、上传完成、未过期、未加密的临时中转文件。以 Agent 身份发布仍检查设备权限与 MCP 授权范围，共享设备不授予设备主人的云盘权限。群成员下载只传群 ID 和交付物 ID，服务端在每块读取前后复核双方有效成员身份、账号状态、同步 PIN、归档状态、文件所有权和可用性。未签发公开链接。归档、撤权或删除后无法继续读取，已保存的副本无法撤回。
-- 原文件无法发布时返回 `aa.chat.v1.artifact_file_unavailable`。交付物已归档、不可见或原件失效时，下载返回 `aa.chat.v1.artifact_not_found`。遇到旧服务器缺少方法时隐藏交付物操作，禁止降级成公开分享。
+- 原文件无法发布时返回 `aa.chat.v1.artifact_file_unavailable`。交付物已归档、不可见或原件失效时，下载返回 `aa.chat.v1.artifact_not_found`。对象存储返回 404 时同样视为交付物不可用，412 表示原文件已改变（`conflict`），均应停止下载。遇到旧服务器缺少方法时隐藏交付物操作，禁止降级成公开分享。
 - Alpha 命令示例为 `orches-alpha group artifact push g1 --as coder --kind github_pr --url https://github.com/org/repo/pull/42 --title "修复导出"` 和 `orches-alpha group artifact list g1 --kind drive_file`。仅放入侧栏时加 `--no-message`。Cloud MCP 对应 `publish_group_artifact` 和 `list_group_artifacts`，前者将 `ArtifactInput` 字段平铺到工具参数。
 
 ## 部署和验证

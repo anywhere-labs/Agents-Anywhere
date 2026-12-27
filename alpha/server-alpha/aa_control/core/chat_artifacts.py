@@ -58,6 +58,10 @@ def normalize_artifact(raw: ArtifactInput) -> ArtifactInput:
     if a.kind.startswith("github_"):
         route = "pull" if a.kind == "github_pr" else "issues"
         if url:
+            if url.scheme != "https" or not re.fullmatch(
+                r"(?:www\.)?github\.com(?::443)?", url.netloc, re.ASCII | re.IGNORECASE
+            ):
+                raise ValidationError("Use an HTTPS github.com URL or publish as link")
             path = re.fullmatch(rf"/([^/]+/[^/]+)/{route}/([1-9][0-9]{{0,9}})/?", url.path)
             if (
                 not path

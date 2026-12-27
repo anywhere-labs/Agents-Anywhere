@@ -241,12 +241,14 @@ async def execute_mcp_group_tool(
         raise ValidationError("room_id is required")
 
     if tool_name in {"publish_group_artifact", "list_group_artifacts"}:
+        model = _Publish if tool_name == "publish_group_artifact" else _List
         try:
-            req = (_Publish if tool_name == "publish_group_artifact" else _List).model_validate(
-                arguments
-            )
+            req = model.model_validate(arguments)
         except ModelError as exc:
-            raise ValidationError("invalid group artifact parameters") from exc
+            error = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+            # Extra field names can be caller-controlled secrets, too.
+            field = next((key for key in error["loc"] if key in model.model_fields), "arguments")
+            raise ValidationError(f"Invalid {field}. {error['msg']}") from None
         if isinstance(req, _Publish):
             data = ArtifactInput.model_validate(
                 req.model_dump(include=set(ArtifactInput.model_fields))

@@ -525,21 +525,22 @@ export function formatDriveList(data: unknown, style: FormatStyle): string {
   const rows: string[][] = [];
   for (const folder of folders) {
     const fObj = typeof folder === "string" ? { name: folder, path: folder } : asObj(folder);
-    rows.push([paint.cyan("dir", style), "-", "-", paint.bold(`${String(fObj.name ?? fObj.path)}/`, style), String(fObj.ref ?? fObj.path ?? "")]);
+    rows.push([paint.cyan("dir", style), "-", "-", "-", paint.bold(`${String(fObj.name ?? fObj.path)}/`, style), String(fObj.ref ?? fObj.path ?? "")]);
   }
   for (const f of files) {
     rows.push([
       paint.dim("file", style),
+      String(f.id ?? "-"),
       formatBytes(typeof f.size_bytes === "number" ? f.size_bytes : undefined),
       formatShortTime(f.created_at),
       String(f.name ?? f.filename ?? ""),
-      paint.dim(String(f.ref ?? f.path ?? f.id ?? ""), style),
+      paint.dim(String(f.ref ?? f.path ?? ""), style),
     ]);
   }
   if (rows.length === 0) {
     return `${paint.dim(`Cloud Drive folder '${String(rec.path ?? "/")}' is empty.`, style)}\n`;
   }
-  let out = formatTable(["TYPE", "SIZE", "CREATED", "NAME", "REF"], rows, style);
+  let out = formatTable(["TYPE", "ID", "SIZE", "CREATED", "NAME", "REF"], rows, style);
   if (rec.has_more && typeof rec.next_offset === "number") {
     out += paint.dim(`More files available: rerun with --offset ${rec.next_offset}\n`, style);
   }

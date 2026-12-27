@@ -291,7 +291,8 @@ export async function handleDriveCommand(ctx: OrchesCommandContext): Promise<num
     if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
     else {
       const fileObj = asRecord(asRecord(res.data).file);
-      stdout.write(`Saved to Cloud Drive: ${paint.cyan(String(fileObj.ref ?? fileObj.path ?? "(ok)"), style)}\n`);
+      const id = fileObj.id ? ` (id: ${String(fileObj.id)})` : "";
+      stdout.write(`Saved to Cloud Drive: ${paint.cyan(String(fileObj.ref ?? fileObj.path ?? "(ok)"), style)}${id}\n`);
     }
     return EXIT_OK;
   }

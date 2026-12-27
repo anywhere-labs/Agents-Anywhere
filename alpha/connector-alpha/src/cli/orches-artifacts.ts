@@ -1,16 +1,29 @@
 /** CLI adapter for the cloud-only group artifact tools. */
 import { asRecord, lastVal, OrchesUsageError, parseIntFlag, resolveIdempotencyKeyFlags, type ParsedOrchesArgs } from "./orches-args.js";
 
-const kinds = ["drive_file", "github_pr", "github_issue", "git_branch", "link"];
+const flagsByKind = new Map<string, readonly string[]>([
+  ["drive_file", ["drive-file"]],
+  ["github_pr", ["url", "repo", "number", "state"]],
+  ["github_issue", ["url", "repo", "number", "state"]],
+  ["git_branch", ["url", "repo", "branch", "commit-sha"]],
+  ["link", ["url"]],
+]);
+const referenceFlags = new Set([...flagsByKind.values()].flat());
 
 export function artifactArgs(parsed: ParsedOrchesArgs, push: boolean) {
   const value = (name: string) => lastVal(parsed, name)?.trim();
   const kind = value("kind");
-  if ((push || kind !== undefined) && !kinds.includes(kind ?? "")) {
-    throw new OrchesUsageError(`Expected --kind ${kinds.join("|")}`);
+  if ((push || kind !== undefined) && !flagsByKind.has(kind ?? "")) {
+    throw new OrchesUsageError(`Expected --kind ${[...flagsByKind.keys()].join("|")}`);
   }
   const args: Record<string, unknown> = {};
   if (kind) args.kind = kind;
+  const allowed = push && kind ? flagsByKind.get(kind) : undefined;
+  for (const name of referenceFlags) {
+    if (parsed.values.has(name) && !allowed?.includes(name)) {
+      throw new OrchesUsageError(`--${name} is not valid for ${push ? "--kind " + kind : "artifact list"}`);
+    }
+  }
   if (!push) {
     if (value("cursor")) args.cursor = value("cursor");
     const limit = parseIntFlag(value("limit"), "--limit", 1, 100);
@@ -18,7 +31,8 @@ export function artifactArgs(parsed: ParsedOrchesArgs, push: boolean) {
     return args;
   }
 
-  for (const name of ["title", "summary", "url", "repo", "state", "branch", "commit-sha", "drive-file"]) {
+  for (const name of ["title", "summary", ...referenceFlags]) {
+    if (name === "number") continue;
     const raw = value(name);
     if (raw !== undefined) args[name === "drive-file" ? "drive_file_id" : name.replace("-", "_")] = raw;
   }
@@ -34,6 +48,9 @@ export function artifactArgs(parsed: ParsedOrchesArgs, push: boolean) {
   if (number !== undefined) args.number = number;
   if (kind === "github_pr" || kind === "github_issue") {
     if (url) {
+      if (!/^https:\/\/(?:www\.)?github\.com(?::443)?\//i.test(String(args.url))) {
+        throw new OrchesUsageError("Use an HTTPS github.com URL or publish with --kind link");
+      }
       const match = /^\/([^/]+\/[^/]+)\/(pull|issues)\/([1-9][0-9]*)\/?$/u.exec(url.pathname);
       if (!match || match[2] !== (kind === "github_pr" ? "pull" : "issues") ||
           (args.repo && value("repo")?.toLowerCase() !== match[1]!.toLowerCase()) ||

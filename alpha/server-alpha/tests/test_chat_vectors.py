@@ -123,6 +123,9 @@ def reduce_room_state(state: RoomState, frame: RoomWatchFrame) -> RoomState:
         state.participants.pop(frame.participant_id, None)
     elif frame.type == "event_upsert" and frame.event is not None:
         old = state.events.get(frame.event.id)
+        if state.has_more_before and old is None and state.events:
+            if frame.event.seq < min(e.seq for e in state.events.values()):
+                return state  # Only list_events may extend a partial window backwards.
         if old and old.interaction and frame.event.interaction and old.interaction.version > frame.event.interaction.version:
             return state
         if old and old.message and old.message.artifact and old.message.artifact.archived_at:

@@ -420,6 +420,11 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
       return;
     }
 
+    if (name === "save_to_drive" || name === "list_drive_files") {
+      const file = { id: "drv_report_1234567890", name: "report.pdf", ref: "drive:/report.pdf" };
+      ok(name === "save_to_drive" ? { file } : { folders: ["/drafts"], files: [file] });
+      return;
+    }
     if (name === "publish_group_artifact") {
       ok({ artifact: { ...args, artifact_id: "art_123" }, deduplicated: false });
       return;
@@ -471,6 +476,24 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   assert.equal(lsArchParsed.data.rooms[1]?.handle, "g2");
   assert.deepEqual(toolCalls.at(-1)?.args, { include_archived: true });
 
+  await t.test("default Drive output supplies the exact file ID for group artifact push", async () => {
+    const saved = createMemoryIo();
+    const device = "11111111-2222-3333-4444-555555555555";
+    assert.equal(await runOrchesCli([...baseArgs, "drive", "save", device, "report.pdf"], saved), 0, saved.err());
+    assert.match(saved.out(), /Saved to Cloud Drive: drive:\/report.pdf/);
+    const id = saved.out().match(/\(id: (drv_\w+)\)/u)?.[1];
+    assert.equal(id, "drv_report_1234567890");
+    const listed = createMemoryIo();
+    assert.equal(await runOrchesCli([...baseArgs, "drive", "ls"], listed), 0, listed.err());
+    assert.match(listed.out(), /TYPE\s+ID\s+SIZE/);
+    assert.match(listed.out(), /dir\s+-\s+-\s+-\s+\/drafts\//);
+    assert.match(listed.out(), /file\s+drv_report_1234567890\s/);
+    const posted = createMemoryIo();
+    assert.equal(await runOrchesCli([...baseArgs, "group", "artifact", "push", "g1",
+      "--kind", "drive_file", "--drive-file", id], posted), 0, posted.err());
+    assert.equal(toolCalls.at(-1)?.args.drive_file_id, id);
+  });
+
   await t.test("group artifact push and list use Cloud MCP, explicit group and stable retry keys", async () => {
     const args = [...baseArgs, "group", "artifact"];
     const push = [...args, "push", "g1"];
@@ -502,9 +525,27 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     const branch = createMemoryIo();
     assert.equal(await runOrchesCli([...push, "--kind", "git_branch", "--repo", "a/b", "--branch", "feat/chat", "--commit-sha", "123abcd"], branch), 0, branch.err());
     assert.equal(toolCalls.at(-1)?.args.commit_sha, "123abcd");
+    const www = createMemoryIo();
+    assert.equal(await runOrchesCli([...push, "--kind", "github_issue", "--url",
+      "https://www.github.com/Org/Repo/issues/9"], www), 0, www.err());
+    assert.equal(toolCalls.at(-1)?.args.number, 9);
+    const enterprise = createMemoryIo();
+    assert.equal(await runOrchesCli([...push, "--kind", "link", "--url",
+      "https://git.example.org/org/repo/pull/42"], enterprise), 0, enterprise.err());
+    assert.equal(toolCalls.at(-1)?.args.kind, "link");
     const before = toolCalls.length;
     for (const bad of [
       ["--kind", "link", "--url", "javascript:alert(1)"],
+      ["--kind", "link", "--url", url, "--repo", "a/b"],
+      ["--kind", "github_pr", "--url", "https://evil.example/a/b/pull/42"],
+      ["--kind", "github_pr", "--url", "http://github.com/a/b/pull/42"],
+      ["--kind", "github_issue", "--url", "https://github.com.evil.example/a/b/issues/42"],
+      ["--kind", "github_issue", "--url", "https://github.com:8080/a/b/issues/42"],
+      ["--kind", "github_issue", "--repo", "a/b", "--number", "4", "--branch", "dev"],
+      ["--kind", "git_branch", "--repo", "a/b", "--branch", "main", "--number", "4"],
+      ["--kind", "drive_file", "--drive-file", "drv_x", "--url", url],
+      ["--kind", "drive_file", "--drive-file", "drv_x", "--commit-sha", "abc1234"],
+      ["--kind", "link", "--url", url, "--state", "merged"],
       ["--kind", "github_issue", "--url", url],
       ["--kind", "github_pr", "--url", url, "--repo", "a/b"],
       ["--kind", "github_pr", "--url", url, "--number", "22"],

@@ -80,6 +80,8 @@ class Artifacts:
             if item.kind == "drive_file":
                 # Device collaboration never grants access to the device owner's personal Drive.
                 file = await tx.artifacts.owned_file(uid, item.drive_file_id)
+                # The file lock can wait. Recheck the publisher even for a human without a device.
+                await tx.pin(uid)
                 item.filename = safe_drive_name(file.filename or file.path, "file")
                 item.size_bytes, item.mime_type = file.size_bytes, file.mime_type
                 item.title = item.title or item.filename
