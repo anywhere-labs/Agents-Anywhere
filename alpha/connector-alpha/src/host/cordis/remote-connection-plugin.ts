@@ -34,7 +34,10 @@ import "./host-lifecycle.js";
 import "./infra-plugin.js";
 import "./local-mcp-coordinator-plugin.js";
 import "./local-mesh-plugin.js";
-import { RemoteMeshService } from "./remote-mesh-plugin.js";
+import {
+  ChatActivityReporterPlugin,
+  RemoteMeshService,
+} from "./remote-mesh-plugin.js";
 import "./rpc-services-plugin.js";
 import "./telemetry-plugin.js";
 
@@ -87,6 +90,14 @@ export class RemoteConnectionService extends Service {
   }
 
   [Service.init](): Disposable<Promise<void>> {
+    this.ctx.use(ChatActivityReporterPlugin, {
+      onPermissionDeniedRefresh: (failedToken) =>
+        this.refreshForPermissionDenied(failedToken),
+      log: (level, message) => {
+        if (level === "debug") this.ctx.storage.logStore.log("debug", "chat", message);
+        else this.ctx.hostLifecycle.log(level, message);
+      },
+    });
     return async () => {
       if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -118,6 +129,30 @@ export class RemoteConnectionService extends Service {
 
   clearRouterToken(): void {
     this.routerToken = null;
+  }
+
+  /**
+   * 1-shot forced Router Token refresh & reconnect when a newly deployed server scope
+   * (e.g. `aa.chat.v1.Chat`) rejects an older cached device Router Token with `PermissionDeniedError`.
+   */
+  async refreshForPermissionDenied(failedToken: string): Promise<boolean> {
+    return this.ctx.hostLifecycle.exclusive(async () => {
+      if (this.ctx.hostLifecycle.isStopping) return false;
+      const profile = this.ctx.account.activeProfile();
+      const binding = profile?.binding;
+      if (!profile?.auth || !binding?.enrollOnline || !this.remoteService) return false;
+      if (failedToken && this.routerToken && this.routerToken.token !== failedToken) {
+        // Another path already rotated the router token.
+        return true;
+      }
+      this.routerToken = null;
+      try {
+        await this.connectInternal(true);
+        return this.isConnected;
+      } catch {
+        return false;
+      }
+    });
   }
 
   reportDriveUploadProgress(event: {

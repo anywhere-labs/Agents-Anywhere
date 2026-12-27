@@ -39,6 +39,10 @@ import {
   type OrchesResolveOptions,
   type OrchesTransportPreference,
 } from "./orches-client.js";
+import {
+  CLOUD_ONLY_GROUP_MCP_TOOLS,
+  handleGroupCommand,
+} from "./orches-cmd-group.js";
 import { handleSessionsCommand, type OrchesCommandContext } from "./orches-cmd-sessions.js";
 import {
   handleDriveCommand,
@@ -137,9 +141,24 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
   }
 
   const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env, { channel });
+  const isGroupCommand = command === "group" || command === "groups";
+  const isCloudOnlyCall =
+    command === "call" && rest[0] !== undefined && CLOUD_ONLY_GROUP_MCP_TOOLS.has(rest[0]);
+  if ((isGroupCommand || isCloudOnlyCall) && parsed.booleans.has("local")) {
+    return emitError(
+      new OrchesUsageError(
+        "Group collaboration commands require Cloud MCP and cannot run in --local mode.",
+        "Drop --local and sign in with 'orches login'.",
+      ),
+      isJson,
+      stdout,
+      stderr,
+      style,
+    );
+  }
   const preference: OrchesTransportPreference | undefined = parsed.booleans.has("local")
     ? "local"
-    : parsed.booleans.has("cloud")
+    : parsed.booleans.has("cloud") || isGroupCommand || isCloudOnlyCall
       ? "cloud"
       : undefined;
   const scopesRaw = lastVal(parsed, "scopes");
@@ -326,6 +345,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
       client,
       resolver,
       dataDir,
+      env,
       stdin,
       stdout,
       stderr,
@@ -446,6 +466,9 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
       case "sessions":
         return await handleSessionsCommand(cmdCtx);
+      case "group":
+      case "groups":
+        return await handleGroupCommand(cmdCtx);
       case "files":
         return await handleFilesCommand(cmdCtx);
       case "drive":

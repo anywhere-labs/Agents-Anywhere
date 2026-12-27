@@ -112,6 +112,15 @@ export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<stri
 ]);
 
 /**
+ * Minimal `aap.v1.Sessions` methods permitted for authenticated control-plane `aa.chat.v1` group
+ * routing (`aa-via: "chat"`) in normal mode without requiring full `allowCloudMcp` exposure.
+ * Strictly forbidden in `encrypted` mode (which always requires a sealed Noise_IK peer tunnel).
+ */
+export const CHAT_DIRECT_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_snapshot", "send", "interrupt", "interact"])],
+]);
+
+/**
  * Exact collaborator method-level allowlist enforced by Connector `DeviceGate` in BOTH `normal`
  * and `encrypted` modes (mirrors `server-v3` `COLLABORATOR_TUNNEL_SERVICE_METHODS` 1:1).
  * `aa.v3.Logs` is intentionally omitted (owner-only).
@@ -588,8 +597,13 @@ export class DeviceGate {
       };
     }
 
-    if (ctx.tokenPrincipal?.startsWith("mcp:") || ctx.metadata["aa-caller"] === "mcp") {
-      const principal = ctx.tokenPrincipal ?? "mcp";
+    if (
+      ctx.tokenPrincipal?.startsWith("mcp:") ||
+      ctx.metadata["aa-caller"] === "mcp" ||
+      ctx.metadata["aa-via"] === "chat"
+    ) {
+      const principal =
+        ctx.tokenPrincipal ?? (ctx.metadata["aa-via"] === "chat" ? "chat" : "mcp");
       const clientPlatform = declaredPlatform ?? "mcp";
       return {
         surface: "remote",
@@ -1019,6 +1033,17 @@ export class DeviceGate {
           }
 
           if (DIRECT_CALL_FORBIDDEN_SERVICES.has(ctx.service)) {
+            throw mcpForbiddenError(ctx.service);
+          }
+
+          // Server-side `aa.chat.v1` group routing (`aa-via: "chat"`) is strictly scoped to
+          // 4 minimal `aap.v1.Sessions` methods in normal mode, independent of `allowCloudMcp`.
+          const isChatDirectCall =
+            !ctx.tokenPrincipal?.startsWith("mcp:") && ctx.metadata["aa-via"] === "chat";
+          if (isChatDirectCall) {
+            if (CHAT_DIRECT_ALLOWED_METHODS.get(ctx.service)?.has(ctx.method)) {
+              return next();
+            }
             throw mcpForbiddenError(ctx.service);
           }
 

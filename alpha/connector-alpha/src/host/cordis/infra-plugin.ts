@@ -227,6 +227,9 @@ export class AgentHubService extends Service {
       onSessionNotification: (event) => {
         ctx.hostBus.emit("session:notification", event);
       },
+      onSessionSendAccepted: (event) => {
+        ctx.hostBus.emit("session:send_accepted", event);
+      },
       onProjectsChanged: () => {
         ctx.hostBus.emit("device:projects_changed");
         ctx.hostBus.emit("projects:changed");

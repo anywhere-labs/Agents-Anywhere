@@ -1,0 +1,1056 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import type { AapHandler } from "@anywhere-labs/aap";
+import {
+  MeshCallError,
+  MethodNotFoundError,
+  PermissionDeniedError,
+  type E2EPeer,
+  type Mesh,
+  type RpcContext,
+  type RpcLogger,
+  type Tunnel,
+} from "meshcall";
+
+import { runOrchesCli } from "../src/cli/orches-cli.js";
+import { EXIT_ORCHES_AUTH } from "../src/cli/orches-client.js";
+import {
+  CHAT_SERVICE_NAME,
+  ChatActivityReporter,
+  type ChatActivityContext,
+  type SessionSendAcceptedEvent,
+} from "../src/host/chat-activity-reporter.js";
+import {
+  AAP_MESHCALL_AGENTS_SERVICE,
+  AAP_MESHCALL_SESSIONS_SERVICE,
+} from "../src/contracts/timeline-types.js";
+import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { LOCAL_MCP_DISCOVERY_FILE } from "../src/runtime/mcp/local-mcp-server.js";
+import { DeviceGate } from "../src/security/device-gate.js";
+import { CacheDb } from "../src/storage/cache-db.js";
+import { StateDb } from "../src/storage/state-db.js";
+
+function createMemoryIo(inputText = "", env: NodeJS.ProcessEnv = {}) {
+  let stdoutText = "";
+  let stderrText = "";
+  const stdin = new PassThrough();
+  if (inputText) stdin.end(inputText);
+  else stdin.end();
+  return {
+    stdout: {
+      write(chunk: string | Uint8Array) {
+        stdoutText += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      },
+    },
+    stderr: {
+      write(chunk: string | Uint8Array) {
+        stderrText += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+        return true;
+      },
+    },
+    stdin,
+    isTTY: false,
+    env,
+    out: () => stdoutText,
+    err: () => stderrText,
+  };
+}
+
+function makeFakeLogger(): RpcLogger {
+  const logger: RpcLogger = {
+    debug: () => undefined,
+    info: () => undefined,
+    warning: () => undefined,
+    error: () => undefined,
+    log: () => undefined,
+    bind: () => logger,
+  };
+  return logger;
+}
+
+function makeMockCtx(overrides: {
+  service: string;
+  method: string;
+  tunnel?: Tunnel | null;
+  e2e?: E2EPeer | null;
+  tokenPrincipal?: string | null;
+  metadata?: Record<string, string>;
+}): RpcContext {
+  const controller = new AbortController();
+  const trailers: Record<string, string> = {};
+  return {
+    signal: controller.signal,
+    deadlineMs: null,
+    remainingMs: () => null,
+    callId: "call-chat-1",
+    service: overrides.service,
+    method: overrides.method,
+    metadata: Object.freeze({ ...(overrides.metadata ?? {}) }),
+    idempotencyKey: null,
+    instanceId: "dev-chat-1",
+    tunnel: overrides.tunnel ?? null,
+    e2e: overrides.e2e ?? null,
+    tokenPrincipal: overrides.tokenPrincipal ?? null,
+    setTrailer: (k: string, v: string) => {
+      trailers[k] = v;
+    },
+    get trailers() {
+      return { ...trailers };
+    },
+    logger: makeFakeLogger(),
+  };
+}
+
+function seedProfile(
+  dataDir: string,
+  opts: {
+    serverUrl?: string;
+    accessLevel?: "full" | "device";
+    mode?: "normal" | "encrypted";
+    allowMcp?: boolean;
+    allowCloudMcp?: boolean;
+  } = {},
+): StateDb {
+  const db = new StateDb(dataDir);
+  const profileId = "prof-chat-1";
+  const serverUrl = opts.serverUrl ?? "https://alpha.agents-anywhere.test";
+  db.upsertProfileAuth(profileId, serverUrl, "usr_alice", {
+    accessToken: opts.accessLevel === "device" ? "dev_tok" : "full_tok",
+    accessLevel: opts.accessLevel ?? "full",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    user: { id: "usr_alice", email: "alice@example.test", name: "Alice" },
+  });
+  db.upsertProfileBinding(profileId, serverUrl, "usr_alice", {
+    enrollOnline: true,
+    mode: opts.mode ?? "normal",
+    deviceId: "dev-chat-1",
+    deviceSecret: "sec_123",
+    e2ePublicKey: Buffer.alloc(32, 0x22).toString("base64url"),
+    e2ePrivateKey: Buffer.alloc(32, 0x11).toString("base64url"),
+    allowMcp: opts.allowMcp ?? false,
+    allowLocalMcp: opts.allowMcp ?? false,
+    allowCloudMcp: opts.allowCloudMcp ?? opts.allowMcp ?? false,
+    deviceName: "Mac-Dev",
+  });
+  db.setActiveProfileId(profileId);
+  return db;
+}
+
+// ---------------------------------------------------------------------------
+// 1. `orches group` CLI tests
+// ---------------------------------------------------------------------------
+
+test("orches group ls/status/members/read/post: short handles g1, stdin heredoc, --as, env fallbacks, idempotency, and pre-RPC validation", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-orches-group-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const room1Id = "rm_alpha111111111111111111";
+  const room2Id = "rm_beta2222222222222222222";
+  const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+    const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      id?: number;
+      method?: string;
+      params?: { name?: string; arguments?: Record<string, unknown> };
+    };
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id ?? 1, result }));
+    };
+    if (rpc.method === "initialize") {
+      reply({
+        protocolVersion: "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "mock-chat", version: "3.0.2" },
+      });
+      return;
+    }
+    const name = String(rpc.params?.name ?? "");
+    const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
+    toolCalls.push({ name, args });
+    const ok = (payload: unknown) =>
+      reply({ content: [{ type: "text", text: JSON.stringify(payload) }], isError: false });
+
+    if (name === "list_groups") {
+      const rooms = [
+        {
+          room: {
+            id: room1Id,
+            title: "Release War Room",
+            orchestration: { paused: false, busy_delivery_policy: "queue", max_auto_hops: 20, current_auto_hops: 1 },
+          },
+          participant_count: 3,
+          active_agent_count: 1,
+          pending_interaction_count: 1,
+          unread_count: 2,
+          last_event_seq: 12,
+        },
+        ...(args.include_archived
+          ? [
+              {
+                room: {
+                  id: room2Id,
+                  title: "Archived Sprint",
+                  archived_at: "2026-12-01T00:00:00Z",
+                  orchestration: { paused: true, busy_delivery_policy: "defer", max_auto_hops: 10, current_auto_hops: 0 },
+                },
+                participant_count: 2,
+                active_agent_count: 0,
+                pending_interaction_count: 0,
+                unread_count: 0,
+                last_event_seq: 5,
+              },
+            ]
+          : []),
+      ];
+      ok({ rooms });
+      return;
+    }
+
+    if (name === "get_group_status") {
+      ok({
+        room: {
+          id: args.room_id,
+          title: "Release War Room",
+          orchestration: {
+            leader_participant_id: "pt_coder",
+            busy_delivery_policy: "queue",
+            paused: false,
+            max_auto_hops: 20,
+            current_auto_hops: 2,
+          },
+        },
+        participants: [
+          {
+            id: "pt_alice",
+            kind: "human",
+            handle: "alice",
+            display_name: "Alice",
+            role: "owner",
+            activity: "idle",
+            subject: { type: "user", user: { user_id: "usr_alice", email: "alice@example.test" } },
+          },
+          {
+            id: "pt_coder",
+            kind: "agent",
+            handle: "coder",
+            display_name: "Codex Mac",
+            role: "member",
+            activity: "running",
+            subject: {
+              type: "aap_session",
+              aap_session: { device_id: "dev_1", device_name: "MacBook", agent_id: "codex", agent_name: "Codex", cwd: "/repo" },
+            },
+          },
+        ],
+      });
+      return;
+    }
+
+    if (name === "list_group_members") {
+      ok({
+        room_id: args.room_id,
+        title: "Release War Room",
+        members: [
+          { id: "pt_alice", kind: "human", handle: "alice", display_name: "Alice", role: "owner", is_leader: false, activity: "idle" },
+          {
+            id: "pt_coder",
+            kind: "agent",
+            handle: "coder",
+            display_name: "Codex Mac",
+            role: "member",
+            is_leader: true,
+            activity: "running",
+            device_id: "dev_1",
+            device_name: "MacBook",
+            agent_id: "codex",
+            agent_name: "Codex",
+            cwd: "/repo",
+          },
+        ],
+      });
+      return;
+    }
+
+    if (name === "read_group_messages") {
+      ok({
+        room_id: args.room_id,
+        has_more: true,
+        events: [
+          {
+            id: "ev_1",
+            seq: 10,
+            kind: "message",
+            created_at: "2026-12-27T10:00:00Z",
+            message: {
+              sender: { handle: "alice", display_name: "Alice" },
+              parts: [{ type: "text", text: "Please check build @coder" }],
+              preview_text: "Please check build @coder",
+            },
+          },
+          {
+            id: "ev_2",
+            seq: 11,
+            kind: "notice",
+            created_at: "2026-12-27T10:01:00Z",
+            notice: { notice_type: "private_chat", actor_display_name: "Alice", target_handle: "coder" },
+          },
+          {
+            id: "ev_3",
+            seq: 12,
+            kind: "interaction",
+            created_at: "2026-12-27T10:02:00Z",
+            interaction: {
+              interaction_id: "ix_9",
+              role: "approval",
+              status: "pending",
+              title: "Run deploy script",
+              can_answer_inline: true,
+              options: [{ id: "allow", label: "Allow" }],
+            },
+          },
+          {
+            id: "ev_4",
+            seq: 13,
+            kind: "system",
+            created_at: "2026-12-27T10:03:00Z",
+            system: { system_type: "room_paused", text: "Paused by Alice" },
+          },
+        ],
+        deliveries: [{ id: "dlv_1", event_id: "ev_1", target_participant_id: "pt_coder", status: "delivered" }],
+      });
+      return;
+    }
+
+    if (name === "post_group_message") {
+      ok({
+        event: { id: "ev_99", seq: 14, kind: "message" },
+        deliveries: [{ id: "dlv_99", target_participant_id: "pt_reviewer", status: "queued" }],
+        deduplicated: false,
+      });
+      return;
+    }
+
+    ok({ ok: true });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+  const baseArgs = [
+    "--data-dir",
+    dataDir,
+    "--endpoint",
+    `http://127.0.0.1:${addr.port}/mcp`,
+    "--token",
+    "tok_group_test",
+  ];
+
+  // 1. `group ls` assigns g1, prints link & status badges; `--archived` forwards include_archived
+  const lsIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "ls"], lsIo), 0, lsIo.err());
+  assert.match(lsIo.out(), /\bg1\b/);
+  assert.match(lsIo.out(), /Release War Room/);
+  assert.match(lsIo.out(), new RegExp(`aa://groups/${room1Id}`));
+  assert.match(lsIo.out(), /1 approval/);
+  assert.match(lsIo.out(), /2 unread/);
+
+  const lsArchIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "groups", "ls", "--archived", "--json"], lsArchIo), 0, lsArchIo.err());
+  const lsArchParsed = JSON.parse(lsArchIo.out()) as { ok: boolean; data: { rooms: Array<{ handle?: string }> } };
+  assert.equal(lsArchParsed.ok, true);
+  assert.equal(lsArchParsed.data.rooms.length, 2);
+  assert.equal(lsArchParsed.data.rooms[0]?.handle, "g1");
+  assert.equal(lsArchParsed.data.rooms[1]?.handle, "g2");
+  assert.deepEqual(toolCalls.at(-1)?.args, { include_archived: true });
+
+  // 2. `group status g1` and `group members` (implicit last group!)
+  const statusIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "status", "g1"], statusIo), 0, statusIo.err());
+  assert.match(statusIo.out(), /leader=@coder/);
+  assert.match(statusIo.out(), /busy=queue/);
+  assert.match(statusIo.out(), /auto_hops=2\/20/);
+
+  const membersIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "members"], membersIo), 0, membersIo.err());
+  assert.equal(toolCalls.at(-1)?.name, "list_group_members");
+  assert.equal(toolCalls.at(-1)?.args.room_id, room1Id);
+  assert.match(membersIo.out(), /@coder ★/);
+  assert.match(membersIo.out(), /MacBook/);
+  assert.match(membersIo.out(), /\/repo/);
+
+  // 3. `group read` validates flags BEFORE RPC and renders uncollapsed messages, notices, interactions, and system events
+  const beforeCount = toolCalls.length;
+  const badReadIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "read", "g1", "--before-seq", "0"], badReadIo), 2);
+  assert.equal(toolCalls.length, beforeCount, "invalid --before-seq must make 0 RPC calls");
+
+  const readIo = createMemoryIo();
+  assert.equal(
+    await runOrchesCli([...baseArgs, "group", "read", "g1", "--after-seq", "9", "-n", "25"], readIo),
+    0,
+    readIo.err(),
+  );
+  assert.deepEqual(toolCalls.at(-1)?.args, { room_id: room1Id, after_seq: 9, limit: 25 });
+  assert.match(readIo.out(), /Please check build @coder/);
+  assert.match(readIo.out(), /\[private_chat\] Alice chatted privately with @coder/);
+  assert.match(readIo.out(), /\[approval:pending\] Run deploy script/);
+  assert.match(readIo.out(), /\[system:room_paused\] Paused by Alice/);
+  assert.match(readIo.out(), /deliveries: pt_coder=delivered/);
+
+  // 4. `group post` via stdin heredoc, `--as`, `--delivery`, `--client-msg-id`, and `AA_GROUP_ID`/`AA_GROUP_HANDLE`
+  const postStdinIo = createMemoryIo("Line 1 with `code`\nLine 2 @reviewer\n");
+  assert.equal(
+    await runOrchesCli(
+      [...baseArgs, "group", "post", "g1", "-", "--as", "@coder", "--delivery", "queue", "--client-msg-id", "grp_fixed_1"],
+      postStdinIo,
+    ),
+    0,
+    postStdinIo.err(),
+  );
+  assert.deepEqual(toolCalls.at(-1)?.args, {
+    room_id: room1Id,
+    content: "Line 1 with `code`\nLine 2 @reviewer",
+    as_handle: "coder",
+    delivery: "queue",
+    client_msg_id: "grp_fixed_1",
+  });
+  assert.match(postStdinIo.out(), /Posted to "Release War Room" \(g1 · rm_alpha/);
+  assert.match(postStdinIo.out(), /as @coder/);
+  assert.match(postStdinIo.out(), /client_msg_id: grp_fixed_1/);
+  assert.match(postStdinIo.out(), /Deliveries: pt_reviewer \(queued\)/);
+
+  // `--delivery auto` omits delivery override; `AA_GROUP_ID` + `AA_GROUP_HANDLE` provide env fallbacks; `--prompt-file` works
+  const promptFile = path.join(dataDir, "group-msg.md");
+  writeFileSync(promptFile, "From prompt file!\n", "utf8");
+  const envPostIo = createMemoryIo("", { AA_GROUP_ID: room2Id, AA_GROUP_HANDLE: "reviewer" });
+  assert.equal(
+    await runOrchesCli(
+      [...baseArgs, "group", "post", "--prompt-file", promptFile, "--delivery", "auto"],
+      envPostIo,
+    ),
+    0,
+    envPostIo.err(),
+  );
+  const envArgs = toolCalls.at(-1)?.args ?? {};
+  assert.equal(envArgs.room_id, room2Id);
+  assert.equal(envArgs.content, "From prompt file!");
+  assert.equal(envArgs.as_handle, "reviewer");
+  assert.equal("delivery" in envArgs, false, "--delivery auto must omit delivery override");
+  assert.match(String(envArgs.client_msg_id ?? ""), /^grp_/);
+
+  // Bare group handle without text is rejected with exit 2 (never posted as message body!)
+  const preBareCount = toolCalls.length;
+  const bareIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "post", "g1"], bareIo), 2);
+  assert.match(bareIo.err(), /Missing message text/);
+  assert.equal(toolCalls.length, preBareCount);
+
+  // Invalid --delivery rejected BEFORE RPC
+  const badDelivIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "post", "g1", "hi", "--delivery", "bogus"], badDelivIo), 2);
+  assert.equal(toolCalls.length, preBareCount);
+
+  // Help & shell completions include `group`
+  const helpIo = createMemoryIo();
+  assert.equal(await runOrchesCli(["group", "--help"], helpIo), 0);
+  assert.match(helpIo.out(), /orches group <subcommand>/);
+  for (const sh of ["zsh", "bash", "fish"]) {
+    const compIo = createMemoryIo();
+    assert.equal(await runOrchesCli(["completion", sh], compIo), 0);
+    assert.match(compIo.out(), /group/);
+    assert.match(compIo.out(), /members/);
+  }
+});
+
+test("orches group requires Cloud MCP (rejects --local and prompts orches login even when Local MCP is running)", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-orches-group-cloud-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  // Even if Local MCP discovery file exists, `orches group` MUST NOT fall back to Local MCP.
+  writeFileSync(
+    path.join(dataDir, LOCAL_MCP_DISCOVERY_FILE),
+    JSON.stringify({
+      v: 1,
+      pid: process.pid,
+      url: "http://127.0.0.1:18940/mcp",
+      token: "local_tok",
+      device_id: "dev_local",
+      device_name: "LocalMac",
+      updated_at: new Date().toISOString(),
+    }),
+  );
+
+  // 1. Unauthenticated -> EXIT_ORCHES_AUTH (3) with `orches login` hint
+  const unauthIo = createMemoryIo();
+  assert.equal(await runOrchesCli(["--data-dir", dataDir, "group", "ls"], unauthIo), EXIT_ORCHES_AUTH);
+  assert.match(unauthIo.err(), /orches login/);
+
+  // 2. Explicit `--local` -> usage error (exit 2)
+  const localFlagIo = createMemoryIo();
+  assert.equal(await runOrchesCli(["--data-dir", dataDir, "--local", "group", "ls"], localFlagIo), 2);
+  assert.match(localFlagIo.err(), /Cloud MCP/);
+
+  // 3. Device-tier account -> EXIT_ORCHES_AUTH (3) with `orches login` hint
+  const db = seedProfile(dataDir, { accessLevel: "device" });
+  db.close();
+  const devTierIo = createMemoryIo();
+  assert.equal(await runOrchesCli(["--data-dir", dataDir, "group", "ls", "--json"], devTierIo), EXIT_ORCHES_AUTH);
+  const parsed = JSON.parse(devTierIo.out()) as { ok: false; error: { code: string; hint?: string } };
+  assert.equal(parsed.error.code, "full_access_required");
+  assert.match(parsed.error.hint ?? "", /orches login/);
+});
+
+// ---------------------------------------------------------------------------
+// 2. `ChatActivityReporter` unit tests
+// ---------------------------------------------------------------------------
+
+test("ChatActivityReporter: tracked sync, zero-RPC untracked, chat_msg_ instant enroll, content-free privacy, E2EE redline, and 1-shot PermissionDeniedError refresh", async () => {
+  const rpcCalls: Array<{ service: string; method: string; payload: Record<string, unknown>; token: string }> = [];
+  let mode: "normal" | "encrypted" = "normal";
+  let currentToken = "tok_old";
+  let behavior: "ok" | "perm_denied_once" | "perm_denied_always" | "perm_server" | "method_not_found" = "ok";
+  let trackedOnServer = ["codex:room_s1"];
+  let refreshCount = 0;
+
+  const makeMesh = (tok: string): Pick<Mesh, "unary"> => ({
+    unary: async <Req, Res>(service: string, method: string, payload: Req): Promise<Res> => {
+      rpcCalls.push({ service, method, payload: { ...(payload as Record<string, unknown>) }, token: tok });
+      if (behavior === "method_not_found") {
+        throw new MethodNotFoundError("not implemented");
+      }
+      if (behavior === "perm_server") {
+        throw new PermissionDeniedError("app denied", { details: { source: "server" } });
+      }
+      if (behavior === "perm_denied_always") {
+        throw new PermissionDeniedError("missing scope", { details: { source: "router" } });
+      }
+      if (behavior === "perm_denied_once" && tok === "tok_old") {
+        throw new PermissionDeniedError("missing aa.chat.v1.Chat scope", { details: { source: "router" } });
+      }
+      if (method === "list_tracked_sessions") {
+        return { device_id: "dev_1", tracked_session_ids: trackedOnServer } as Res;
+      }
+      return { ok: true } as Res;
+    },
+  });
+
+  let activeMesh = makeMesh(currentToken);
+  const getCtx = (): ChatActivityContext => ({
+    deviceId: "dev_1",
+    mode,
+    mesh: activeMesh,
+    routerToken: currentToken,
+  });
+
+  const reporter = new ChatActivityReporter({
+    getContext: getCtx,
+    refreshIntervalMs: 0,
+    onPermissionDeniedRefresh: async () => {
+      refreshCount += 1;
+      currentToken = `tok_fresh_${refreshCount}`;
+      activeMesh = makeMesh(currentToken);
+      return true;
+    },
+  });
+
+  // 1. Initial sync in normal mode
+  reporter.onConnected();
+  await reporter.drain();
+  assert.equal(reporter.isTracked("codex:room_s1"), true);
+  assert.equal(reporter.isTracked("codex:untracked"), false);
+
+  // 2. Untracked session send -> 0 RPCs
+  const callsBeforeUntracked = rpcCalls.length;
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:untracked",
+    clientMsgId: "msg_local_1",
+    occurredAt: "2026-12-27T10:00:00Z",
+    actorUserId: "usr_alice",
+    actorRole: "owner",
+  });
+  await reporter.drain();
+  assert.equal(rpcCalls.length, callsBeforeUntracked);
+
+  // 3. Tracked session 1v1 private send -> content-free report_private_chat_activity
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:room_s1",
+    clientMsgId: "msg_private_1",
+    occurredAt: "2026-12-27T10:01:00Z",
+    actorUserId: "usr_bob",
+    actorRole: "collaborator",
+  });
+  await reporter.drain();
+  const reportCall = rpcCalls.at(-1)!;
+  assert.equal(reportCall.service, CHAT_SERVICE_NAME);
+  assert.equal(reportCall.method, "report_private_chat_activity");
+  assert.deepEqual(Object.keys(reportCall.payload).sort(), [
+    "actor_role",
+    "actor_user_id",
+    "client_msg_id",
+    "occurred_at",
+    "session_id",
+  ]);
+  assert.equal(reportCall.payload.session_id, "codex:room_s1");
+  assert.equal(reportCall.payload.client_msg_id, "msg_private_1");
+  assert.equal("text" in reportCall.payload, false);
+  assert.equal("parts" in reportCall.payload, false);
+  assert.equal("content" in reportCall.payload, false);
+
+  // 4. Inbound `chat_msg_*` immediately enrolls new session WITHOUT reporting private chat;
+  //    subsequent 1v1 message on that session IS immediately reported; `chat_nudge_*` is ignored.
+  const callsBeforeGroupMsg = rpcCalls.length;
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:newly_added",
+    clientMsgId: "chat_msg_ev_42",
+    occurredAt: "2026-12-27T10:02:00Z",
+    actorRole: "owner",
+  });
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:newly_added",
+    clientMsgId: "chat_nudge_wk_1",
+    occurredAt: "2026-12-27T10:02:05Z",
+    actorRole: "owner",
+  });
+  await reporter.drain();
+  assert.equal(rpcCalls.length, callsBeforeGroupMsg, "chat_msg_ and chat_nudge_ must never report private chat");
+  assert.equal(reporter.isTracked("codex:newly_added"), true, "chat_msg_ must enroll session immediately");
+
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:newly_added",
+    clientMsgId: "msg_private_2",
+    occurredAt: "2026-12-27T10:02:10Z",
+    actorRole: "owner",
+  });
+  await reporter.drain();
+  assert.equal(rpcCalls.at(-1)?.method, "report_private_chat_activity");
+  assert.equal(rpcCalls.at(-1)?.payload.session_id, "codex:newly_added");
+
+  // 5. E2EE mode redline: 0 RPCs on refresh & send, tracked sessions cleared!
+  mode = "encrypted";
+  const callsBeforeE2ee = rpcCalls.length;
+  await reporter.refreshTrackedSessions();
+  assert.equal(reporter.trackedSessionIds.size, 0);
+  reporter.trackSession("codex:room_s1");
+  assert.equal(reporter.isTracked("codex:room_s1"), false);
+  reporter.handleSessionSendAccepted({
+    sessionId: "codex:room_s1",
+    clientMsgId: "msg_secret_e2ee",
+    occurredAt: "2026-12-27T10:03:00Z",
+    actorRole: "owner",
+  });
+  await reporter.drain();
+  assert.equal(rpcCalls.length, callsBeforeE2ee, "encrypted mode must emit strictly 0 chat RPCs");
+
+  // 6. Rolling upgrade 1-shot PermissionDeniedError refresh -> retries once & succeeds!
+  mode = "normal";
+  currentToken = "tok_old";
+  activeMesh = makeMesh(currentToken);
+  behavior = "perm_denied_once";
+  trackedOnServer = ["codex:upgraded_s1"];
+  refreshCount = 0;
+  reporter.onConnected();
+  await reporter.drain();
+  assert.equal(refreshCount, 1);
+  assert.equal(reporter.isTracked("codex:upgraded_s1"), true);
+
+  // 7. Old server that STILL denies after 1 refresh -> stops cleanly with ZERO storm!
+  currentToken = "tok_old_2";
+  activeMesh = makeMesh(currentToken);
+  behavior = "perm_denied_always";
+  refreshCount = 0;
+  reporter.onConnected();
+  await reporter.drain();
+  assert.equal(refreshCount, 1, "must refresh at most once when fresh token still lacks scope");
+  const callsAfterStormGuard = rpcCalls.length;
+  await reporter.refreshTrackedSessions();
+  assert.equal(rpcCalls.length, callsAfterStormGuard, "subsequent refresh must short-circuit after permission denied");
+
+  // 8. Server-sourced PermissionDeniedError does NOT trigger router token refresh
+  currentToken = "tok_srv_err";
+  activeMesh = makeMesh(currentToken);
+  behavior = "perm_server";
+  refreshCount = 0;
+  reporter.onConnected();
+  await reporter.drain();
+  assert.equal(refreshCount, 0);
+
+  // 9. Legacy server MethodNotFoundError degrades silently
+  behavior = "method_not_found";
+  reporter.onConnected();
+  await reporter.drain();
+  assert.equal(reporter.trackedSessionIds.size, 0);
+  const callsAfterMissing = rpcCalls.length;
+  await reporter.refreshTrackedSessions();
+  assert.equal(rpcCalls.length, callsAfterMissing);
+});
+
+// ---------------------------------------------------------------------------
+// 3. `DeviceGate` `aa-via="chat"` precision allowlist + Hub idle-sleep wake
+// ---------------------------------------------------------------------------
+
+test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in normal mode (even when allowCloudMcp=false) and rejects 100% in encrypted mode", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-gate-chat-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const stateDb = seedProfile(dir, { mode: "normal", allowMcp: false, allowCloudMcp: false });
+  t.after(() => stateDb.close());
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+
+  // Normal mode + allowCloudMcp=false: 4 minimal Sessions methods ALLOWED with aa-via="chat"
+  for (const method of ["get_snapshot", "send", "interrupt", "interact"]) {
+    const res = await interceptor(
+      makeMockCtx({
+        service: AAP_MESHCALL_SESSIONS_SERVICE,
+        method,
+        metadata: { "aa-via": "chat", "aa-caller": "mcp", "aa-on-behalf-of": "user:usr_alice" },
+      }),
+      {},
+      async () => ({ ok: method }),
+    );
+    assert.deepEqual(res, { ok: method });
+
+    // Even without legacy `aa-caller: "mcp"`, `aa-via: "chat"` still works and resolves non-control_plane caller
+    const ctxOnlyVia = makeMockCtx({
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method,
+      metadata: { "aa-via": "chat" },
+    });
+    await interceptor(ctxOnlyVia, {}, async () => ({ ok: true }));
+    assert.equal(gate.getCaller(ctxOnlyVia)?.kind, "mcp");
+  }
+
+  // Normal mode + allowCloudMcp=false: non-allowlisted Sessions methods & ALL other services REJECTED!
+  const forbiddenCases: Array<[string, string]> = [
+    [AAP_MESHCALL_SESSIONS_SERVICE, "create"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "get_timeline"],
+    [AAP_MESHCALL_SESSIONS_SERVICE, "fork"],
+    ["aa.v3.Terminals", "exec_command"],
+    ["aa.v3.Terminals", "create"],
+    ["aa.v3.Device", "fs_read"],
+    ["aa.v3.Device", "fs_write"],
+    ["aa.v3.Device", "info"],
+    [AAP_MESHCALL_AGENTS_SERVICE, "get_agents"],
+    ["aa.v3.Agents", "list"],
+    ["aa.v3.Logs", "tail"],
+    ["aa.v3.Previews", "open"],
+    ["aa.v3.DeviceAdmin", "ping"],
+  ];
+  for (const [service, method] of forbiddenCases) {
+    await assert.rejects(
+      interceptor(
+        makeMockCtx({
+          service,
+          method,
+          metadata: { "aa-via": "chat", "aa-caller": "mcp" },
+        }),
+        {},
+        async () => ({ ok: true }),
+      ),
+      (err: unknown) => err instanceof MeshCallError && err.code === "permission_denied",
+      `expected ${service}/${method} to be rejected for aa-via=chat`,
+    );
+  }
+
+  // Even when `allowCloudMcp=true`, aa-via="chat" MUST NOT escalate to Terminals or Device writes
+  const existing = stateDb.getProfile("prof-chat-1")!.binding!;
+  stateDb.upsertProfileBinding("prof-chat-1", "https://alpha.agents-anywhere.test", "usr_alice", {
+    ...existing,
+    allowMcp: true,
+    allowCloudMcp: true,
+  });
+  await assert.rejects(
+    interceptor(
+      makeMockCtx({
+        service: "aa.v3.Terminals",
+        method: "exec_command",
+        metadata: { "aa-via": "chat", "aa-caller": "mcp" },
+      }),
+      {},
+      async () => ({ ok: true }),
+    ),
+    (err: unknown) => err instanceof MeshCallError && err.code === "permission_denied",
+  );
+
+  // Forged `aa-via: "chat"` from an `mcp:*` principal while allowCloudMcp=false is rejected with mcp_disabled
+  stateDb.upsertProfileBinding("prof-chat-1", "https://alpha.agents-anywhere.test", "usr_alice", {
+    ...existing,
+    allowMcp: false,
+    allowCloudMcp: false,
+  });
+  await assert.rejects(
+    interceptor(
+      makeMockCtx({
+        service: AAP_MESHCALL_SESSIONS_SERVICE,
+        method: "send",
+        tokenPrincipal: "mcp:grant_xyz",
+        metadata: { "aa-via": "chat" },
+      }),
+      {},
+      async () => ({ ok: true }),
+    ),
+    (err: unknown) =>
+      err instanceof PermissionDeniedError &&
+      (err.details as Record<string, unknown> | undefined)?.reason === "mcp_disabled",
+  );
+
+  // Encrypted mode: 100% rejected for ALL 4 methods with e2e_peer_required!
+  stateDb.upsertProfileBinding("prof-chat-1", "https://alpha.agents-anywhere.test", "usr_alice", {
+    ...existing,
+    mode: "encrypted",
+  });
+  for (const method of ["get_snapshot", "send", "interrupt", "interact"]) {
+    await assert.rejects(
+      interceptor(
+        makeMockCtx({
+          service: AAP_MESHCALL_SESSIONS_SERVICE,
+          method,
+          metadata: { "aa-via": "chat", "aa-caller": "mcp" },
+        }),
+        {},
+        async () => ({ ok: true }),
+      ),
+      (err: unknown) =>
+        err instanceof PermissionDeniedError &&
+        (err.details as Record<string, unknown> | undefined)?.reason === "e2e_peer_required",
+      `encrypted mode must reject aa-via=chat on ${method}`,
+    );
+  }
+});
+
+test("MultiAgentAapHub wakes idle-sleeping agent on aa-via=chat send and interact, and emits content-free onSessionSendAccepted", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-hub-chat-wake-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const stateDb = seedProfile(dir, { mode: "normal", allowMcp: false, allowCloudMcp: false });
+  t.after(() => stateDb.close());
+  const cacheDb = new CacheDb(dir);
+  t.after(() => cacheDb.close());
+
+  stateDb.updateSettings({ idleSleepSeconds: 60 });
+  stateDb.upsertAgentConfig("codex", { enabled: true });
+
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+
+  let fakeNow = 1_000_000;
+  let sendCalls = 0;
+  let interactCalls = 0;
+  let closedCount = 0;
+  const acceptedEvents: SessionSendAcceptedEvent[] = [];
+
+  const sessionCaps = {
+    send: { supported: true, available: true },
+    steer: { supported: false, available: false },
+    queue: { supported: true, available: true },
+    interrupt: { supported: true, available: true },
+    rename: { supported: true, available: true },
+    delete: { supported: false, available: false },
+    fork: { supported: false, available: false },
+    rewind: { supported: false, available: false },
+    commands: { supported: false, available: false },
+    selections: { supported: false, available: false },
+    set_selections: { supported: false, available: false },
+    run_command: { supported: false, available: false },
+    input_image: { supported: false, available: false },
+    input_file: { supported: false, available: false },
+    input_audio: { supported: false, available: false },
+  };
+  const sessionObj = {
+    id: "child-1",
+    agent: { id: "codex", title: "Codex" },
+    title: "Group Session",
+    cwd: dir,
+    status: "idle" as const,
+    turn_count: 1,
+    created_at: new Date(fakeNow).toISOString(),
+    updated_at: new Date(fakeNow).toISOString(),
+    selections: [],
+    commands: [],
+    actions: [],
+    capabilities: sessionCaps,
+  };
+
+  const makeHandler = (): AapHandler => ({
+    getAgents: async () => ({
+      agents: [
+        {
+          id: "codex",
+          title: "Codex",
+          protocol_version: "0.1",
+          status: "ready",
+          auth: { status: "authenticated", methods: [] },
+          capabilities: {
+            create_session: { supported: true, available: true },
+            get_sessions: { supported: true, available: true },
+            watch_sessions: { supported: true, available: true },
+            inspect_context: { supported: true, available: true },
+          },
+        },
+      ],
+    }),
+    watchAgents: async function* () {},
+    authenticate: async () => ({ status: "authenticated" }),
+    inspectContext: async () => ({
+      agent: { id: "codex", title: "Codex" },
+      selections: [],
+      commands: [],
+      capabilities: sessionCaps,
+    }),
+    getSessions: async () => ({ sessions: [sessionObj] }),
+    watchSessions: async function* () {},
+    getSession: async () => ({ session: sessionObj }),
+    createSession: async () => ({ session: sessionObj }),
+    renameSession: async () => ({ session: sessionObj }),
+    deleteSession: async () => ({ ok: true as const }),
+    forkSession: async () => ({ session: sessionObj }),
+    rewindSession: async () => ({ epoch: "ep1" }),
+    runSessionAction: async () => ({}),
+    getSnapshot: async () => ({
+      epoch: "ep1",
+      session: sessionObj,
+      load: { state: "ready" as const },
+      turns: [],
+      has_more: false,
+      queued: [],
+      interactions: [],
+      slots: [],
+    }),
+    getTimeline: async () => ({ epoch: "ep1", turns: [], has_more: false }),
+    watchSession: async function* () {},
+    send: async () => {
+      sendCalls += 1;
+      return { outcome: "started" as const, turn_id: "t1", item_id: "i1" };
+    },
+    cancelQueued: async () => ({ ok: true as const }),
+    promoteQueued: async () => ({ outcome: "started" as const, turn_id: "t2", item_id: "i2" }),
+    interrupt: async () => ({ ok: true as const }),
+    setSelections: async () => ({ selections: [] }),
+    runCommand: async () => ({}),
+    interact: async () => {
+      interactCalls += 1;
+      return { resolved: true };
+    },
+    getCommands: async () => ({ commands: [] }),
+    getSlots: async () => ({ slots: [] }),
+    watchSlots: async function* () {},
+    getSlot: async () => ({
+      kind: "timeline" as const,
+      slot: {
+        id: "s",
+        kind: "timeline" as const,
+        role: "subagent",
+        title: "",
+        status: "completed" as const,
+        updated_at: "",
+      },
+      epoch: "ep1",
+      turns: [],
+      has_more: false,
+    }),
+    watchSlot: async function* () {},
+  });
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: dir,
+    now: () => fakeNow,
+    tickIntervalMs: 0,
+    probeBinary: async (programs) => ({
+      path: programs.includes("codex") ? "/usr/bin/codex" : undefined,
+    }),
+    handlerFactory: async () => ({
+      handler: makeHandler(),
+      close: async () => {
+        closedCount += 1;
+      },
+      onExit: () => () => undefined,
+    }),
+    onSessionSendAccepted: (ev) => acceptedEvents.push(ev),
+  });
+  t.after(() => hub.dispose());
+  await hub.ready;
+  await hub.ensureStarted("codex");
+
+  const waitClosed = async (expected: number) => {
+    const deadline = Date.now() + 3000;
+    while (closedCount < expected && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(closedCount >= expected, `expected closedCount >= ${expected}, got ${closedCount}`);
+    // Allow AgentProcess.stop() trailing disposeOwnSupervisor() microtask to settle.
+    await new Promise((r) => setTimeout(r, 25));
+  };
+
+  // Put agent to idle sleep and wait for process shutdown to settle
+  fakeNow += 120_000;
+  assert.equal(hub.idleTick(), true);
+  await waitClosed(1);
+  assert.equal(hub.runtimeInfo("codex").sleeping, true);
+
+  // 1. `aa-via: "chat"` send wakes the sleeping agent and fires onSessionSendAccepted!
+  await interceptor(
+    makeMockCtx({
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "send",
+      metadata: { "aa-via": "chat", "aa-caller": "mcp" },
+    }),
+    {},
+    () =>
+      hub.send(
+        {
+          session_id: "codex:child-1",
+          client_msg_id: "chat_msg_ev_1",
+          parts: [{ type: "text", text: "Group prompt" }],
+        },
+        {},
+      ),
+  );
+  assert.equal(hub.runtimeInfo("codex").sleeping, false);
+  assert.equal(sendCalls, 1);
+  assert.equal(acceptedEvents.length, 1);
+  assert.equal(acceptedEvents[0]?.sessionId, "codex:child-1");
+  assert.equal(acceptedEvents[0]?.clientMsgId, "chat_msg_ev_1");
+
+  // 2. Put agent back to sleep, wait for shutdown, then wake via `aa-via: "chat"` interact!
+  fakeNow += 120_000;
+  assert.equal(hub.idleTick(), true);
+  await waitClosed(2);
+  assert.equal(hub.runtimeInfo("codex").sleeping, true);
+
+  const interactRes = await interceptor(
+    makeMockCtx({
+      service: AAP_MESHCALL_SESSIONS_SERVICE,
+      method: "interact",
+      metadata: { "aa-via": "chat", "aa-caller": "mcp" },
+    }),
+    {},
+    () =>
+      hub.interact(
+        {
+          session_id: "codex:child-1",
+          interaction_id: "ix_1",
+          action_id: "allow",
+        },
+        {},
+      ),
+  );
+  assert.deepEqual(interactRes, { resolved: true });
+  assert.equal(hub.runtimeInfo("codex").sleeping, false);
+  assert.equal(interactCalls, 1);
+});

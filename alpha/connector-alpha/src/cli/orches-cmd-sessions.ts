@@ -46,6 +46,7 @@ export interface OrchesCommandContext {
   client: OrchesMcpClient;
   resolver: SmartResolver;
   dataDir: string;
+  env: NodeJS.ProcessEnv;
   stdin: Readable;
   stdout: Pick<Writable, "write">;
   stderr: Pick<Writable, "write">;

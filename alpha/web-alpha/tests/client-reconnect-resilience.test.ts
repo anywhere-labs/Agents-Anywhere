@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ErrorCode, MeshCallError, MethodNotFoundError, UnauthenticatedError, UnavailableError, type Mesh } from "meshcall/web"
+import { ErrorCode, MeshCallError, MethodNotFoundError, PermissionDeniedError, UnauthenticatedError, UnavailableError, type Mesh } from "meshcall/web"
 
 import { AapClientError, connectAapWeb } from "@/lib/aap/web-client"
 import { completeOidcCallback, startOidcLogin } from "@/lib/auth/oidc"
@@ -133,6 +133,89 @@ describe("ControlPlaneClient token lifecycle & single-flight coalescing", () => 
     const afterProxy1006 = await client.listDevices()
     expect(afterProxy1006[0]?.id).toBe("from_mesh_3")
     expect(issueCalls).toBe(3)
+
+    await client.close()
+  })
+
+  it("refreshes router token at most once per cached token on router PermissionDeniedError (unary & stream) and skips server-sourced denials", async () => {
+    const fakeNow = 4_000_000
+    let issueCalls = 0
+    let meshNumber = 0
+    let behavior: "upgrade_once" | "always_router_denied" | "server_denied" = "upgrade_once"
+
+    const client = new ControlPlaneClient(
+      {
+        serverUrl: "https://control.example.test",
+        getAccessToken: async () => "bearer_1",
+        clientId: "cli_perm",
+      },
+      {
+        now: () => fakeNow,
+        issueToken: async () => {
+          issueCalls += 1
+          return { tokens: [makeTokenEntry(`mt_perm_${issueCalls}`, fakeNow + 3600_000)] }
+        },
+        createMesh: (_url, tokenSource) => {
+          const id = ++meshNumber
+          return {
+            connect: async () => {
+              await tokenSource()
+            },
+            unary: async () => {
+              if (behavior === "server_denied") {
+                throw new PermissionDeniedError("not room owner", { details: { source: "server" } })
+              }
+              if (behavior === "always_router_denied") {
+                throw new PermissionDeniedError("scope missing", { details: { source: "router" } })
+              }
+              if (id === 1) {
+                throw new PermissionDeniedError("aa.chat.v1.Chat scope missing", {
+                  details: { source: "router" },
+                })
+              }
+              return { devices: [{ id: `upgraded_mesh_${id}` }] }
+            },
+            serverStream: () => {
+              async function* gen() {
+                if (behavior === "always_router_denied") {
+                  throw new PermissionDeniedError("stream scope missing", { details: { source: "router" } })
+                }
+                if (id === 2) {
+                  throw new PermissionDeniedError("stream scope missing", { details: { source: "router" } })
+                }
+                yield { type: "snapshot", devices: [] }
+              }
+              return gen()
+            },
+            close: async () => undefined,
+          } as unknown as Mesh
+        },
+      }
+    )
+
+    // 1. Unary call hits router PermissionDeniedError on mesh #1 -> refreshes once to mesh #2 & succeeds!
+    const devs = await client.listDevices()
+    expect(devs[0]?.id).toBe("upgraded_mesh_2")
+    expect(issueCalls).toBe(2)
+
+    // 2. Stream hits router PermissionDeniedError before first item on mesh #2 -> refreshes once to mesh #3 & yields!
+    const items: unknown[] = []
+    for await (const ev of client.watchDevices()) {
+      items.push(ev)
+      break
+    }
+    expect(items.length).toBe(1)
+    expect(issueCalls).toBe(3)
+
+    // 3. Server-sourced PermissionDeniedError does NOT trigger any token refresh!
+    behavior = "server_denied"
+    await expect(client.listDevices()).rejects.toBeInstanceOf(PermissionDeniedError)
+    expect(issueCalls).toBe(3)
+
+    // 4. Persistent router PermissionDeniedError refreshes ONCE and then surfaces the error without looping!
+    behavior = "always_router_denied"
+    await expect(client.listDevices()).rejects.toBeInstanceOf(PermissionDeniedError)
+    expect(issueCalls).toBe(4)
 
     await client.close()
   })

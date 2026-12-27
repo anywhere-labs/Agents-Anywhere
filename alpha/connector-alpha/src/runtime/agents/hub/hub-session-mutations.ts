@@ -27,6 +27,7 @@ import {
 import type { CallerIdentity } from "../../../common/caller.js";
 import { TtlIdempotencyCache } from "../../../common/idempotency-cache.js";
 import { allocateScratchWorkspaceSync, canonicalizePath } from "../../../common/paths.js";
+import type { SessionSendAcceptedEvent } from "../../../host/chat-activity-reporter.js";
 import type { CacheDb } from "../../../storage/cache-db.js";
 import type { StateDb } from "../../../storage/state-db.js";
 import {
@@ -73,6 +74,7 @@ export interface HubSessionMutationsOptions {
   readonly overlay: HubSessionOverlay;
   readonly interactionWatcher: SessionInteractionWatcher;
   readonly resolveCaller: () => CallerIdentity | undefined;
+  readonly onSessionSendAccepted?: (event: SessionSendAcceptedEvent) => void;
   readonly telemetry?: TelemetrySink;
   readonly now: () => number;
   readonly idempotencyTtlMs?: number;
@@ -90,6 +92,7 @@ export class HubSessionMutations {
   private readonly overlay: HubSessionOverlay;
   private readonly interactionWatcher: SessionInteractionWatcher;
   private readonly resolveCaller: () => CallerIdentity | undefined;
+  private readonly onSessionSendAccepted: ((event: SessionSendAcceptedEvent) => void) | undefined;
   private readonly telemetry: TelemetrySink | undefined;
   private readonly now: () => number;
   private readonly pickAgent: (agent: string | undefined) => string;
@@ -113,6 +116,7 @@ export class HubSessionMutations {
     this.overlay = options.overlay;
     this.interactionWatcher = options.interactionWatcher;
     this.resolveCaller = options.resolveCaller;
+    this.onSessionSendAccepted = options.onSessionSendAccepted;
     this.telemetry = options.telemetry;
     this.now = options.now;
     this.pickAgent = options.pickAgent;
@@ -413,6 +417,21 @@ export class HubSessionMutations {
             errorCode: classifyRuntimeErrorCode(err),
           });
           throw err;
+        }
+        if (!params.slot_id && this.onSessionSendAccepted) {
+          const caller = this.resolveCaller();
+          const actorRole = caller?.role === "collaborator" ? "collaborator" : "owner";
+          try {
+            this.onSessionSendAccepted({
+              sessionId: params.session_id,
+              clientMsgId: params.client_msg_id.trim(),
+              occurredAt: sentNow,
+              ...(caller?.userId ? { actorUserId: caller.userId } : {}),
+              actorRole,
+            });
+          } catch {
+            // Isolate background chat-activity reporting from send delivery.
+          }
         }
         this.sessionIndex.ensureMeta(rt, params.session_id, childId);
         const existing = this.stateDb.getSessionMeta(params.session_id);

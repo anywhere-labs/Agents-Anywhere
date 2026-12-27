@@ -92,6 +92,9 @@ export const VALUE_FLAGS = new Set([
   "rows",
   "wait-ms",
   "after-seq",
+  "before-seq",
+  "as",
+  "reply-to-seq",
   "input",
   "target",
   "dir",
@@ -114,6 +117,7 @@ export const BOOLEAN_FLAGS = new Set([
   "unbind",
   "cache-only",
   "clear",
+  "archived",
   "include-archived",
   "include-thinking",
   "include-tool-details",
@@ -154,6 +158,7 @@ export const TOP_LEVEL_COMMANDS = [
   "agents",
   "projects",
   "sessions",
+  "group",
   "files",
   "drive",
   "exec",
@@ -166,6 +171,8 @@ export const TOP_LEVEL_COMMANDS = [
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 export const SESSION_HANDLE_RE = /^s[1-9][0-9]*$/iu;
+export const GROUP_HANDLE_RE = /^g[1-9][0-9]*$/iu;
+export const ROOM_ID_RE = /^rm_[a-zA-Z0-9_-]{6,}$/u;
 export const LIST_INDEX_RE = /^[1-9][0-9]*$/u;
 export const COMPOSITE_SESSION_ID_RE = /^[a-zA-Z0-9._-]+:[^\s]+$/u;
 export const BARE_ID_PREFIX_RE = /^[0-9a-fA-F-]{6,}$/u;
@@ -362,6 +369,7 @@ export function mainHelpText(channel?: AppChannel): string {
     "  agents [device]          List enabled coding agents on a device",
     "  projects [device]        List registered project directories on a device",
     "  sessions [ls|read|wait|create|send|stop|approve]   Manage & drive agent sessions",
+    "  group [ls|status|members|read|post]                Collaborate in cloud human+AI groups",
     "  files <ls|search|read|write>                       Browse, search, read & write files",
     "  drive <ls|save>                                    List Cloud Drive or export files to Drive",
     "  exec [device] -- <cmd>   Run a one-shot shell command (propagates stdout/stderr/exit code)",
@@ -407,6 +415,36 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "  orches sessions send s1 - <<'EOF'        # Safe for quotes, backticks & multi-line text (or omit s1 for last session)",
         "  orches sessions create mac codex --prompt-file task.md --idempotency-key req_task_1",
         "  orches sessions send s1 --stdin --client-msg-id msg_...   # Retry with the printed key if delivery was uncertain",
+        "",
+      ].join("\n");
+    case "group":
+    case "groups":
+      return [
+        "Usage: orches group <subcommand> [args...]",
+        "",
+        "Subcommands (Cloud mode; requires full login via 'orches login'):",
+        "  ls, list [--archived|--include-archived] [--json]   List groups with short handles (g1, g2, ...)",
+        "  status [group] [--json]                             Show group orchestration config, paused state & members",
+        "  members [group] [--json]                            List @handles, roles, devices, agents, cwds & activities",
+        "  read [group] [--after-seq N] [--before-seq N] [-n LIMIT] [--json]",
+        "                                                      Read uncollapsed atomic events (messages, private_chat notices, approvals, system)",
+        "  post [group] [text | -] [--text TEXT | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--client-msg-id KEY] [--json]",
+        "                                                      Post a message as yourself or as an authorized Agent @handle",
+        "",
+        "Group addressing ([group] is optional and falls back to AA_GROUP_ID or the last group):",
+        "  g1, g2, ...             Stable short handle printed by 'orches group ls'",
+        "  rm_...                  Exact room ID or unique ID prefix / room title",
+        "",
+        "Environment fallbacks:",
+        "  AA_GROUP_ID             Default room ID when [group] is omitted",
+        "  AA_GROUP_HANDLE         Default --as @handle when posting from a group-bound Agent session",
+        "",
+        "Examples:",
+        "  orches group ls",
+        "  orches group read g1 --after-seq 40 -n 50",
+        "  orches group post g1 - --as coder <<'EOF'",
+        "  @reviewer PR is ready for review.",
+        "  EOF",
         "",
       ].join("\n");
     case "files":

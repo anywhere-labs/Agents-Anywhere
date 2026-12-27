@@ -53,6 +53,7 @@ import {
 import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
 import type { ProxyConfig } from "../../common/network-proxy.js";
 import { normalizeProjectCwd } from "../../common/paths.js";
+import type { SessionSendAcceptedEvent } from "../../host/chat-activity-reporter.js";
 import {
   createInProcessPluginBridge,
   type PluginRuntimeBridge,
@@ -136,6 +137,8 @@ export interface MultiAgentAapHubOptions {
   resolveCaller?: () => CallerIdentity | undefined;
   /** Invoked on live session transitions (approval waiting, turn completion, runtime error). */
   onSessionNotification?: (event: SessionNotificationEvent) => void;
+  /** Invoked when a session `send` is accepted by an agent runtime (content-free metadata only). */
+  onSessionSendAccepted?: (event: SessionSendAcceptedEvent) => void;
   /** Invoked when a session auto-registers a new project in `state.db`. */
   onProjectsChanged?: () => void;
   /** Optional anonymized telemetry sink for installed agents, session/turn counts, and launch outcomes. */
@@ -353,6 +356,7 @@ export class MultiAgentAapHub implements AapHandler {
       overlay: this.overlay,
       interactionWatcher: this.interactionWatcher,
       resolveCaller: this.resolveCaller,
+      ...(options.onSessionSendAccepted ? { onSessionSendAccepted: options.onSessionSendAccepted } : {}),
       ...(options.telemetry ? { telemetry: options.telemetry } : {}),
       now: this.now,
       ...(options.idempotencyTtlMs !== undefined ? { idempotencyTtlMs: options.idempotencyTtlMs } : {}),

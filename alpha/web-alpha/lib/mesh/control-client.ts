@@ -2,7 +2,7 @@
 // Automatically obtains and renews Router `mt_` tokens from `server-v3` (`POST /auth/router-token`)
 // whenever a Router restarts (401 / UnauthenticatedError) or tokens near expiry.
 
-import { Mesh, Router, UnauthenticatedError, UnavailableError } from "meshcall/web"
+import { Mesh, PermissionDeniedError, Router, UnauthenticatedError, UnavailableError } from "meshcall/web"
 
 import { issueClientRouterToken } from "@/lib/api/control-http"
 import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
@@ -47,6 +47,7 @@ export class ControlPlaneClient {
   private mesh: Mesh | null = null
   private activeToken: RouterTokenEntry | null = null
   private unavailableRefreshedTokens = new Set<string>()
+  private permissionRefreshedTokens = new Set<string>()
   private connectInFlight: { promise: Promise<Mesh>; forced: boolean } | null = null
   private tokenRefreshInFlight: Promise<RouterTokenEntry> | null = null
   private generation = 0
@@ -68,6 +69,27 @@ export class ControlPlaneClient {
 
   private shouldRefreshOnError(err: unknown): boolean {
     if (err instanceof UnauthenticatedError) return true
+    // Rolling server upgrades (e.g. newly added `aa.chat.v1.Chat` scopes) cause the Router to reject
+    // an older cached token with `PermissionDeniedError`. Force-refresh at most once per cached token
+    // (skipping application-level errors explicitly tagged `source: "server"`).
+    if (err instanceof PermissionDeniedError) {
+      const source =
+        err.details && typeof err.details === "object" && !Array.isArray(err.details)
+          ? (err.details as Record<string, unknown>).source
+          : undefined
+      if (source === "server") {
+        return false
+      }
+      const tokenKey = this.activeToken?.token
+      if (tokenKey && !this.permissionRefreshedTokens.has(tokenKey)) {
+        if (this.permissionRefreshedTokens.size >= 32) {
+          this.permissionRefreshedTokens.clear()
+        }
+        this.permissionRefreshedTokens.add(tokenKey)
+        return true
+      }
+      return false
+    }
     // Reverse proxies turn HTTP 401 on WS upgrade into close 1006 -> UnavailableError.
     // Allow refresh when the cached token is nearing expiry OR once per token (e.g. Router restarted
     // and lost its in-memory tokens while the cached token still has >60s left).
@@ -219,6 +241,7 @@ export class ControlPlaneClient {
     this.mesh = null
     this.activeToken = null
     this.unavailableRefreshedTokens.clear()
+    this.permissionRefreshedTokens.clear()
     this.connectInFlight = null
     if (m) {
       await m.close().catch(() => undefined)
