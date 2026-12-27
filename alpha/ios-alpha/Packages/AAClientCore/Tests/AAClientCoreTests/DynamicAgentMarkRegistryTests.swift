@@ -125,6 +125,19 @@ struct DynamicAgentMarkRegistryTests {
         #expect(DynamicAgentMarkRegistry.validate(viewBox: "0 0 24 24", rawShapes: [.string(hugePath)]) == nil)
     }
 
+    @Test("SVGPathParser safely terminates without infinite loop or SIGTRAP on malformed remote path data")
+    func svgPathParserResistsInfiniteLoopAndTrapInputs() {
+        // Previously triggered infinite loop when repeating parameterless Z/z without advancing scanner
+        _ = SVGPathParser.parse("M0 0 Z 0")
+        _ = SVGPathParser.parse("M0 0 z .")
+        // Previously risked Infinity / NaN propagation or Double->Int SIGTRAP in elliptical arc segmentation
+        _ = SVGPathParser.parse("M0 0 L 1e309 0")
+        _ = SVGPathParser.parse("M0 0 A 1e200 1e200 0 1 1 1 1")
+        // Valid path still parses cleanly
+        let rectPath = SVGPathParser.parse("M2 2 H22 V22 H2 Z")
+        #expect(!rectPath.isEmpty)
+    }
+
     @Test("NotificationAgentMarks resolves static built-ins, per-device dynamic marks, and explicit iconHash")
     func notificationAgentMarksPrecedence() {
         DynamicAgentMarkRegistry.shared.reset()

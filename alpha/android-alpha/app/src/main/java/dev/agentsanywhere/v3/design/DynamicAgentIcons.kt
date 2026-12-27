@@ -39,16 +39,17 @@ object DynamicAgentIcons {
 
     private fun compile(mark: AgentMarkData): ImageVector? = runCatching {
         if (mark.viewBoxWidth <= 0f || mark.viewBoxHeight <= 0f || mark.shapes.isEmpty()) return null
+        val side = maxOf(mark.viewBoxWidth, mark.viewBoxHeight)
         val builder = ImageVector.Builder(
             name = "DynamicAgentMark",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
-            viewportWidth = mark.viewBoxWidth,
-            viewportHeight = mark.viewBoxHeight,
+            viewportWidth = side,
+            viewportHeight = side,
         )
         builder.group(
-            translationX = -mark.viewBoxX,
-            translationY = -mark.viewBoxY,
+            translationX = (side - mark.viewBoxWidth) * 0.5f - mark.viewBoxX,
+            translationY = (side - mark.viewBoxHeight) * 0.5f - mark.viewBoxY,
         ) {
             for (shape in mark.shapes) {
                 val nodes = PathParser().parsePathString(shape.d).toNodes()
