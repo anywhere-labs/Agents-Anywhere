@@ -44,7 +44,7 @@ interface ProjectDialogProps {
   isUnpairedRemote: (dev: DeviceRecord) => boolean
   tunnelManager: DeviceTunnelManager | null
   onCreate: (args: { deviceId: string; cwd: string; name?: string }) => Promise<void>
-  onEdit: (args: { deviceId: string; projectId?: string; cwd: string; originalName: string; name: string }) => Promise<void>
+  onEdit?: (args: { deviceId: string; projectId?: string; cwd: string; originalName: string; name: string }) => Promise<void>
 }
 
 export function ProjectDialog(props: ProjectDialogProps) {
@@ -109,7 +109,7 @@ function ProjectDialogBody({
     !saving &&
     (state.mode === "create"
       ? Boolean(selectedDevice && selectedDevice.presence === "online" && cwd.trim())
-      : Boolean(name.trim() && name.trim() !== state.name.trim()))
+      : Boolean(onEdit && name.trim() && name.trim() !== state.name.trim()))
 
   const handleSubmit = async () => {
     if (!canSubmit) return
@@ -119,7 +119,7 @@ function ProjectDialogBody({
         const cleanCwd = cwd.trim()
         const cleanName = name.trim() || projectName(cleanCwd)
         await onCreate({ deviceId, cwd: cleanCwd, name: cleanName || undefined })
-      } else {
+      } else if (onEdit) {
         const next = name.trim()
         if (next && (next !== state.originalName || next !== state.name.trim())) {
           await onEdit({
@@ -270,7 +270,7 @@ function ProjectDialogBody({
                 <div className="flex items-center gap-3 px-4 py-3.5">
                   <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-mono text-sm text-foreground">{tildePath(cwd)}</p>
+                    <p className="max-h-16 overflow-y-auto font-mono text-sm wrap-anywhere text-foreground">{tildePath(cwd)}</p>
                     <p className="truncate text-xs text-muted-foreground">{friendlyDeviceName(selectedDevice)}</p>
                   </div>
                   {state.mode === "create" && (

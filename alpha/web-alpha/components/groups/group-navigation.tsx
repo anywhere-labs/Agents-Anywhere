@@ -62,7 +62,8 @@ function GroupList({ pathname, closeOnMobile, detailed }: ListProps & { detailed
           <SidebarMenuItem key={room.id}>
             <SidebarMenuButton
               isActive={active}
-              className={cn(detailed && "h-14 gap-3 rounded-2xl", unread > 0 && "pr-11")}
+              size={detailed ? "lg" : "default"}
+              className={cn(detailed && "h-14 gap-3", unread > 0 && "pr-11")}
               render={
                 <Link
                   href={room.href}

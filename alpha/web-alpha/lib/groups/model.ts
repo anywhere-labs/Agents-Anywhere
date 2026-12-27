@@ -8,10 +8,16 @@ export interface Member {
   kind: "agent" | "human"
   agent?: string
   agent_label?: string
+  is_leader?: boolean
   avatar?: string
   activity?: { label: string; elapsed: string }
   can_preview?: boolean
   can_open_session?: boolean
+  // Resolve project paths from the viewer's local session index only.
+  subject?: {
+    type: "aap_session" | "user" | "system"
+    aap_session?: { device_id: string; session_id: string } | null
+  }
 }
 export type Part =
   | { type: "text"; text: { text: string } }
@@ -58,11 +64,11 @@ export type RoomView = {
   rows: TimelineRow[]
   orchestration: RoomSettings
 }
-export type SessionChoice = { id: string; title: string; agent: string; device: string }
-export type AgentDraft = { agent: string; device_id: string; cwd: string; display_name: string }
+export type SessionChoice = { id: string; title: string; agent: string; device: string; device_id?: string }
+export type AgentDraft = { agent: string; device_id: string; cwd?: string; display_name: string }
 export type JoinChoice = { session: SessionChoice } | { create: AgentDraft }
 export type GroupDirectory = {
-  devices: { id: string; name: string; cwd: string; engines: { id: string; name: string }[] }[]
+  devices: { id: string; name: string; cwd?: string; engines: { id: string; name: string }[] }[]
   sessions: SessionChoice[]
 }
 export type InteractionDetail = {

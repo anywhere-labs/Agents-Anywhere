@@ -19,7 +19,9 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import type { AgentDraft, GroupActions, GroupDirectory, JoinChoice, RoomView } from "@/lib/groups/model"
+import { commonGroupDevice } from "@/lib/groups/projects"
 import { GroupOverlay } from "./group-details"
+import { GroupProjectPicker, useGroupProjects, useGroupProjectDialog } from "./group-project-picker"
 
 const rowStyle = "h-12 w-full justify-start gap-3 px-3"
 const fieldStyle = "grid gap-2 font-medium"
@@ -163,32 +165,50 @@ export function CreateGroupDialog({
   initial = [],
   close,
   onSubmit,
-  adding = false,
+  addingTo,
 }: {
   directory: GroupDirectory
   initial?: JoinChoice[]
   close: () => void
   onSubmit: (title: string, choices: JoinChoice[]) => Promise<void>
-  adding?: boolean
+  addingTo?: Pick<RoomView, "title" | "members">
 }) {
+  const adding = !!addingTo
   const { t } = useI18n()
   const [step, setStep] = useState<"start" | "existing" | "newAgent">("start")
   const [title, setTitle] = useState("")
   const [selected, setSelected] = useState(initial)
   const [query, setQuery] = useState("")
   const [saving, setSaving] = useState(false)
-  const [draft, setDraft] = useState<AgentDraft>(() => ({
-    agent: directory.devices[0]?.engines[0]?.id ?? "",
-    device_id: directory.devices[0]?.id ?? "",
-    cwd: directory.devices[0]?.cwd ?? "",
-    display_name: "",
-  }))
-  const device = directory.devices.find((d) => d.id === draft.device_id)
+  const [draftInput, setDraft] = useState<AgentDraft>()
+  const preferred = draftInput?.device_id ?? commonGroupDevice(addingTo?.members, selected)
+  const device = directory.devices.find((d) => d.id === preferred) ?? directory.devices[0]
+  const draft =
+    draftInput && draftInput.device_id === device?.id
+      ? draftInput
+      : {
+          agent: device?.engines[0]?.id ?? "",
+          device_id: device?.id ?? "",
+          display_name: "",
+        }
+  // An explicit "No project" (null) must win over a later recommendation, including after a device switch.
+  const [picks, setPicks] = useState(() => new Map<string, string | null>())
+  const pick = picks.get(draft.device_id)
+  const projects = useGroupProjects(
+    step === "newAgent" ? device?.id : undefined,
+    addingTo?.members,
+    selected,
+    pick
+  )
+  const cwd = pick === undefined ? projects.defaultCwd : (pick ?? undefined)
   const choices = directory.sessions.filter((s) =>
     [s.agent, s.title, s.device].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   )
   const [limit, setLimit] = useState(30)
-  const hasChoice = (id: string) => selected.some((c) => "session" in c && c.session.id === id)
+  const choiceIndex = (session: GroupDirectory["sessions"][number]) =>
+    selected.findIndex(
+      (c) => "session" in c && c.session.device_id === session.device_id && c.session.id === session.id
+    )
   const remove = (idx: number) => setSelected(selected.filter((_, i) => i !== idx))
   async function finish() {
     setSaving(true)
@@ -200,6 +220,11 @@ export function CreateGroupDialog({
       setSaving(false)
     }
   }
+  const pickProject = (cwd?: string) =>
+    setPicks((current) => new Map(current).set(draft.device_id, cwd ?? null))
+  const projectDialog = useGroupProjectDialog(draft.device_id, addingTo?.title ?? title, cwd, pickProject)
+  if (projectDialog.content) return projectDialog.content
+
   const heading =
     step === "start" ? (
       t(adding ? "group.add" : "group.create")
@@ -294,26 +319,25 @@ export function CreateGroupDialog({
             }}
           >
             {!choices.length && <p className="px-3 py-4 text-muted-foreground">{t("group.noResults")}</p>}
-            {choices.slice(0, limit).map((s) => (
-              <Button
-                key={s.id}
-                variant="ghost"
-                className="h-14 w-full justify-start gap-3"
-                aria-pressed={hasChoice(s.id)}
-                onClick={() =>
-                  hasChoice(s.id)
-                    ? remove(selected.findIndex((c) => "session" in c && c.session.id === s.id))
-                    : setSelected([...selected, { session: s }])
-                }
-              >
-                <AgentIcon agent={s.agent} className="size-5" />
-                <span className="flex min-w-0 flex-col text-left">
-                  <span className="truncate">{s.title}</span>
-                  <span className="truncate text-xs font-normal text-muted-foreground">{s.device}</span>
-                </span>
-                {hasChoice(s.id) && <CheckIcon className="ml-auto" />}
-              </Button>
-            ))}
+            {choices.slice(0, limit).map((s) => {
+              const index = choiceIndex(s)
+              return (
+                <Button
+                  key={JSON.stringify([s.device_id, s.id])}
+                  variant="ghost"
+                  className="h-14 w-full justify-start gap-3"
+                  aria-pressed={index >= 0}
+                  onClick={() => (index >= 0 ? remove(index) : setSelected([...selected, { session: s }]))}
+                >
+                  <AgentIcon agent={s.agent} className="size-5" />
+                  <span className="flex min-w-0 flex-col text-left">
+                    <span className="truncate">{s.title}</span>
+                    <span className="truncate text-xs font-normal text-muted-foreground">{s.device}</span>
+                  </span>
+                  {index >= 0 && <CheckIcon className="ml-auto" />}
+                </Button>
+              )
+            })}
           </div>
           <div className="flex justify-end">
             <Button onClick={() => setStep("start")}>
@@ -335,7 +359,11 @@ export function CreateGroupDialog({
                 onChange={(id) => {
                   const next = directory.devices.find((d) => d.id === id)
                   if (next)
-                    setDraft({ ...draft, device_id: id, cwd: next.cwd, agent: next.engines[0]?.id ?? "" })
+                    setDraft({
+                      ...draft,
+                      device_id: id,
+                      agent: next.engines[0]?.id ?? "",
+                    })
                 }}
               />
             </div>
@@ -358,10 +386,16 @@ export function CreateGroupDialog({
                 onChange={(agent) => setDraft({ ...draft, agent })}
               />
             </div>
-            <label className={fieldStyle}>
-              {t("group.directory")}
-              <Input value={draft.cwd} onChange={(e) => setDraft({ ...draft, cwd: e.target.value })} />
-            </label>
+            <div className={fieldStyle}>
+              {t("group.project")}
+              <GroupProjectPicker
+                key={device.id}
+                projects={projects}
+                cwd={cwd}
+                onChange={pickProject}
+                onAction={projectDialog.open}
+              />
+            </div>
             <label className={fieldStyle}>
               {t("group.nick")}
               <Input
@@ -373,16 +407,18 @@ export function CreateGroupDialog({
               <Button
                 disabled={
                   !draft.agent ||
-                  !draft.cwd.trim() ||
                   !draft.display_name.trim() ||
                   Array.from(draft.display_name.trim()).length > 32
                 }
                 onClick={() => {
                   setSelected([
                     ...selected,
-                    { create: { ...draft, display_name: draft.display_name.trim() } },
+                    {
+                      create: { ...draft, ...(cwd ? { cwd } : {}), display_name: draft.display_name.trim() },
+                    },
                   ])
-                  setDraft({ ...draft, display_name: "" })
+                  setPicks(new Map())
+                  setDraft(undefined)
                   setStep("start")
                 }}
               >

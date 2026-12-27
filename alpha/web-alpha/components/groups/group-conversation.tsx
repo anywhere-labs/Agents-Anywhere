@@ -1,12 +1,20 @@
 "use client"
 
-import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, EllipsisIcon, PanelRightOpenIcon } from "lucide-react"
+import {
+  AudioLinesIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  MessagesSquareIcon,
+} from "lucide-react"
 import { useLayoutEffect, useRef, useState } from "react"
 import { useI18n } from "@/components/i18n-provider"
+import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useSidebar } from "@/components/ui/sidebar"
+import { AgentIcon } from "@/components/workbench/agent-icon"
 import { Dock } from "@/components/workbench/dock"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { useElementWidth } from "@/hooks/use-element-width"
@@ -15,17 +23,44 @@ import {
   type GroupActions,
   type GroupDirectory,
   type JoinChoice,
+  type Member,
   type RoomView,
 } from "@/lib/groups/model"
 import { cn } from "@/lib/utils"
 import { GroupComposer } from "./group-composer"
 import { GroupApproval, MemberPanel, ReplyReview } from "./group-details"
 import { CreateGroupDialog, GroupSettings } from "./group-dialogs"
-import { GroupMark } from "./group-mark"
 import { GroupThread } from "./group-thread"
 
 const membersWidth = { key: "aa.groups.member-width", initial: 330, min: 280, max: () => 520 }
 type Overlay = "settings" | "add" | "create" | { kind: "reply"; id: string; forward: boolean }
+
+function GroupAvatarGroup({ members, limit }: { members: readonly Member[]; limit: number }) {
+  if (!members.length) return <MessagesSquareIcon />
+  const remaining = members.length - limit
+  return (
+    <AvatarGroup aria-hidden className="-space-x-1">
+      {members.slice(0, limit).map((member, index) => (
+        <Avatar key={member.id} size="sm" className="after:border-0">
+          {member.kind === "human" && member.avatar && (
+            <AvatarImage src={member.avatar} alt="" referrerPolicy="no-referrer" />
+          )}
+          {/* Center each mark in the area left visible by the next avatar and its ring. */}
+          <AvatarFallback className={cn("text-foreground uppercase", index < members.length - 1 && "pr-1.5")}>
+            {member.kind === "agent" ? (
+              <AgentIcon agent={member.agent ?? ""} name={member.display_name} className="size-3.5" />
+            ) : (
+              Array.from(member.display_name.trim())[0]
+            )}
+          </AvatarFallback>
+        </Avatar>
+      ))}
+      {remaining > 0 && (
+        <AvatarGroupCount className="min-w-fit px-1 text-xs tabular-nums">+{remaining}</AvatarGroupCount>
+      )}
+    </AvatarGroup>
+  )
+}
 
 interface Props {
   room: RoomView
@@ -46,6 +81,9 @@ function GroupPane({ room, directory, actions, create }: Props) {
   const close = () => setModal((activeModal) => (activeModal === modal ? null : activeModal))
   const add = actions.add ? () => setModal("add") : undefined
   const active = room.members.find((m) => m.activity)
+  const leader =
+    room.members.find((m) => m.is_leader) ??
+    room.members.find((m) => m.id === room.orchestration.leader_participant_id)
   const open = panel !== null
   const members = (
     <MemberPanel
@@ -62,6 +100,7 @@ function GroupPane({ room, directory, actions, create }: Props) {
   const target =
     selectedRow?.kind === "interaction" ? interactionTarget(selectedRow.id, selectedRow.interaction) : null
   const requester = target && room.members.find((m) => m.id === selectedRow?.sender)
+  const showApproval = !!(selection && target && requester)
   if (selection && (!requester || JSON.stringify(target) !== selection.key)) select(null)
 
   const thread = useRef<HTMLDivElement>(null)
@@ -96,25 +135,26 @@ function GroupPane({ room, directory, actions, create }: Props) {
           )}
         >
           <SidebarReopen />
-          <Button
-            variant="ghost"
-            className="desktop-no-drag min-w-0 gap-1.5 px-2 text-base font-medium"
-            onClick={() => setModal("settings")}
-          >
-            <GroupMark members={room.members} />
-            <span className="truncate">{room.title}</span>
-            <ChevronDownIcon className="size-3.5 text-muted-foreground" />
-          </Button>
-          <GlassPillGroup className="ml-auto" aria-label={t("group.more")}>
+          <div className="desktop-no-drag flex min-w-0 items-center">
             <Button
-              size="icon-sm"
               variant="ghost"
+              className="h-10 px-1.5"
               aria-label={t("group.members")}
               aria-pressed={open}
               onClick={() => setPanel(open ? null : "")}
             >
-              <PanelRightOpenIcon />
+              <GroupAvatarGroup members={room.members} limit={isMobile ? 2 : 3} />
             </Button>
+            <Button
+              variant="ghost"
+              className="h-10 min-w-0 shrink gap-1.5 px-1.5 text-base font-medium"
+              onClick={() => setModal("settings")}
+            >
+              <span className="truncate">{room.title}</span>
+              <ChevronDownIcon className="size-3.5 text-muted-foreground" />
+            </Button>
+          </div>
+          <GlassPillGroup className="ml-auto" aria-label={t("group.more")}>
             <Popover open={more} onOpenChange={setMore}>
               <PopoverTrigger render={<Button size="icon-sm" variant="ghost" aria-label={t("group.more")} />}>
                 <EllipsisIcon />
@@ -157,7 +197,7 @@ function GroupPane({ room, directory, actions, create }: Props) {
         </div>
         <div className="shrink-0 px-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-8 md:pb-7">
           <div className="mx-auto max-w-[720px]">
-            {selection && target && requester ? (
+            {showApproval && (
               <GroupApproval
                 key={selection.key}
                 member={requester}
@@ -165,8 +205,9 @@ function GroupPane({ room, directory, actions, create }: Props) {
                 close={() => select((current) => (current === selection ? null : current))}
                 load={(signal) => actions.interaction(target, signal)}
               />
-            ) : (
-              active?.activity && (
+            )}
+            <div className="mx-auto max-w-[600px]">
+              {!showApproval && active?.activity && (
                 <Button
                   variant="ghost"
                   data-group-activity=""
@@ -180,14 +221,15 @@ function GroupPane({ room, directory, actions, create }: Props) {
                   <span className="ml-auto text-xs tabular-nums">{active.activity.elapsed}</span>
                   <ChevronRightIcon className="size-3.5" />
                 </Button>
-              )
-            )}
-            <GroupComposer
-              members={room.members}
-              send={actions.send}
-              add={add}
-              create={() => setModal("create")}
-            />
+              )}
+              <GroupComposer
+                members={room.members}
+                leaderName={leader?.display_name}
+                send={actions.send}
+                add={add}
+                create={() => setModal("create")}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -211,7 +253,7 @@ function GroupPane({ room, directory, actions, create }: Props) {
       {modal === "create" && <CreateGroupDialog directory={directory} close={close} onSubmit={create} />}
       {modal === "add" && actions.add && (
         <CreateGroupDialog
-          adding
+          addingTo={room}
           directory={directory}
           close={close}
           onSubmit={(_, choices) => actions.add!(choices)}
