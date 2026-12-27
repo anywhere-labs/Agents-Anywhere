@@ -44,6 +44,7 @@ import {
 import { toast } from "sonner"
 
 import { SectionSwitcher, type SectionDestination } from "@/components/console/section-switcher"
+import { GroupsSidebarSection } from "@/components/groups/groups-sidebar-section"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { ScrollRootContext, VirtualChunkList } from "@/components/conversation/virtual"
 import { useDesktopUpdateIndicatorVisible } from "@/components/desktop/desktop-update-provider"
@@ -1113,6 +1114,12 @@ export const WorkbenchSidebar = memo(function WorkbenchSidebar({ resize }: { res
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+
+        <GroupsSidebarSection
+          pathname={pathname}
+          hasActiveAccount={Boolean(activeAccount)}
+          closeOnMobile={stableCloseOnMobile}
+        />
 
         {devicesSection()}
 

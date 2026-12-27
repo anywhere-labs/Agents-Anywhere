@@ -13,6 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { WebContextMenuHost } from "@/components/ui/web-context-menu-host"
 import { driveFileHref, driveHref, driveTransfersHref } from "@/lib/drive/paths"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
+import { ChatProvider } from "@/lib/chat/chat-context"
 import {
   DEFAULT_HOST_BRIDGE_THEME,
   normalizeWorkspaceProjectPatch,
@@ -238,6 +239,19 @@ function BrowserHostPluginMount() {
   return null
 }
 
+function ChatProviderMount({ children }: { children: ReactNode }) {
+  const { controlClient, activeAccount } = useWorkbench()
+  return (
+    <ChatProvider
+      transport={controlClient}
+      userId={activeAccount?.user.id ?? null}
+      accountId={activeAccount?.accountId ?? null}
+    >
+      {children}
+    </ChatProvider>
+  )
+}
+
 export function WebProviders({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const [queryClient] = useState(
@@ -271,15 +285,17 @@ export function WebProviders({ children }: { children: ReactNode }) {
           <TooltipProvider>
             <WorkbenchProvider>
               <BrowserHostPluginMount />
-              <DriveTransfersProvider>
-                <AccountProvidersProvider>
-                  <HtmlLang />
-                  <DesktopHostSync />
-                  {children}
-                  <WebContextMenuHost />
-                  <Toaster position="bottom-right" />
-                </AccountProvidersProvider>
-              </DriveTransfersProvider>
+              <ChatProviderMount>
+                <DriveTransfersProvider>
+                  <AccountProvidersProvider>
+                    <HtmlLang />
+                    <DesktopHostSync />
+                    {children}
+                    <WebContextMenuHost />
+                    <Toaster position="bottom-right" />
+                  </AccountProvidersProvider>
+                </DriveTransfersProvider>
+              </ChatProviderMount>
             </WorkbenchProvider>
           </TooltipProvider>
         </QueryClientProvider>

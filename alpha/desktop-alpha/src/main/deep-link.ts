@@ -3,6 +3,8 @@
  *   dev.agentsanywhere.desktop.v3://sessions/<deviceId>/<sessionId>   open a conversation
  *   dev.agentsanywhere.desktop.v3://devices/<deviceId>                open a device
  *   dev.agentsanywhere.desktop.v3://orches[/<conversationId>]         open Orches workbench
+ *   dev.agentsanywhere.desktop.v3://groups/<roomId>                   open a group chat
+ *   dev.agentsanywhere.desktop.v3://groups/accept?token=...           accept a group invite
  *   dev.agentsanywhere.desktop.v3://claim?code=XXXX-XXXX              device claim page
  *   dev.agentsanywhere.desktop.v3://settings                          open settings
  *   dev.agentsanywhere.desktop.v3://auth/oidc/callback?code=...       OIDC callback
@@ -26,6 +28,7 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/help\/[a-z0-9][a-z0-9-]{0,63}(?:\/[a-z0-9][a-z0-9-]{0,63})?$/u,
   /^\/orches$/u,
   /^\/orches\/[^/]+$/u,
+  /^\/groups\/[^/]+$/u,
   /^\/devices\/[^/]+$/u,
   /^\/sessions\/[^/]+\/[^/]+$/u,
   /^\/auth\/oidc\/callback$/u,
@@ -35,6 +38,7 @@ const ALLOWED: ReadonlyArray<RegExp> = [
 
 const RAW_QUERY_PRESERVED_ROUTES = new Set([
   "/claim",
+  "/groups/accept",
   "/auth/oidc/callback",
   "/auth/desktop-login",
   "/oauth/tokens/callback",

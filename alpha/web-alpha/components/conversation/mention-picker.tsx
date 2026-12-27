@@ -10,16 +10,19 @@ import {
   ImageIcon,
   Loader2Icon,
   LockIcon,
+  UsersIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { isDeviceEncrypted, resolveDeviceColor } from "@/components/workbench/device-status"
 import { IMAGE_EXT } from "@/components/workbench/file-browser"
+import { useSessionGroupMembership } from "@/lib/chat/chat-context"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DeviceRecord, ProjectRecordView, SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
-import type { ComposerMention, MentionKind } from "@/lib/workbench/composer-mentions"
+import type { ComposerGroupContext, ComposerMention, MentionKind } from "@/lib/workbench/composer-mentions"
+import { buildGroupMemberMentionOptions, toComposerGroupContext } from "@/lib/workbench/group-mentions"
 import { buildTemporarySessionContext, deviceInfoCache } from "@/lib/workbench/device-info"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
@@ -45,6 +48,8 @@ export interface MentionContext {
   sessionId?: string | null
   /** True when inside the built-in Orches web assistant (uses MCP tool guidance instead of `orches` CLI). */
   isOrchesAssistant?: boolean
+  /** Optional explicit group context (falls back automatically to `useSessionGroupMembership`). */
+  groupContext?: ComposerGroupContext | null
 }
 
 export interface MentionOption {
@@ -106,6 +111,7 @@ function rankMatch(label: string, haystack: string, query: string): number {
 
 export interface MentionCandidatesResult {
   hasWorkbench: boolean
+  hasGroupMembers: boolean
   items: MentionOption[]
   sections: MentionSection[]
   fileSearchLoading: boolean
@@ -157,6 +163,12 @@ export function useMentionCandidates({
   const contextDeviceId = context?.deviceId ?? null
   const contextCwd = context?.cwd ?? null
   const contextSessionId = context?.sessionId ?? null
+  const liveGroupMembership = useSessionGroupMembership(contextDeviceId, contextSessionId)
+  const resolvedGroupContext = useMemo(
+    () => context?.groupContext ?? toComposerGroupContext(liveGroupMembership),
+    [context?.groupContext, liveGroupMembership]
+  )
+  const hasGroupMembers = Boolean(resolvedGroupContext && resolvedGroupContext.members.length > 0)
 
   // Freeze non-file workbench lists while the `@` popover is open so live status heartbeats,
   // running agent turns, and `updated_at` ticks never re-sort or re-render options under the user's keyboard.
@@ -385,11 +397,22 @@ export function useMentionCandidates({
     }
 
     const byKind: Record<MentionKind, MentionOption[]> = {
+      group_member: [],
       session: [],
       project: [],
       agent: [],
       device: [],
       file: [],
+    }
+
+    // 0. Same-group members ("This Group" tab)
+    if (hasGroupMembers && (allMode || category === "group_member")) {
+      byKind.group_member = buildGroupMemberMentionOptions(
+        resolvedGroupContext,
+        q,
+        limitFor("group_member"),
+        t("groups.leaderBadge")
+      )
     }
 
     // 1. Sessions
@@ -585,7 +608,11 @@ export function useMentionCandidates({
     }
 
     const kindOrder: readonly MentionKind[] =
-      category === "all" ? ["session", "project", "agent", "device", "file"] : [category]
+      category === "all"
+        ? hasGroupMembers
+          ? ["group_member", "session", "project", "agent", "device", "file"]
+          : ["session", "project", "agent", "device", "file"]
+        : [category]
 
     const builtSections: MentionSection[] = []
     const flat: MentionOption[] = []
@@ -612,10 +639,12 @@ export function useMentionCandidates({
     devices,
     effectiveFileCwd,
     fileEntries,
+    hasGroupMembers,
     hasWorkbench,
     infoVersion,
     locale,
     open,
+    resolvedGroupContext,
     sessions,
     t,
     tempContext,
@@ -625,6 +654,7 @@ export function useMentionCandidates({
 
   return {
     hasWorkbench: Boolean(workbench),
+    hasGroupMembers,
     items,
     sections,
     fileSearchLoading,
@@ -673,8 +703,14 @@ export function MentionPicker({
 
   if (!open || !candidates.hasWorkbench) return null
 
+  const visibleCategories: readonly MentionCategory[] = candidates.hasGroupMembers
+    ? ["group_member", ...CATEGORY_ORDER]
+    : CATEGORY_ORDER
+
   const categoryLabel = (cat: MentionCategory): string => {
     switch (cat) {
+      case "group_member":
+        return t("composer.mentionGroupMembers")
       case "all":
         return t("composer.mentionAll")
       case "session":
@@ -706,7 +742,7 @@ export function MentionPicker({
           aria-label={t("composer.mentions")}
           className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
         >
-          {CATEGORY_ORDER.map((cat) => {
+          {visibleCategories.map((cat) => {
             const active = category === cat
             return (
               <button
@@ -830,7 +866,22 @@ export function MentionPicker({
                   )}
                 >
                   <span className="relative flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                    {m.kind === "session" ? (
+                    {m.kind === "group_member" ? (
+                      m.memberKind === "agent" && m.agent ? (
+                        <>
+                          <AgentIcon agent={m.agent} name={m.agentName} className="size-4 text-foreground/85" />
+                          <span
+                            className={cn(
+                              "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-card",
+                              swatch.dotClass
+                            )}
+                            aria-hidden="true"
+                          />
+                        </>
+                      ) : (
+                        <UsersIcon className="size-4 text-foreground/80" aria-hidden="true" />
+                      )
+                    ) : m.kind === "session" ? (
                       <>
                         <AgentIcon agent={m.agent} name={m.agentName} className="size-4 text-foreground/85" />
                         <span

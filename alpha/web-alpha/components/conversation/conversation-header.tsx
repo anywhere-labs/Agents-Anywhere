@@ -41,6 +41,7 @@ import {
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { SessionGroupReturnPill } from "@/components/groups/session-group-return-pill"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -67,6 +68,7 @@ export interface HeaderActions {
 export const ConversationHeader = memo(function ConversationHeader({
   title,
   deviceId,
+  sessionId,
   deviceName,
   agent,
   agentName,
@@ -91,6 +93,7 @@ export const ConversationHeader = memo(function ConversationHeader({
 }: {
   title: string
   deviceId: string
+  sessionId?: string
   deviceName?: string
   /** The agent's id, for its icon before the title; `agentName` names it (tooltip). */
   agent?: string
@@ -315,6 +318,8 @@ export const ConversationHeader = memo(function ConversationHeader({
           )}
           {encrypted && <E2eeLockBadge paired={paired} compact className="shrink-0" />}
         </div>
+
+        <SessionGroupReturnPill deviceId={deviceId} sessionId={sessionId} />
 
         <GlassPillGroup aria-label={t("conv.more")}>
           <Button
