@@ -95,6 +95,7 @@ export const ApprovalDock = memo(function ApprovalDock({
   messages,
   agent,
   disabled,
+  shortcuts = true,
   className,
   onOpenSlot,
   onAnswer,
@@ -103,6 +104,8 @@ export const ApprovalDock = memo(function ApprovalDock({
   messages: Message[]
   agent: string
   disabled?: boolean
+  /** Set to false when the host owns Escape and Enter. Keep the document listener and its hints in sync. */
+  shortcuts?: boolean
   className?: string
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
@@ -118,6 +121,7 @@ export const ApprovalDock = memo(function ApprovalDock({
       messages={messages}
       agent={agent}
       disabled={disabled}
+      shortcuts={shortcuts}
       className={className}
       onOpenSlot={onOpenSlot}
       onAnswer={onAnswer}
@@ -131,6 +135,7 @@ function ApprovalDockCard({
   messages,
   agent,
   disabled,
+  shortcuts = true,
   className,
   onOpenSlot,
   onAnswer,
@@ -140,6 +145,8 @@ function ApprovalDockCard({
   messages: Message[]
   agent: string
   disabled?: boolean
+  /** Set to false when the host owns Escape and Enter. Keep the document listener and its hints in sync. */
+  shortcuts?: boolean
   className?: string
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
@@ -267,7 +274,7 @@ function ApprovalDockCard({
 
   // Keyboard-first navigation for permission & plan approval decision lists (↑↓, Enter, 1-9, Esc).
   useEffect(() => {
-    if (formAction || decisionItems.length === 0 || disabled || answering !== null) return
+    if (!shortcuts || formAction || decisionItems.length === 0 || disabled || answering !== null) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (isImeComposing(e)) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -323,7 +330,7 @@ function ApprovalDockCard({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [activateDecision, answering, decisionItems, declineAction, disabled, formAction, selectedIdx, triggerButton])
+  }, [activateDecision, answering, decisionItems, declineAction, disabled, formAction, selectedIdx, shortcuts, triggerButton])
 
   const updateFormField = (actionId: string, fieldId: string, value: string | string[]) => {
     setFormValues((prev) => ({
@@ -1035,7 +1042,7 @@ function ApprovalDockCard({
                       >
                         {needsConfirm ? `${act.label} ✓` : act.label}
                       </span>
-                      {isActive && (
+                      {shortcuts && isActive && (
                         <CornerDownLeftIcon className="hidden size-3.5 shrink-0 text-muted-foreground sm:block" />
                       )}
                     </button>
@@ -1045,7 +1052,7 @@ function ApprovalDockCard({
             )}
 
             {/* Quiet keyboard shortcut hint bar (desktop only) */}
-            {decisionItems.length > 0 && (
+            {shortcuts && decisionItems.length > 0 && (
               <div className="hidden items-center justify-between gap-2 border-t border-border/50 px-4 py-2 text-xs text-muted-foreground sm:flex">
                 <span>{t("conv.approvalKeysHint")}</span>
                 {declineAction && <span>{t("conv.approvalEscHint")}</span>}

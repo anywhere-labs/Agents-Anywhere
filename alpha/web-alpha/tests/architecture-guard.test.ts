@@ -331,7 +331,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const viewKeys = desktopKernel.slots.getEntries("sidepanel.view").map((e) => e.key).sort()
     expect(viewKeys).toEqual(["blank", "browser", "diff", "file", "files", "subagent", "terminal"])
     const drillEntries = desktopKernel.slots.getEntries("sidebar.drill.pane")
-    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device"])
+    expect(drillEntries.map((e) => e.key).sort()).toEqual(["admin", "device", "groups"])
     for (const entry of drillEntries) {
       expect(typeof entry.meta.matchRoute).toBe("function")
       expect(typeof entry.meta.isAvailable).toBe("function")
@@ -434,7 +434,7 @@ describe("Cordis Web Kernel & Slots architectural guardrails", () => {
     const NEW_FILE_MAX_LINES = 1000
     const legacyCeilings = new Map<string, number>([
       ["components/workbench/workbench-sidebar.tsx", 1870],
-      ["app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx", 2100],
+      ["components/conversation/session-workspace.tsx", 1970],
       ["lib/state/workbench-provider.tsx", 1780],
       ["lib/api/control-http.ts", 2400],
       ["components/workbench/file-browser.tsx", 2300],

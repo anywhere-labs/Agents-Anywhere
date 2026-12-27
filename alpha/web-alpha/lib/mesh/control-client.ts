@@ -203,14 +203,31 @@ export class ControlPlaneClient {
     }
   }
 
-  private async callUnary<Req, Res>(method: string, req: Req): Promise<Res> {
+  private callUnary<Req, Res>(method: string, req: Req): Promise<Res> {
+    return this.serviceUnary(CONTROL_SERVICE, method, req)
+  }
+
+  // Account-scoped services share one authenticated Router and token renewal policy.
+  serviceStream<Req, Res>(service: string, method: string, req: Req, signal: AbortSignal) {
+    return this.streamWithRefresh(mesh => mesh.serverStream<Req, Res>(service, method, req, { signal }))
+  }
+
+  async serviceUnary<Req, Res>(
+    service: string,
+    method: string,
+    req: Req,
+    options?: { optionalScope?: boolean }
+  ): Promise<Res> {
     const mesh = await this.ensureMesh(false)
     try {
-      return await mesh.unary<Req, Res>(CONTROL_SERVICE, method, req)
+      return await mesh.unary<Req, Res>(service, method, req)
     } catch (err) {
+      // Probing a method missing from an older router's scopes must not tear
+      // down live watches, which would trigger another snapshot and probe.
+      if (options?.optionalScope && err instanceof PermissionDeniedError) throw err
       if (this.shouldRefreshOnError(err)) {
         const fresh = await this.ensureMesh(true, mesh)
-        return await fresh.unary<Req, Res>(CONTROL_SERVICE, method, req)
+        return await fresh.unary<Req, Res>(service, method, req)
       }
       throw err
     }

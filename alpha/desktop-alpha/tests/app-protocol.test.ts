@@ -31,6 +31,9 @@ function makeWebRoot(t: test.TestContext): string {
   write("devices/claim.html", "<h1>Static Device Claim</h1>");
   write("devices/_.html", "<h1>Dynamic Device</h1>");
   write("devices/_.txt", "RSC dynamic device");
+  write("groups/_.html", "<h1>Group</h1>");
+  write("groups/_.txt", "RSC group");
+  write("groups/accept.html", "<h1>Invite</h1>");
   write("sessions/_/_.html", "<h1>Dynamic Session</h1>");
   write("sessions/_/_.txt", "RSC dynamic session");
   write("orches/index.html", "<h1>Orches Home</h1>");
@@ -42,6 +45,10 @@ function makeWebRoot(t: test.TestContext): string {
 
 test("resolveStaticFile prefers real static files over dynamic _ placeholders (spec §2 fix)", (t) => {
   const root = makeWebRoot(t);
+
+  assert.equal(resolveStaticFile(root, "/groups/rm_demo")?.file, path.join(root, "groups", "_.html"));
+  assert.equal(resolveStaticFile(root, "/groups/rm_demo.txt")?.file, path.join(root, "groups", "_.txt"));
+  assert.equal(resolveStaticFile(root, "/groups/accept")?.file, path.join(root, "groups", "accept.html"));
 
   // Real static routes win even when they sit under dynamic prefixes.
   assert.equal(resolveStaticFile(root, "/devices/claim")?.file, path.join(root, "devices", "claim.html"));

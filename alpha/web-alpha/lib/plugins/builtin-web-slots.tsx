@@ -8,6 +8,8 @@
  * routing metadata (`matchRoute` / `isAvailable`) and zero render-callback adapters.
  */
 
+import { GroupDrillPane } from "@/components/groups/group-navigation"
+import { GroupSidebarSetting } from "@/components/groups/group-sidebar-setting"
 import { SidebarAdminDrillPane } from "@/components/workbench/sidebar-admin-pane"
 import { SidebarDeviceDrillPane } from "@/components/workbench/sidebar-device-pane"
 import {
@@ -63,6 +65,24 @@ export function registerBuiltinWebSlots(registry: SlotRegistry): void {
       },
     },
     SidebarDeviceDrillPane,
+  )
+  registry.register(
+    {
+      name: "sidebar.drill.pane",
+      key: "groups",
+      order: 30,
+      meta: {
+        matchRoute: ({ pathname, groupsDrill }) =>
+          groupsDrill && /^\/groups\/[^/]+/.test(pathname) ? { kind: "groups" } : null,
+        isAvailable: (_target, { groupsDrill }) => groupsDrill === true,
+      },
+    },
+    GroupDrillPane,
+  )
+
+  registry.register(
+    { name: "settings.general.appearance.rows", id: "group-sidebar", order: 20 },
+    GroupSidebarSetting,
   )
 
   // 2. Left Sidebar top navigation actions (open list ordered by `order`)

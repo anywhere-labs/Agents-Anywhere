@@ -236,8 +236,10 @@ if (!app.requestSingleInstanceLock()) {
     const protocolArgs = [path.resolve(process.argv[1])];
     if (DESKTOP_CHANNEL === "alpha") protocolArgs.push("--alpha");
     app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME, process.execPath, protocolArgs);
+    if (!app.getApplicationNameForProtocol("aa://groups/")) app.setAsDefaultProtocolClient("aa", process.execPath, protocolArgs);
   } else {
     app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME);
+    if (!app.getApplicationNameForProtocol("aa://groups/")) app.setAsDefaultProtocolClient("aa");
   }
 
   const quitFlow = new QuitFlowController({

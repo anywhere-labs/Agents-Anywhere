@@ -155,6 +155,15 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
     ),
     "/auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
   );
+  assert.equal(deepLinkRoute(`${scheme}://groups/rm_test`), "/groups/rm_test");
+  assert.equal(deepLinkFromArgv(["app", "aa://groups/rm_12"]), "/groups/rm_12");
+  assert.equal(deepLinkRoute("aa://groups/accept?token=abc"), "/groups/accept?token=abc");
+  assert.equal(deepLinkFromArgv(["app", "aa:///groups/rm_12"]), "/groups/rm_12");
+  assert.equal(deepLinkRoute("aa:///groups/accept?token=abc"), "/groups/accept?token=abc");
+  assert.equal(deepLinkRoute("aa:////groups/rm_12"), null);
+  assert.equal(deepLinkRoute("aa:///groups/%2e%2e/settings"), null);
+  assert.equal(deepLinkRoute("aa://groups/%2e%2e/settings"), null);
+  assert.equal(deepLinkRoute("aa://settings"), null);
   assert.equal(deepLinkRoute(`${scheme}://settings#encryption`), "/settings#encryption");
   assert.equal(deepLinkRoute(`${scheme}://claim?code=K7M2-9P4X`), "/claim?code=K7M2-9P4X");
   assert.equal(deepLinkRoute(`${scheme}://orches`), "/orches");

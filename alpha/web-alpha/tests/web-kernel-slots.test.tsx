@@ -211,10 +211,11 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
 
     // Built-in left sidebar drill panes (with declarative route matching & availability)
     const drillPanes = webKernel.slots.getEntries("sidebar.drill.pane")
-    expect(drillPanes.map((p) => p.key)).toEqual(["admin", "device"])
+    expect(drillPanes.map((p) => p.key)).toEqual(["admin", "device", "groups"])
     const baseRouteCtx = {
       pathname: "/",
       prevTarget: null,
+      groupsDrill: false,
       isAdmin: true,
       onAdminRoute: false,
       devices: [],
@@ -230,6 +231,9 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
     }
     expect(matchDrill({ pathname: "/admin/users", onAdminRoute: true })).toEqual({ kind: "admin" })
     expect(matchDrill({ pathname: "/sessions/dev-enc/s1" })).toEqual({ kind: "device", id: "dev-enc" })
+    expect(matchDrill({ pathname: "/groups/demo" })).toBeNull()
+    expect(matchDrill({ pathname: "/groups/demo", groupsDrill: true })).toEqual({ kind: "groups" })
+    expect(matchDrill({ pathname: "/", groupsDrill: true })).toBeNull()
     expect(matchDrill({ pathname: "/" })).toBeNull()
 
     // Built-in left sidebar top-nav open slot (list rows render directly without row-level slots)
@@ -250,6 +254,7 @@ describe("SlotRegistry & Cordis SlotRegistryService", () => {
     ])
     expect(webKernel.slots.getEntries("settings.general.appearance.rows").map((e) => e.id)).toEqual([
       "desktop.sidebar-translucency",
+      "group-sidebar",
     ])
     expect(webKernel.slots.getEntries("settings.general.groups").map((e) => e.id)).toEqual([
       "desktop.startup",

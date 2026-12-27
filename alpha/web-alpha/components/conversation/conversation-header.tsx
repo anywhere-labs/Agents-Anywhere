@@ -10,6 +10,7 @@ import { useRouter } from "next/navigation"
 import { memo, useRef, useState } from "react"
 import {
   CopyIcon,
+  MessagesSquareIcon,
   DownloadIcon,
   EllipsisIcon,
   EyeIcon,
@@ -57,6 +58,7 @@ export interface HeaderActions {
   fork?: () => void
   compact?: () => void
   reload?: () => void
+  createGroup?: () => void
   details: () => void
   copyId: () => void
   exportContext?: () => void
@@ -70,7 +72,6 @@ export const ConversationHeader = memo(function ConversationHeader({
   deviceName,
   agent,
   agentName,
-  cwd,
   state,
   encrypted,
   paired,
@@ -255,6 +256,7 @@ export const ConversationHeader = memo(function ConversationHeader({
                     onSelect: actions.reload,
                   },
                   { type: "separator" },
+                  actions.createGroup ? { id: "create-group", label: t("group.newChatGroup"), onSelect: actions.createGroup } : null,
                   {
                     id: "details",
                     label: t("conv.details"),
@@ -352,6 +354,9 @@ export const ConversationHeader = memo(function ConversationHeader({
                 {reloadLabel}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
+              {actions.createGroup && <DropdownMenuItem onClick={actions.createGroup}>
+                <MessagesSquareIcon />{t("group.newChatGroup")}
+              </DropdownMenuItem>}
               <DropdownMenuItem onClick={actions.details}>
                 <InfoIcon />
                 {t("conv.details")}

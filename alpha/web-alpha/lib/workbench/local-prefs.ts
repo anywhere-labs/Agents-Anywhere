@@ -79,6 +79,8 @@ export interface WorkbenchLocalPrefs {
   expandedDevices?: string[]
   collapsedProjects?: string[]
   devicesSectionOpen?: boolean
+  groupsSectionOpen?: boolean
+  groupsDrill?: boolean
   pinnedSectionOpen?: boolean
   projectsSectionOpen?: boolean
   recentSectionOpen?: boolean
@@ -132,6 +134,8 @@ const KNOWN_WORKBENCH_PREFS_KEYS: ReadonlySet<string> = new Set<keyof WorkbenchL
   "expandedDevices",
   "collapsedProjects",
   "devicesSectionOpen",
+  "groupsSectionOpen",
+  "groupsDrill",
   "pinnedSectionOpen",
   "projectsSectionOpen",
   "recentSectionOpen",
@@ -168,6 +172,8 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   expandedDevices: [],
   collapsedProjects: [],
   devicesSectionOpen: true,
+  groupsSectionOpen: true,
+  groupsDrill: false,
   pinnedSectionOpen: true,
   projectsSectionOpen: true,
   recentSectionOpen: true,

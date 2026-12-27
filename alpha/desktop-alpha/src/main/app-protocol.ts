@@ -45,6 +45,7 @@ export function isAllowedAppSessionPermission(permission: string, requestingUrl:
 const DYNAMIC_ROUTES: ReadonlyArray<{ prefix: string; ids: number }> = [
   { prefix: "devices", ids: 1 },
   { prefix: "sessions", ids: 2 },
+  { prefix: "groups", ids: 1 },
   { prefix: "orches", ids: 1 },
 ];
 const PLACEHOLDER = "_";

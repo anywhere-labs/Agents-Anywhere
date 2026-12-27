@@ -103,6 +103,8 @@ if (isDirectExecution) {
   }
 
   const expectedFiles = new Map();
+  const { renderChatContract } = await import("./chat-contract.mjs");
+  expectedFiles.set("chat.ts", renderChatContract());
   for (const file of CLIENT_FILES) {
     const srcPath = path.join(srcDir, file);
     if (!existsSync(srcPath)) {

@@ -16,7 +16,7 @@
  *      fine-grained slice isolation.
  */
 
-import { act, cleanup, render } from "@testing-library/react"
+import { act, cleanup, render, renderHook } from "@testing-library/react"
 import { Profiler, StrictMode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -693,4 +693,35 @@ describe("Per-session Cordis child Fiber runtime", () => {
     await rt.dispose()
     await kernel.dispose()
   })
+})
+
+it("delegates embedded tools without mutating the 1:1 layout and releases the watch on unmount", async () => {
+  const open = vi.fn()
+  const tab = vi.fn()
+  const stopped = vi.fn()
+  const { ports } = createFakePorts({
+    openSessionTab: tab,
+    async *watchSession(signal) {
+      signal.addEventListener("abort", stopped, { once: true })
+      yield makeSnapshotEvent(makeSession("embedded"))
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }))
+    },
+  })
+  const { result, unmount } = renderHook(() => useSessionRuntime({
+    deviceId: "dev-1", sessionId: "embedded", offline: false, paired: true, initialRemoteLayout: null,
+    tunnelManager: null, tunnelDevice: null, patchLocalSessionMeta: vi.fn(), refreshSessions: vi.fn(),
+    onPanelOpenRequested: vi.fn(), onOpenFullSession: open, portsOverride: ports,
+  }))
+  await flushTicks()
+  const { actions } = result.current
+  actions.openPathInPanel("src/file.ts")
+  actions.openPanelView("diff")
+  actions.openPanelView("terminal")
+  actions.openSubagentInPanel("review")
+  actions.openBrowserUrl("https://example.test/")
+  expect(open).toHaveBeenCalledTimes(5)
+  expect(tab).not.toHaveBeenCalled()
+  unmount()
+  await flushTicks()
+  expect(stopped).toHaveBeenCalledTimes(1)
 })

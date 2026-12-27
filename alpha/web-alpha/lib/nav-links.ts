@@ -37,6 +37,8 @@ export type AppNavSettingsSection =
   | "about"
 
 export type AppNavRoute =
+  | { kind: "group"; roomId: string }
+  | { kind: "groupInvite"; token: string }
   | { kind: "session"; deviceId: string; sessionId: string }
   | { kind: "device"; deviceId: string; tab?: AppNavDeviceTab; settings?: AppNavDeviceSettings }
   | { kind: "new"; deviceId?: string; agent?: string; cwd?: string }
@@ -329,6 +331,13 @@ export function parseAppNavLink(raw: string): AppNavRoute | null {
   if (!params) return null
 
   switch (root) {
+    case "groups": {
+      if (rest.length !== 1) return null
+      const roomId = decodeIdentifierStrict(rest[0]!)
+      const token = params.get("token")
+      if (roomId === "accept" && token && /^[a-zA-Z0-9._~-]+$/.test(token)) return { kind: "groupInvite", token }
+      return roomId && /^rm_[a-zA-Z0-9_-]+$/.test(roomId) ? { kind: "group", roomId } : null
+    }
     case "sessions": {
       if (rest.length !== 2) return null
       const deviceId = decodeIdentifierStrict(rest[0]!)
@@ -449,6 +458,10 @@ export function parseAppNavLink(raw: string): AppNavRoute | null {
 /** Canonical `aa://` URL for an `AppNavRoute` (used for display titles, copy-link, and serialization). */
 export function canonicalAppNavUrl(route: AppNavRoute): string {
   switch (route.kind) {
+    case "group":
+      return `aa://groups/${encodeURIComponent(route.roomId)}`
+    case "groupInvite":
+      return `aa://groups/accept?token=${encodeURIComponent(route.token)}`
     case "session":
       return `aa://sessions/${encodeNavComponent(route.deviceId)}/${encodeNavComponent(route.sessionId)}`
     case "device": {
@@ -490,6 +503,10 @@ export function canonicalAppNavUrl(route: AppNavRoute): string {
 /** Next.js / Desktop workbench route corresponding to an `AppNavRoute`. */
 export function appNavRouteToWebHref(route: AppNavRoute): string {
   switch (route.kind) {
+    case "group":
+      return `/groups/${encodeURIComponent(route.roomId)}`
+    case "groupInvite":
+      return `/groups/accept?token=${encodeURIComponent(route.token)}`
     case "session":
       return `/sessions/${encodeNavComponent(route.deviceId)}/${encodeNavComponent(route.sessionId)}`
     case "device": {
@@ -572,6 +589,10 @@ export function dispatchAppRouteToMobileBridge(
 ): boolean {
   const canonicalUrl = canonicalAppNavUrl(route)
   switch (route.kind) {
+    case "group":
+    case "groupInvite":
+      opts?.onUnsupported?.(route)
+      return false
     case "session":
       bridge.navOpenSession(route.deviceId, route.sessionId)
       return true

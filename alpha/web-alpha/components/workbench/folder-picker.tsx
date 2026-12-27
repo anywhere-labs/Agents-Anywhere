@@ -129,13 +129,11 @@ export function FolderPickerDialog({
   )
 
   useEffect(() => {
-    if (!open) {
-      resetCreateForm()
-      return
-    }
     let alive = true
     queueMicrotask(() => {
-      if (alive) void load(start)
+      if (!alive) return
+      if (open) void load(start)
+      else resetCreateForm()
     })
     return () => {
       alive = false
@@ -357,17 +355,23 @@ export function FolderPickerDialog({
   )
 }
 
+type DirectoryProject = { cwd: string; name: string; pinned?: boolean }
+
 /** The directory menu's rows: no project (temporary), home, scrollable projects list, then browse. */
 export function DirectoryOptions({
   value,
   recent,
+  recommended,
   onPick,
   onBrowse,
+  onCreate,
 }: {
   value: string | null
-  recent: { cwd: string; name: string; pinned?: boolean }[]
+  recent: DirectoryProject[]
+  recommended?: { label: string; otherLabel: string; items: DirectoryProject[] }
   onPick: (cwd: string | null) => void
   onBrowse: () => void
+  onCreate?: () => void
 }) {
   const { t } = useI18n()
   const isHome = isHomeDirectory(value)
@@ -387,28 +391,27 @@ export function DirectoryOptions({
       {meta && <span className="min-w-0 flex-1 truncate text-right font-mono text-xs text-muted-foreground">{meta}</span>}
     </button>
   )
+  const projectRow = (p: DirectoryProject) =>
+    row(p.cwd, value === p.cwd, p.pinned ? <PinIcon /> : <FolderIcon />, p.name, tildePath(p.cwd), () => onPick(p.cwd))
+  const label = (title: string) => (
+    <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-muted-foreground">{title}</p>
+  )
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-0.5">
       {row("no-project", value === null, <MessageSquareDashedIcon />, t("newConv.noProject"), t("newConv.temporaryMeta"), () => onPick(null))}
       {row("home", isHome, <HomeIcon />, t("newConv.homeDirectory"), "~", () => onPick("~"))}
-      {nonHomeRecent.length > 0 && (
+      {(recommended || nonHomeRecent.length > 0) && (
         <>
-          <p className="shrink-0 px-3 pt-2 pb-1 text-xs text-muted-foreground">{t("device.projects")}</p>
+          {label(recommended?.label ?? t("device.projects"))}
           <div className="sidebar-scroll-fade flex max-h-[min(14rem,40dvh)] min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain">
-            {nonHomeRecent.map((p) =>
-              row(
-                p.cwd,
-                value === p.cwd,
-                p.pinned ? <PinIcon /> : <FolderIcon />,
-                p.name,
-                tildePath(p.cwd),
-                () => onPick(p.cwd)
-              )
-            )}
+            {recommended?.items.map(projectRow)}
+            {recommended && nonHomeRecent.length > 0 && label(recommended.otherLabel)}
+            {nonHomeRecent.map(projectRow)}
           </div>
         </>
       )}
       <div className="mt-1 shrink-0 border-t border-border pt-1">
+        {onCreate && row("create", false, <FolderPlusIcon />, t("projects.createModalTitle"), null, onCreate)}
         {row("browse", false, <FolderIcon />, t("newConv.browse"), null, onBrowse)}
       </div>
     </div>

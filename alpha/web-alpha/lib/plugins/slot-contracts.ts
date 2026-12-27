@@ -46,6 +46,7 @@ export interface SidebarDrillTarget {
 export interface SidebarDrillRouteContext {
   readonly pathname: string
   readonly prevTarget: SidebarDrillTarget | null
+  readonly groupsDrill?: boolean
   readonly isAdmin: boolean
   readonly onAdminRoute: boolean
   readonly devices: readonly DeviceRecord[]

@@ -7,7 +7,7 @@
 // Concrete views (`ChangesTab`, `ConversationTerminal`, `FileBrowser`, `FilePreview`, `SubagentPanelView`,
 // `SideBrowserView`, `PanelNewTab`) live in their own focused modules and register via `builtin-sidepanel-slots.tsx`.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { LayoutListIcon, PlusIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -137,6 +137,7 @@ export const SidePanel = memo(function SidePanel({
   activeFileEditVersion = 0,
   clearWinTitlebar = true,
   hideTopControls = false,
+  customTabs,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -180,6 +181,7 @@ export const SidePanel = memo(function SidePanel({
   clearWinTitlebar?: boolean
   /** Omit Web's `<GlassPillGroup>` (`[+ ×]`) when native hosts its own Liquid Glass button group aligned to `--aa-panel-tabbar-height`. */
   hideTopControls?: boolean
+  customTabs?: { icon: (id: string) => ReactNode; busy?: (id:string)=>boolean; render: (id: string, active: boolean) => ReactNode }
   className?: string
 }) {
   const { t } = useI18n()
@@ -194,6 +196,7 @@ export const SidePanel = memo(function SidePanel({
     isLocalDevice: workbench?.isLocalDevice,
   })
   const tabLabel = (tab: PanelTabSpec): string => {
+    if (customTabs && tab.title) return tab.title
     if (tab.kind === "terminal") {
       const ordinal = terminalTabOrdinal(tabs, tab.id)
       return ordinal > 1 ? `${t("panel.terminal")} ${ordinal}` : t("panel.terminal")
@@ -629,7 +632,7 @@ export const SidePanel = memo(function SidePanel({
                       hideTopControls ? "h-[40px]" : "h-8",
                     )}
                   >
-                    {tab.kind === "file" && tab.path ? (
+                    {customTabs ? customTabs.icon(tab.id) : tab.kind === "file" && tab.path ? (
                       <FileTypeIcon path={tab.path} className="size-3.5 shrink-0" />
                     ) : (
                       <Icon className="size-3.5 shrink-0" />
@@ -648,7 +651,7 @@ export const SidePanel = memo(function SidePanel({
                         : "opacity-70 group-hover/tab:opacity-100 focus-visible:opacity-100 @max-[340px]/panel:hidden",
                     )}
                   >
-                    <XIcon className="size-3" />
+                    {!active && customTabs?.busy?.(tab.id) ? <span className="size-1.5 rounded-full bg-foreground"/> : <XIcon className="size-3" />}
                   </button>
                 </div>
               </Fragment>
@@ -669,6 +672,7 @@ export const SidePanel = memo(function SidePanel({
             <ScopedStatusCapsule className={activeCapsuleClass} />
             {tabs.map((tab) => {
               const active = tab.id === activeId
+              if (customTabs) return <Fragment key={tab.id}>{customTabs.render(tab.id, active)}</Fragment>
               const viewEntry = slotRegistry.getKeyed("sidepanel.view", tab.kind)
               const hideClass =
                 viewEntry?.meta.useContentVisibilityWhenHidden !== false

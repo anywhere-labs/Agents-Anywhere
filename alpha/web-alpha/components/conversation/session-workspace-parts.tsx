@@ -180,6 +180,7 @@ const RECONNECT_PILL_DEBOUNCE_MS = 350
 const RECONNECTED_FLASH_MS = 1600
 
 export function SessionStatusCapsule({
+  embedded = false,
   hasMessages,
   offline,
   meshConnected,
@@ -193,6 +194,7 @@ export function SessionStatusCapsule({
   onRetry,
   onNormalFallback,
 }: {
+  embedded?: boolean
   hasMessages: boolean
   offline: boolean
   meshConnected: boolean
@@ -383,5 +385,5 @@ export function SessionStatusCapsule({
   ])
 
   if (items.length === 0) return null
-  return <StatusCapsule items={items} />
+  return <StatusCapsule items={items} className={embedded ? "top-2" : undefined} />
 }
