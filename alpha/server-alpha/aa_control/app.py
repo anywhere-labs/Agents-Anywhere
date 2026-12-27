@@ -244,6 +244,7 @@ def create_app(
         group_router=group_router,
     )
     push_service.set_chat_lifecycle_hook(chat_lifecycle_hook)
+    chat_lifecycle_hook.set_on_room_summary_changed(chat_service.broadcast_room_summary_to_members)
     device_service.set_chat_router(group_router)
     share_service.set_on_device_access_changed(
         lambda uid, did: chat_service.notify_device_access_changed(user_id=uid, device_id=did)
@@ -389,6 +390,7 @@ def create_app(
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("shutdown teardown {} failed: {}", label, exc)
 
+            await _safe_close("chat_lifecycle_hook", chat_lifecycle_hook.close())
             await _safe_close("auth_service", auth_service.close())
             if owns_router_pool and isinstance(pool, MeshCallRouterPool):
                 await _safe_close("router_pool", pool.stop())

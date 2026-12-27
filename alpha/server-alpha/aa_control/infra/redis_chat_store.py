@@ -36,7 +36,7 @@ class ChatChannelSubscription:
     async def next_message(
         self,
         *,
-        timeout: float = 15.0,
+        timeout: float | None = 15.0,
     ) -> tuple[Literal["item", "resync", "closed", "timeout"], dict[str, Any] | None]:
         kind, raw = await self._sub.next_event(timeout=timeout)
         if kind != "item" or raw is None:

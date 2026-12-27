@@ -15,7 +15,7 @@ import secrets
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import insert, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -154,6 +154,32 @@ class ChatEventsRepositoryMixin:
                 return None
             out = await conn.execute(select(tbl).where(tbl.c.id == event_id))
             row = out.mappings().first()
+            return to_event(row) if row is not None else None
+
+    async def update_interaction_event_if_pending(
+        self,
+        event_id: str,
+        *,
+        payload: dict[str, Any],
+    ) -> ChatEventRow | None:
+        """Atomically update an ``interaction`` event ONLY if its persisted status is still ``pending``."""
+        tbl = schema.chat_events
+        payload_json = json.dumps(payload, ensure_ascii=False)
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(
+                    tbl.c.id == event_id,
+                    tbl.c.kind == "interaction",
+                    or_(
+                        tbl.c.payload_json.contains('"status": "pending"'),
+                        tbl.c.payload_json.contains('"status":"pending"'),
+                    ),
+                )
+                .values(payload_json=payload_json)
+                .returning(*tbl.c)
+            )
+            row = res.mappings().first()
             return to_event(row) if row is not None else None
 
     async def list_events_page(
@@ -342,17 +368,19 @@ class ChatEventsRepositoryMixin:
         participant_id: str,
         from_statuses: Sequence[str],
         to_status: str,
+        max_event_seq: int | None = None,
     ) -> list[ChatDeliveryRow]:
         tbl = schema.chat_deliveries
         now = utc_now_iso()
         async with self._engine.begin() as conn:
-            sel = await conn.execute(
-                select(tbl.c.id).where(
-                    tbl.c.room_id == room_id,
-                    tbl.c.target_participant_id == participant_id,
-                    tbl.c.status.in_(list(from_statuses)),
-                )
+            stmt = select(tbl.c.id).where(
+                tbl.c.room_id == room_id,
+                tbl.c.target_participant_id == participant_id,
+                tbl.c.status.in_(list(from_statuses)),
             )
+            if max_event_seq is not None:
+                stmt = stmt.where(tbl.c.event_seq <= max_event_seq)
+            sel = await conn.execute(stmt)
             ids = [str(r[0]) for r in sel.all()]
             if not ids:
                 return []
@@ -361,3 +389,36 @@ class ChatEventsRepositoryMixin:
             )
             out = await conn.execute(select(tbl).where(tbl.c.id.in_(ids)))
             return [to_delivery(r) for r in out.mappings().all()]
+
+    async def promote_oldest_queued_delivery(
+        self,
+        *,
+        room_id: str,
+        participant_id: str,
+    ) -> ChatDeliveryRow | None:
+        """Atomically promote the oldest ``queued`` delivery for a participant to ``delivered``
+        when the session starts its next turn."""
+        tbl = schema.chat_deliveries
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            sel = await conn.execute(
+                select(tbl.c.id)
+                .where(
+                    tbl.c.room_id == room_id,
+                    tbl.c.target_participant_id == participant_id,
+                    tbl.c.status == "queued",
+                )
+                .order_by(tbl.c.event_seq.asc(), tbl.c.created_at.asc())
+                .limit(1)
+            )
+            row_id = sel.scalar()
+            if not row_id:
+                return None
+            res = await conn.execute(
+                update(tbl)
+                .where(tbl.c.id == row_id, tbl.c.status == "queued")
+                .values(status="delivered", updated_at=now)
+                .returning(*tbl.c)
+            )
+            updated = res.mappings().first()
+            return to_delivery(updated) if updated is not None else None

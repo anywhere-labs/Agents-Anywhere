@@ -7,13 +7,18 @@ participants, read cursors, invites, and atomic 1-shot post-turn wake states.
 from __future__ import annotations
 
 import secrets
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from sqlalchemy import and_, case, delete, desc, func, insert, select, update
+from sqlalchemy import and_, case, delete, desc, func, insert, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from aa_control.core.chat_models import ERR_INVITE_INVALID
+from aa_control.core.errors import ConflictError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.repos.chat_events_repository import ChatEventsRepositoryMixin
@@ -185,6 +190,41 @@ class ChatRepository(ChatEventsRepositoryMixin):
         async with self._engine.begin() as conn:
             res = await conn.execute(delete(tbl).where(tbl.c.id == room_id))
             return bool(res.rowcount and res.rowcount > 0)
+
+    async def increment_auto_hops_if_below_limit(self, room_id: str) -> ChatRoomRow | None:
+        """Atomically increment ``current_auto_hops`` iff the room is not paused and
+        ``max_auto_hops == 0 OR current_auto_hops < max_auto_hops``. Returns the updated
+        room row on success or ``None`` if paused / hop limit reached."""
+        tbl = schema.chat_rooms
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(
+                    tbl.c.id == room_id,
+                    tbl.c.paused.is_(False),
+                    or_(tbl.c.max_auto_hops == 0, tbl.c.current_auto_hops < tbl.c.max_auto_hops),
+                )
+                .values(current_auto_hops=tbl.c.current_auto_hops + 1, updated_at=now)
+                .returning(*tbl.c)
+            )
+            row = res.mappings().first()
+            return to_room(row) if row is not None else None
+
+    async def pause_room_for_auto_hop_limit(self, room_id: str) -> ChatRoomRow | None:
+        """Atomically transition an unpaused room to ``paused=True, pause_reason='auto_hop_limit'``.
+        Returns the updated room row only for the single worker that won the transition."""
+        tbl = schema.chat_rooms
+        now = utc_now_iso()
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(tbl)
+                .where(tbl.c.id == room_id, tbl.c.paused.is_(False))
+                .values(paused=True, pause_reason="auto_hop_limit", updated_at=now)
+                .returning(*tbl.c)
+            )
+            row = res.mappings().first()
+            return to_room(row) if row is not None else None
 
     # ------------------------------------------------------------------
     # Participants
@@ -559,43 +599,33 @@ class ChatRepository(ChatEventsRepositoryMixin):
         user_id: str,
         last_read_seq: int,
     ) -> ChatReadCursorRow:
+        """Single-statement atomic monotonic cursor upsert (PostgreSQL & SQLite 3.35+)."""
         tbl = schema.chat_read_cursors
         now = utc_now_iso()
         target_seq = max(0, int(last_read_seq))
         async with self._engine.begin() as conn:
-            existing_res = await conn.execute(
-                select(tbl).where(and_(tbl.c.room_id == room_id, tbl.c.user_id == user_id))
+            ins_fn = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
+            base = ins_fn(tbl).values(
+                room_id=room_id,
+                user_id=user_id,
+                last_read_seq=target_seq,
+                updated_at=now,
             )
-            existing = existing_res.mappings().first()
-            if existing is None:
-                await conn.execute(
-                    insert(tbl).values(
-                        room_id=room_id,
-                        user_id=user_id,
-                        last_read_seq=target_seq,
-                        updated_at=now,
-                    )
-                )
-                return ChatReadCursorRow(
-                    room_id=room_id,
-                    user_id=user_id,
-                    last_read_seq=target_seq,
-                    updated_at=now,
-                )
-            next_val = max(int(existing["last_read_seq"]), target_seq)
-            if next_val != int(existing["last_read_seq"]):
-                await conn.execute(
-                    update(tbl)
-                    .where(and_(tbl.c.room_id == room_id, tbl.c.user_id == user_id))
-                    .values(last_read_seq=next_val, updated_at=now)
-                )
-                return ChatReadCursorRow(
-                    room_id=room_id,
-                    user_id=user_id,
-                    last_read_seq=next_val,
-                    updated_at=now,
-                )
-            return to_cursor(existing)
+            stmt = base.on_conflict_do_update(
+                index_elements=[tbl.c.room_id, tbl.c.user_id],
+                set_={
+                    "last_read_seq": case(
+                        (tbl.c.last_read_seq < base.excluded.last_read_seq, base.excluded.last_read_seq),
+                        else_=tbl.c.last_read_seq,
+                    ),
+                    "updated_at": case(
+                        (tbl.c.last_read_seq < base.excluded.last_read_seq, base.excluded.updated_at),
+                        else_=tbl.c.updated_at,
+                    ),
+                },
+            ).returning(*tbl.c)
+            res = await conn.execute(stmt)
+            return to_cursor(res.mappings().one())
 
     # ------------------------------------------------------------------
     # Invites
@@ -669,15 +699,94 @@ class ChatRepository(ChatEventsRepositoryMixin):
             )
             return bool(res.rowcount and res.rowcount > 0)
 
-    async def mark_invite_accepted(self, *, invite_id: str, user_id: str) -> None:
-        tbl = schema.chat_invites
+    async def accept_invite_and_add_human(
+        self,
+        *,
+        invite_id: str,
+        room_id: str,
+        user_id: str,
+        display_name: str,
+        email: str | None,
+        avatar_url: str | None,
+        handle_picker: Callable[[set[str]], str],
+    ) -> tuple[ChatParticipantRow, ChatRoomRow]:
+        """Atomically claim a single-use invite and add the accepting user as a human participant
+        inside one DB transaction (rolls back the invite claim if participant insertion fails)."""
+        invites = schema.chat_invites
+        parts = schema.chat_participants
+        rooms = schema.chat_rooms
         now = utc_now_iso()
-        async with self._engine.begin() as conn:
-            await conn.execute(
-                update(tbl)
-                .where(tbl.c.id == invite_id, tbl.c.accepted_at.is_(None))
-                .values(accepted_by_user_id=user_id, accepted_at=now)
-            )
+        now_ts = int(time.time())
+        pid = f"pt_{secrets.token_hex(12)}"
+        try:
+            async with self._engine.begin() as conn:
+                claim_res = await conn.execute(
+                    update(invites)
+                    .where(
+                        invites.c.id == invite_id,
+                        invites.c.room_id == room_id,
+                        invites.c.accepted_at.is_(None),
+                        invites.c.revoked_at.is_(None),
+                        invites.c.expires_at > now_ts,
+                    )
+                    .values(accepted_by_user_id=user_id, accepted_at=now)
+                )
+                if not claim_res.rowcount or claim_res.rowcount != 1:
+                    raise ConflictError(
+                        "invite has already been used, revoked, or expired",
+                        code=ERR_INVITE_INVALID,
+                    )
+
+                active_handles_res = await conn.execute(
+                    select(parts.c.handle).where(
+                        parts.c.room_id == room_id,
+                        parts.c.removed_at.is_(None),
+                    )
+                )
+                existing_handles = {str(r[0]) for r in active_handles_res.all()}
+                handle = handle_picker(existing_handles)
+
+                await conn.execute(
+                    insert(parts).values(
+                        id=pid,
+                        room_id=room_id,
+                        kind="human",
+                        handle=handle,
+                        display_name=display_name,
+                        role="member",
+                        user_id=user_id,
+                        email=email,
+                        avatar_url=avatar_url,
+                        activity="idle",
+                        activity_updated_at=now,
+                        joined_at=now,
+                        removed_at=None,
+                    )
+                )
+                human_count_res = await conn.execute(
+                    select(func.count())
+                    .select_from(parts)
+                    .where(
+                        parts.c.room_id == room_id,
+                        parts.c.kind == "human",
+                        parts.c.removed_at.is_(None),
+                    )
+                )
+                human_count = int(human_count_res.scalar() or 0)
+                await conn.execute(
+                    update(rooms)
+                    .where(rooms.c.id == room_id)
+                    .values(
+                        has_external_humans=human_count > 1,
+                        roster_version=rooms.c.roster_version + 1,
+                        updated_at=now,
+                    )
+                )
+                p_res = await conn.execute(select(parts).where(parts.c.id == pid))
+                r_res = await conn.execute(select(rooms).where(rooms.c.id == room_id))
+                return to_participant(p_res.mappings().one()), to_room(r_res.mappings().one())
+        except IntegrityError as exc:
+            raise classify_participant_integrity_error(exc) from exc
 
     # ------------------------------------------------------------------
     # Wake States (atomic multi-worker 1-shot Post-Turn Nudge)
@@ -692,29 +801,13 @@ class ChatRepository(ChatEventsRepositoryMixin):
         active_event_seq: int,
         role: str,
     ) -> ChatWakeStateRow:
+        """Single-statement atomic wake-state upsert (PostgreSQL & SQLite 3.35+)."""
         tbl = schema.chat_wake_states
         wake_id = f"wk_{secrets.token_hex(10)}"
         now = utc_now_iso()
         async with self._engine.begin() as conn:
-            await conn.execute(
-                delete(tbl).where(
-                    and_(tbl.c.room_id == room_id, tbl.c.participant_id == participant_id)
-                )
-            )
-            await conn.execute(
-                insert(tbl).values(
-                    room_id=room_id,
-                    participant_id=participant_id,
-                    wake_id=wake_id,
-                    active_event_id=active_event_id,
-                    active_event_seq=active_event_seq,
-                    role=role,
-                    posted_since_wake=False,
-                    nudged=False,
-                    updated_at=now,
-                )
-            )
-            return ChatWakeStateRow(
+            ins_fn = pg_insert if conn.dialect.name == "postgresql" else sqlite_insert
+            base = ins_fn(tbl).values(
                 room_id=room_id,
                 participant_id=participant_id,
                 wake_id=wake_id,
@@ -725,6 +818,20 @@ class ChatRepository(ChatEventsRepositoryMixin):
                 nudged=False,
                 updated_at=now,
             )
+            stmt = base.on_conflict_do_update(
+                index_elements=[tbl.c.room_id, tbl.c.participant_id],
+                set_={
+                    "wake_id": base.excluded.wake_id,
+                    "active_event_id": base.excluded.active_event_id,
+                    "active_event_seq": base.excluded.active_event_seq,
+                    "role": base.excluded.role,
+                    "posted_since_wake": False,
+                    "nudged": False,
+                    "updated_at": base.excluded.updated_at,
+                },
+            ).returning(*tbl.c)
+            res = await conn.execute(stmt)
+            return to_wake(res.mappings().one())
 
     async def mark_wake_state_posted(self, *, room_id: str, participant_id: str) -> None:
         tbl = schema.chat_wake_states

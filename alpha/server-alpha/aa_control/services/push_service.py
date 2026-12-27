@@ -50,6 +50,7 @@ from aa_control.core.push import (
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.repositories import ControlRepository, UserPushPreferencesRow
 from aa_control.infra.redis_store import RedisControlStore
+from aa_control.services.chat_push import enqueue_chat_mention_pushes
 
 
 def _truncate_alert_text(raw: str, limit: int) -> str:
@@ -400,22 +401,12 @@ class PushService:
         self, *, user_id: str, room_id: str, room_title: str,
         sender_display_name: str, preview_text: str, event_id: str,
     ) -> int:
-        if not await self._redis.claim_push_event_dedup(user_id=user_id, event_id=f"chat:{event_id}"):
-            return 0
-        queued = 0
-        for client in await self._repo.list_push_clients_for_user(user_id):
-            if not client.push_token:
-                continue
-            await self._redis.enqueue_push_job({
-                "job_id": f"push_chat_{secrets.token_hex(10)}", "user_id": user_id, "client_id": client.id,
-                "platform": client.platform, "push_token": client.push_token, "device_id": room_id,
-                "event_type": "activity", "encrypted_device": False, "room_id": room_id,
-                "deep_link": f"aa://groups/{room_id}", "title": f"{sender_display_name} · {room_title}",
-                "body": preview_text or f"{sender_display_name} 提到了你", "event_id": event_id,
-                "attempt": 0, "created_at": utc_now_iso(),
-            })
-            queued += 1
-        return queued
+        return await enqueue_chat_mention_pushes(
+            repo=self._repo, redis_store=self._redis, get_user_prefs=self._get_user_prefs_safe,
+            merge_effective_prefs=_merge_effective_prefs, user_id=user_id, room_id=room_id,
+            room_title=room_title, sender_display_name=sender_display_name,
+            preview_text=preview_text, event_id=event_id,
+        )
 
     @property
     def vapid_public_key(self) -> str | None:
@@ -918,13 +909,13 @@ class PushService:
         is_encrypted = effective_mode == "encrypted"
         if self._chat_lifecycle_hook is not None and not is_encrypted and req.session_id:
             try:
-                await self._chat_lifecycle_hook.on_device_session_event(
+                self._chat_lifecycle_hook.dispatch_device_session_event(
                     device_id=device.id, session_id=req.session_id, event_type=req.event_type,
                     interaction_id=req.interaction_id, interaction_role=req.interaction_role,
                     blocking=req.blocking, title=req.title, detail=req.detail,
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("chat lifecycle hook failed device={} err={}", device.id, exc)
+                logger.warning("chat lifecycle hook dispatch failed device={} err={}", device.id, exc)
         user_prefs = await self._get_user_prefs_safe(device.user_id)
 
         # Suppress collaborator-triggered pushes to the device owner unless explicitly opted in.

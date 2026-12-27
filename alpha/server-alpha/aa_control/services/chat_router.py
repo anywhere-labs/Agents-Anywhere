@@ -381,45 +381,37 @@ class GroupRouter:
         if not targets:
             return []
 
-        if not triggered_by_human and orch is not None and orch.paused:
+        if orch is not None and orch.paused:
             return []
 
-        # Soft auto-hop breaker for Agent -> Agent chains.
+        # Atomic soft auto-hop breaker for Agent -> Agent chains.
         if not triggered_by_human and orch is not None:
-            if orch.max_auto_hops > 0 and orch.current_auto_hops >= orch.max_auto_hops:
-                updated_room_row = await self._chat.update_room(
-                    room.id,
-                    paused=True,
-                    pause_reason="auto_hop_limit",
-                )
-                sys_row, _ = await self._chat.append_event(
-                    room_id=room.id,
-                    kind="system",
-                    payload=SystemPayload(
-                        system_type="auto_hop_limit_reached",
-                        text=f"AI 已连续协作 {orch.max_auto_hops} 轮，已自动暂停下一跳，请点击继续。",
-                        meta={"max_auto_hops": str(orch.max_auto_hops)},
-                    ).model_dump(),
-                )
-                if updated_room_row is not None:
+            bumped_row = await self._chat.increment_auto_hops_if_below_limit(room.id)
+            if bumped_row is None:
+                paused_row = await self._chat.pause_room_for_auto_hop_limit(room.id)
+                if paused_row is not None:
+                    sys_row, _ = await self._chat.append_event(
+                        room_id=room.id,
+                        kind="system",
+                        payload=SystemPayload(
+                            system_type="auto_hop_limit_reached",
+                            text=f"AI 已连续协作 {orch.max_auto_hops} 轮，已自动暂停下一跳，请点击继续。",
+                            meta={"max_auto_hops": str(orch.max_auto_hops)},
+                        ).model_dump(),
+                    )
                     await self._redis.publish_chat_room_frame(
                         room.id,
-                        RoomWatchFrame(type="room_upsert", room=room_from_row(updated_room_row)),
+                        RoomWatchFrame(type="room_upsert", room=room_from_row(paused_row)),
                     )
-                await self._redis.publish_chat_room_frame(
-                    room.id,
-                    RoomWatchFrame(type="event_upsert", event=event_from_row(sys_row)),
-                )
+                    await self._redis.publish_chat_room_frame(
+                        room.id,
+                        RoomWatchFrame(type="event_upsert", event=event_from_row(sys_row)),
+                    )
                 return []
-            bumped_row = await self._chat.update_room(
+            await self._redis.publish_chat_room_frame(
                 room.id,
-                current_auto_hops=orch.current_auto_hops + 1,
+                RoomWatchFrame(type="room_upsert", room=room_from_row(bumped_row)),
             )
-            if bumped_row is not None:
-                await self._redis.publish_chat_room_frame(
-                    room.id,
-                    RoomWatchFrame(type="room_upsert", room=room_from_row(bumped_row)),
-                )
 
         default_policy: BusyDeliveryPolicy = orch.busy_delivery_policy if orch else "queue"
         effective_policy: BusyDeliveryPolicy = busy_policy_override or default_policy
@@ -476,6 +468,7 @@ class GroupRouter:
         delivery_rows: Sequence[ChatDeliveryRow],
         triggered_by_human: bool,
         busy_policy_override: BusyDeliveryPolicy | None = None,
+        downgrade_stale_interrupt: bool = False,
     ) -> list[Delivery]:
         """Deliver one or more (merged offline) deliveries to ``(room_id, participant_id)`` in a single send."""
         room_row = await self._chat.get_room(room_id)
@@ -493,6 +486,8 @@ class GroupRouter:
             or delivery_rows[-1].requested_policy  # type: ignore[assignment]
             or (room.orchestration.busy_delivery_policy if room.orchestration else "queue")
         )
+        if downgrade_stale_interrupt and policy == "interrupt":
+            policy = "queue"
         if policy == "interrupt" and not triggered_by_human:
             return await self._update_batch_status(
                 delivery_rows,
@@ -793,6 +788,18 @@ class GroupRouter:
                 out.append(dlv)
         return out
 
+    async def _batch_has_human_trigger(self, delivery_rows: Sequence[ChatDeliveryRow]) -> bool:
+        for dlv in delivery_rows:
+            ev_row = await self._chat.get_event(dlv.event_id)
+            if ev_row is None or ev_row.kind != "message":
+                continue
+            try:
+                if json.loads(ev_row.payload_json).get("sender_kind") == "human":
+                    return True
+            except ValueError:
+                continue
+        return False
+
     # ------------------------------------------------------------------
     # Device Presence / Mode Change Hooks
     # ------------------------------------------------------------------
@@ -837,11 +844,13 @@ class GroupRouter:
             if live:
                 room_row = await self._chat.get_room(agent.room_id)
                 if room_row is not None and not room_row.paused:
+                    from_human = await self._batch_has_human_trigger(live)
                     await self._deliver_batch(
                         room_id=agent.room_id,
                         participant_id=agent.id,
                         delivery_rows=live,
-                        triggered_by_human=False,
+                        triggered_by_human=from_human,
+                        downgrade_stale_interrupt=True,
                     )
 
     async def on_device_offline(self, device_id: str) -> None:
@@ -887,9 +896,11 @@ class GroupRouter:
         )
         if not deferred:
             return []
+        from_human = await self._batch_has_human_trigger(deferred)
         return await self._deliver_batch(
             room_id=room_id,
             participant_id=participant_id,
             delivery_rows=deferred,
-            triggered_by_human=False,
+            triggered_by_human=from_human,
+            downgrade_stale_interrupt=True,
         )

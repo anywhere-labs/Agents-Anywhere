@@ -17,6 +17,9 @@ from typing import Any
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from meshcall import MeshCallError, PermissionDeniedError
 from sqlalchemy import text, update
 
 from aa_control.app import create_app
@@ -29,6 +32,8 @@ from aa_control.core.chat_models import (
     ERR_INTERACTION_CLOSED,
     ERR_INTERACTION_NOT_INLINE,
     ERR_INTERRUPT_HUMAN_ONLY,
+    ERR_INVITE_INVALID,
+    ERR_ROOM_NOT_FOUND,
     ERR_SESSION_ALREADY_IN_ROOM,
     AgentSessionRef,
     MentionPartPayload,
@@ -37,17 +42,28 @@ from aa_control.core.chat_models import (
     TextPartPayload,
 )
 from aa_control.core.config import RouterEndpoint
-from aa_control.core.errors import ConflictError, ForbiddenError, ValidationError
+from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
     PresenceReport,
     PushNotificationRequest,
     PutMobilePushTokenRequest,
     PutPushPreferencesRequest,
+    PutWebPushSubscriptionRequest,
     UpdateDeviceRequest,
+    WebPushSubscriptionKeys,
+    WebPushSubscriptionPayload,
 )
+from aa_control.core.push import LIVE_ACTIVITY_SILENT_SOUND
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.engine import create_engine
+from aa_control.infra.push.payload import (
+    build_apns_payload,
+    build_jpush_payload,
+    build_notice,
+    build_web_push_payload,
+)
+from aa_control.infra.push.worker import PushRetryWorker
 from aa_control.infra.router_pool import MeshCallRouterPool
 
 
@@ -411,16 +427,28 @@ async def test_routing_matrix_busy_policies_auto_hops_and_envelope_tiers(
         for e in evs_after_break
     )
 
-    h_reset = await chat.send_message(
+    # While paused (P1-1), even human messages are persisted without waking agents,
+    # and current_auto_hops resets to 0; after resuming, human messages dispatch normally.
+    h_while_paused = await chat.send_message(
         user_id=alice_id,
         room_id=room_id,
-        parts=[_text_part("@lead human override")],
+        parts=[_text_part("@lead human note while paused")],
         client_msg_id="h-reset",
     )
-    assert len(h_reset.deliveries) == 1
+    assert h_while_paused.deliveries == []
     r_after_human = await chat.get_room(user_id=alice_id, room_id=room_id)
     assert r_after_human.room.orchestration is not None
     assert r_after_human.room.orchestration.current_auto_hops == 0
+    assert r_after_human.room.orchestration.paused is True
+
+    await chat.update_orchestration(user_id=alice_id, room_id=room_id, paused=False)
+    h_resumed = await chat.send_message(
+        user_id=alice_id,
+        room_id=room_id,
+        parts=[_text_part("@lead resumed now")],
+        client_msg_id="h-resumed",
+    )
+    assert len(h_resumed.deliveries) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -610,6 +638,7 @@ async def test_lifecycle_hook_reconciliation_inline_approval_and_atomic_1shot_nu
             body="Run pytest",
         ),
     )
+    await app.state.chat_lifecycle_hook.drain()
 
     evs = (await chat.list_events(user_id=alice_id, room_id=room_id)).events
     ix_btn = next(e for e in evs if e.interaction and e.interaction.interaction_id == "ix_btn")
@@ -647,22 +676,17 @@ async def test_lifecycle_hook_reconciliation_inline_approval_and_atomic_1shot_nu
         )
     assert exc_closed.value.code == ERR_INTERACTION_CLOSED
 
-    # 5c. Concurrent 1-shot Post-Turn Nudge race: ix_form vanishes + session returns idle;
-    #     fire 5 concurrent activity notifications -> AT MOST ONE chat_nudge_* sent!
+    # 5c. Concurrent 1-shot Post-Turn Nudge race across 5 concurrent workers:
+    #     ix_form vanishes + session returns idle -> AT MOST ONE chat_nudge_* sent!
     pending_ix.clear()
     session_state["state"] = "idle"
     send_calls.clear()
     await asyncio.gather(
         *[
-            push.notify_from_device(
-                authenticated_device_id=dev["id"],
-                req=PushNotificationRequest(
-                    device_id=dev["id"],
-                    device_secret=dev_secret,
-                    event_type="activity",
-                    session_id="codex:life1",
-                    session_state="idle",
-                ),
+            app.state.chat_lifecycle_hook.on_device_session_event(
+                device_id=dev["id"],
+                session_id="codex:life1",
+                event_type="activity",
             )
             for _ in range(5)
         ]
@@ -692,6 +716,7 @@ async def test_lifecycle_hook_reconciliation_inline_approval_and_atomic_1shot_nu
             session_state="idle",
         ),
     )
+    await app.state.chat_lifecycle_hook.drain()
     assert any("deferred task" in c["parts"][0]["text"] for c in send_calls)
     assert not any(str(c.get("client_msg_id", "")).startswith("chat_nudge_") for c in send_calls)
 
@@ -714,6 +739,7 @@ async def test_lifecycle_hook_reconciliation_inline_approval_and_atomic_1shot_nu
             session_state="idle",
         ),
     )
+    await app.state.chat_lifecycle_hook.drain()
     assert send_calls == []
     assert bot.id is not None
 
@@ -1113,3 +1139,596 @@ async def test_router_pool_token_scopes_explicit_chat_methods() -> None:
     assert tuple(device_chat_scope.methods) == DEVICE_CHAT_METHODS
     assert "send_message" not in device_chat_scope.methods
     assert "create_room" not in device_chat_scope.methods
+
+
+# ---------------------------------------------------------------------------
+# 9. Cross-Review Regression Suite (P0-1..P0-3, P1-1..P1-4, P2-1..P2-3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_regression_notify_chat_mention_worker_and_platform_payloads(
+    app, http_client, push_provider
+) -> None:
+    """P0-2: notify_chat_mention -> PushRetryWorker -> APNs/JPush/WebPush payloads preserve
+    room_id, deep_link, thread_id, silent/disabled prefs, push_token_version, and apns_environment."""
+    alice_id, _ahdr, _adev, _asec = await _register_user_and_device(
+        app, http_client, email="p02-alice@example.test", display_name="Alice"
+    )
+    bob_id, _bhdr, _bdev, _bsec = await _register_user_and_device(
+        app, http_client, email="p02-bob@example.test", display_name="Bob"
+    )
+    chat = app.state.chat_service
+    push = app.state.push_service
+
+    # Register 3 clients for Bob:
+    # 1) iOS Sandbox with notify_sound=False (silent!)
+    await push.register_mobile_push_token(
+        user_id=bob_id,
+        req=PutMobilePushTokenRequest(
+            client_id="bob-ios-sandbox",
+            platform="ios",
+            label="Bob iPhone Dev",
+            push_token="b" * 64,
+            notify_sound=False,
+            apns_environment="sandbox",
+        ),
+    )
+    # 2) Android with notifications_enabled=False (MUST NOT be queued!)
+    await push.register_mobile_push_token(
+        user_id=bob_id,
+        req=PutMobilePushTokenRequest(
+            client_id="bob-android-muted",
+            platform="android",
+            label="Bob Android Muted",
+            push_token="jpush_reg_id_1234567890",
+            notifications_enabled=False,
+        ),
+    )
+    # 3) Android active client (for JPush payload check)
+    await push.register_mobile_push_token(
+        user_id=bob_id,
+        req=PutMobilePushTokenRequest(
+            client_id="bob-android-ok",
+            platform="android",
+            label="Bob Pixel",
+            push_token="jpush_reg_id_9876543210",
+            notifications_enabled=True,
+        ),
+    )
+    # 4) Web Push active client (for /groups/<room_id> URL check)
+    pub_bytes = (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    )
+    valid_p256dh = base64.urlsafe_b64encode(pub_bytes).rstrip(b"=").decode("ascii")
+    valid_auth = base64.urlsafe_b64encode(b"\x22" * 16).rstrip(b"=").decode("ascii")
+    await push.register_web_push_subscription(
+        user_id=bob_id,
+        req=PutWebPushSubscriptionRequest(
+            client_id="bob-web-1",
+            label="Bob Chrome",
+            subscription=WebPushSubscriptionPayload(
+                endpoint="https://push.example.test/sub/bob-1",
+                keys=WebPushSubscriptionKeys(p256dh=valid_p256dh, auth=valid_auth),
+            ),
+        ),
+    )
+
+    detail = await chat.create_room(user_id=alice_id, title="Release Squad")
+    room_id = detail.room.id
+    inv = await chat.create_invite(user_id=alice_id, room_id=room_id)
+    await chat.accept_invite(user_id=bob_id, token=inv.token)
+    bob_part = next(
+        p
+        for p in (await chat.get_room(user_id=alice_id, room_id=room_id)).participants
+        if p.subject.user is not None and p.subject.user.user_id == bob_id
+    )
+
+    await chat.send_message(
+        user_id=alice_id,
+        room_id=room_id,
+        parts=[
+            MessagePart(
+                type="mention",
+                mention=MentionPartPayload(
+                    participant_id=bob_part.id,
+                    handle=bob_part.handle,
+                    display_name=bob_part.display_name,
+                    kind="human",
+                ),
+            ),
+            _text_part(" ready to ship?"),
+        ],
+        client_msg_id="p02-m1",
+    )
+
+    worker = PushRetryWorker(
+        app.state.redis_store,
+        push_provider,
+        token_store=app.state.repo,
+    )
+    processed = 0
+    while await worker.process_once(promote_due=False):
+        processed += 1
+
+    # 3 active clients delivered, muted Android skipped, ZERO dropped by verify_client_push_registration!
+    assert processed == 3
+    assert len(push_provider.sent) == 3
+    by_cid = {env.client_id: env for env in push_provider.sent}
+    assert "bob-android-muted" not in by_cid
+
+    # iOS sandbox envelope + APNs payload
+    ios_env = by_cid["bob-ios-sandbox"]
+    assert ios_env.apns_environment == "sandbox"
+    assert ios_env.silent is True
+    assert ios_env.room_id == room_id
+    assert ios_env.deep_link == f"aa://groups/{room_id}"
+    assert ios_env.device_id == ""
+    ios_notice = build_notice(ios_env)
+    apns_payload = build_apns_payload(ios_notice)
+    assert apns_payload["aps"]["thread-id"] == f"room:{room_id}"
+    assert apns_payload["aps"]["sound"] == LIVE_ACTIVITY_SILENT_SOUND
+    assert apns_payload["aa"]["room_id"] == room_id
+    assert apns_payload["aa"]["deep_link"] == f"aa://groups/{room_id}"
+    assert "device_id" not in apns_payload["aa"]
+
+    # Android JPush payload
+    and_env = by_cid["bob-android-ok"]
+    jpush_payload = build_jpush_payload(
+        build_notice(and_env),
+        platform="android",
+        registration_id=and_env.push_token,
+        job_id=and_env.job_id,
+    )
+    extras = jpush_payload["notification"]["android"]["extras"]
+    assert extras["aa_room_id"] == room_id
+    assert extras["aa_deep_link"] == f"aa://groups/{room_id}"
+    assert "aa_device_id" not in extras
+
+    # Web Push payload -> /groups/<room_id> (NOT /devices/rm_xxx!)
+    web_env = by_cid["bob-web-1"]
+    web_payload = build_web_push_payload(build_notice(web_env))
+    assert web_payload["url"] == f"/groups/{room_id}"
+    assert web_payload["room_id"] == room_id
+    assert web_payload["deep_link"] == f"aa://groups/{room_id}"
+    assert "device_id" not in web_payload
+
+
+@pytest.mark.asyncio
+async def test_regression_answer_interaction_input_field_and_interaction_closed_protection(
+    multi_conn_app_and_client, router_pool
+) -> None:
+    """P0-1: reason maps to AAP `input`, Connector interaction_closed / resolved=False maps to
+    ERR_INTERACTION_CLOSED without overwriting DB, and concurrent approvals allow strictly one winner."""
+    app, http_client = multi_conn_app_and_client
+    alice_id, _ahdr, dev, dev_sec = await _register_user_and_device(
+        app, http_client, email="p01-alice@example.test", display_name="Alice"
+    )
+    chat = app.state.chat_service
+
+    interact_calls: list[dict[str, Any]] = []
+    mode = {"behavior": "closed_error"}
+
+    def _rpc(service: str, method: str, payload: dict[str, Any], _meta: dict[str, str]) -> dict[str, Any]:
+        if service == "aap.v1.Sessions" and method == "get_snapshot":
+            return {
+                "session": {"id": payload["session_id"], "status": "waiting", "capabilities": {}},
+                "interactions": [
+                    {
+                        "interaction_id": "ix_p01",
+                        "role": "approval",
+                        "blocking": True,
+                        "title": "Deploy prod",
+                        "actions": [{"id": "allow", "label": "Allow", "kind": "button", "style": "primary"}],
+                    }
+                ],
+                "queued_messages": [],
+            }
+        if service == "aap.v1.Sessions" and method == "interact":
+            interact_calls.append(dict(payload))
+            if mode["behavior"] == "closed_error":
+                raise MeshCallError("interaction_closed", "interaction already closed")
+            if mode["behavior"] == "resolved_false":
+                return {"resolved": False}
+            return {"resolved": True}
+        return {"ok": True}
+
+    router_pool.rpc_handlers[dev["id"]] = _rpc
+    detail = await chat.create_room(
+        user_id=alice_id,
+        title="Approval Room",
+        initial_agent_sessions=[AgentSessionRef(device_id=dev["id"], session_id="codex:p01", handle="bot")],
+    )
+    room_id = detail.room.id
+
+    await app.state.push_service.notify_from_device(
+        authenticated_device_id=dev["id"],
+        req=PushNotificationRequest(
+            device_id=dev["id"],
+            device_secret=dev_sec,
+            event_type="approval",
+            session_id="codex:p01",
+            title="Deploy prod",
+        ),
+    )
+    await app.state.chat_lifecycle_hook.drain()
+    evs = (await chat.list_events(user_id=alice_id, room_id=room_id)).events
+    ix_ev = next(e for e in evs if e.interaction and e.interaction.interaction_id == "ix_p01")
+
+    # 1. Connector throws MeshCallError(code="interaction_closed") -> ERR_INTERACTION_CLOSED & DB still pending!
+    with pytest.raises(ConflictError) as exc1:
+        await chat.answer_interaction(
+            user_id=alice_id, room_id=room_id, event_id=ix_ev.id, option_id="allow", reason="Approved by Alice"
+        )
+    assert exc1.value.code == ERR_INTERACTION_CLOSED
+    assert interact_calls[-1]["input"] == "Approved by Alice"
+    assert "reason" not in interact_calls[-1]
+    row_after_err = await app.state.chat_repo.get_event(ix_ev.id)
+    assert row_after_err is not None and '"status": "pending"' in row_after_err.payload_json
+
+    # 2. Connector returns resolved=False -> ERR_INTERACTION_CLOSED & DB still pending!
+    mode["behavior"] = "resolved_false"
+    with pytest.raises(ConflictError) as exc2:
+        await chat.answer_interaction(
+            user_id=alice_id, room_id=room_id, event_id=ix_ev.id, option_id="allow", reason="Retry"
+        )
+    assert exc2.value.code == ERR_INTERACTION_CLOSED
+    row_after_false = await app.state.chat_repo.get_event(ix_ev.id)
+    assert row_after_false is not None and '"status": "pending"' in row_after_false.payload_json
+
+    # 3. Two concurrent answer_interaction calls -> strictly 1 succeeds, 1 gets ERR_INTERACTION_CLOSED!
+    mode["behavior"] = "ok"
+    r_a, r_b = await asyncio.gather(
+        chat.answer_interaction(
+            user_id=alice_id, room_id=room_id, event_id=ix_ev.id, option_id="allow", reason="Winner"
+        ),
+        chat.answer_interaction(
+            user_id=alice_id, room_id=room_id, event_id=ix_ev.id, option_id="allow", reason="Loser"
+        ),
+        return_exceptions=True,
+    )
+    ok_res = [r for r in (r_a, r_b) if not isinstance(r, BaseException)]
+    err_res = [r for r in (r_a, r_b) if isinstance(r, BaseException)]
+    assert len(ok_res) == 1
+    assert len(err_res) == 1
+    assert isinstance(err_res[0], ConflictError) and err_res[0].code == ERR_INTERACTION_CLOSED
+
+
+@pytest.mark.asyncio
+async def test_regression_accept_invite_concurrent_race_single_winner(
+    multi_conn_app_and_client,
+) -> None:
+    """P0-3: Two users racing to accept the same single-use unbound invite yield strictly 1 winner
+    and 1 ERR_INVITE_INVALID."""
+    app, http_client = multi_conn_app_and_client
+    alice_id, _ahdr, _adev, _asec = await _register_user_and_device(
+        app, http_client, email="inv-alice@example.test", display_name="Alice"
+    )
+    bob_id, _bhdr, _bdev, _bsec = await _register_user_and_device(
+        app, http_client, email="inv-bob@example.test", display_name="Bob"
+    )
+    carol_id, _chdr, _cdev, _csec = await _register_user_and_device(
+        app, http_client, email="inv-carol@example.test", display_name="Carol"
+    )
+    chat = app.state.chat_service
+
+    room = await chat.create_room(user_id=alice_id, title="Invite Race Room")
+    inv = await chat.create_invite(user_id=alice_id, room_id=room.room.id, invitee_email=None)
+
+    r_bob, r_carol = await asyncio.gather(
+        chat.accept_invite(user_id=bob_id, token=inv.token),
+        chat.accept_invite(user_id=carol_id, token=inv.token),
+        return_exceptions=True,
+    )
+    winners = [r for r in (r_bob, r_carol) if not isinstance(r, BaseException)]
+    losers = [r for r in (r_bob, r_carol) if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 1
+    assert isinstance(losers[0], ConflictError) and losers[0].code == ERR_INVITE_INVALID
+
+    final_room = await chat.get_room(user_id=alice_id, room_id=room.room.id)
+    human_uids = {p.subject.user.user_id for p in final_room.participants if p.kind == "human" and p.subject.user}
+    assert len(human_uids) == 2  # Alice + strictly 1 winner
+
+
+@pytest.mark.asyncio
+async def test_regression_queued_delivery_promoted_on_started_triggers_nudge_and_not_false_replied(
+    app, http_client, router_pool
+) -> None:
+    """P1-2: Turn 1 post_message_as_agent must NOT mark Turn 2 `queued` delivery as `replied`;
+    Turn 2 `started` promotes `queued` -> `delivered` + activates wake state -> Turn 2 `activity`
+    triggers 1-shot Nudge."""
+    alice_id, _ahdr, dev, dev_sec = await _register_user_and_device(
+        app, http_client, email="p12@example.test", display_name="Alice"
+    )
+    chat = app.state.chat_service
+    push = app.state.push_service
+
+    session_state = {"status": "idle", "queued": 0}
+    send_calls: list[dict[str, Any]] = []
+
+    def _rpc(service: str, method: str, payload: dict[str, Any], _meta: dict[str, str]) -> dict[str, Any]:
+        if service == "aap.v1.Sessions" and method == "get_snapshot":
+            return {
+                "session": {
+                    "id": payload["session_id"],
+                    "status": session_state["status"],
+                    "capabilities": {"steer": {"available": False}, "queue": {"available": True}},
+                },
+                "interactions": [],
+                "queued_messages": [{"id": f"q{i}"} for i in range(session_state["queued"])],
+            }
+        if service == "aap.v1.Sessions" and method == "send":
+            send_calls.append(dict(payload))
+            return {"ok": True, "accepted_delivery": payload.get("delivery", "direct")}
+        return {"ok": True}
+
+    router_pool.rpc_handlers[dev["id"]] = _rpc
+
+    room = await chat.create_room(
+        user_id=alice_id,
+        title="Queued Nudge Room",
+        initial_agent_sessions=[AgentSessionRef(device_id=dev["id"], session_id="codex:q1", handle="bot")],
+    )
+    room_id = room.room.id
+
+    # Turn 1 delivered while idle.
+    t1 = await chat.send_message(
+        user_id=alice_id, room_id=room_id, parts=[_text_part("@bot turn 1")], client_msg_id="q-t1"
+    )
+    dlv1_id = t1.deliveries[0].id
+    assert t1.deliveries[0].status == "delivered"
+
+    # Session is now busy running Turn 1; human sends Turn 2 -> queued!
+    session_state["status"] = "running"
+    session_state["queued"] = 1
+    t2 = await chat.send_message(
+        user_id=alice_id, room_id=room_id, parts=[_text_part("@bot turn 2")], client_msg_id="q-t2"
+    )
+    dlv2_id = t2.deliveries[0].id
+    assert t2.deliveries[0].status == "queued"
+
+    # Bot replies to Turn 1 -> dlv1 becomes `replied`, dlv2 MUST remain `queued`!
+    await chat.post_message_as_agent(
+        user_id=alice_id,
+        room_id=room_id,
+        as_handle="bot",
+        parts=[_text_part("Turn 1 answer")],
+        client_msg_id="q-a1",
+    )
+    d1_after = await app.state.chat_repo.get_delivery(dlv1_id)
+    d2_after = await app.state.chat_repo.get_delivery(dlv2_id)
+    assert d1_after is not None and d1_after.status == "replied"
+    assert d2_after is not None and d2_after.status == "queued"
+
+    # Turn 2 begins (`started`) -> promotes dlv2 from `queued` to `delivered` and activates wake state!
+    session_state["status"] = "running"
+    session_state["queued"] = 0
+    await push.notify_from_device(
+        authenticated_device_id=dev["id"],
+        req=PushNotificationRequest(
+            device_id=dev["id"],
+            device_secret=dev_sec,
+            event_type="started",
+            session_id="codex:q1",
+        ),
+    )
+    await app.state.chat_lifecycle_hook.drain()
+    d2_started = await app.state.chat_repo.get_delivery(dlv2_id)
+    assert d2_started is not None and d2_started.status == "delivered"
+
+    # Turn 2 completes silently (`activity` idle + empty queue) -> fires 1-shot Nudge!
+    send_calls.clear()
+    session_state["status"] = "idle"
+    await push.notify_from_device(
+        authenticated_device_id=dev["id"],
+        req=PushNotificationRequest(
+            device_id=dev["id"],
+            device_secret=dev_sec,
+            event_type="activity",
+            session_id="codex:q1",
+            session_state="idle",
+        ),
+    )
+    await app.state.chat_lifecycle_hook.drain()
+    nudges = [c for c in send_calls if str(c.get("client_msg_id", "")).startswith("chat_nudge_")]
+    assert len(nudges) == 1
+
+
+@pytest.mark.asyncio
+async def test_regression_human_offline_interrupt_replays_cleanly_on_reconnect(
+    app, http_client, router_pool
+) -> None:
+    """P1-1: Human message sent with busy_policy_override='interrupt' while device is offline
+    must NOT fail with interrupt_human_only on reconnect and must downgrade stale interrupt to queue."""
+    alice_id, _ahdr, dev, _asec = await _register_user_and_device(
+        app, http_client, email="p11-off@example.test", display_name="Alice", online=False
+    )
+    chat = app.state.chat_service
+
+    detail = await chat.create_room(
+        user_id=alice_id,
+        title="Offline Interrupt Room",
+        initial_agent_sessions=[AgentSessionRef(device_id=dev["id"], session_id="codex:oi1", handle="bot")],
+    )
+    room_id = detail.room.id
+
+    res = await chat.send_message(
+        user_id=alice_id,
+        room_id=room_id,
+        parts=[_text_part("@bot urgent offline message")],
+        client_msg_id="oi-1",
+        busy_policy_override="interrupt",
+    )
+    dlv_id = res.deliveries[0].id
+    assert res.deliveries[0].status == "offline_queued"
+    assert res.deliveries[0].requested_policy == "interrupt"
+
+    rpc_methods: list[str] = []
+
+    def _rpc(service: str, method: str, payload: dict[str, Any], _meta: dict[str, str]) -> dict[str, Any]:
+        rpc_methods.append(f"{service}/{method}")
+        if service == "aap.v1.Sessions" and method == "get_snapshot":
+            return {
+                "session": {
+                    "id": payload["session_id"],
+                    "status": "running",
+                    "capabilities": {"steer": {"available": False}, "queue": {"available": True}},
+                },
+                "interactions": [],
+                "queued_messages": [],
+            }
+        return {"ok": True, "accepted_delivery": payload.get("delivery", "queue")}
+
+    router_pool.rpc_handlers[dev["id"]] = _rpc
+
+    # Device comes back online while session is running -> downgraded to queue, zero interrupt RPC, zero failure!
+    await app.state.device_service.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="macos",
+            connector_version="3.0.2",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+    dlv_after = await app.state.chat_repo.get_delivery(dlv_id)
+    assert dlv_after is not None
+    assert dlv_after.status == "queued"
+    assert dlv_after.error_code is None
+    assert "aap.v1.Sessions/interrupt" not in rpc_methods
+
+
+@pytest.mark.asyncio
+async def test_regression_mcp_disabled_anti_enumeration_interrupt_acl_and_nonblocking_hook(
+    app, http_client, router_pool
+) -> None:
+    """P1-3 + P1-4 + P2-1 + P2-2: mcp_disabled surfaces ForbiddenError, non-member gets room_not_found,
+    non-owner without device access cannot interrupt, and notify_from_device does not block on slow snapshot."""
+    alice_id, _ahdr, dev, dev_sec = await _register_user_and_device(
+        app, http_client, email="p2-alice@example.test", display_name="Alice"
+    )
+    bob_id, _bhdr, _bdev, _bsec = await _register_user_and_device(
+        app, http_client, email="p2-bob@example.test", display_name="Bob"
+    )
+    carol_id, _chdr, _cdev, _csec = await _register_user_and_device(
+        app, http_client, email="p2-carol@example.test", display_name="Carol"
+    )
+    chat = app.state.chat_service
+
+    # P1-4: mcp_disabled raised by Connector during add_agent_participant is NOT swallowed.
+    def _deny_mcp(service: str, method: str, _payload: dict[str, Any], _meta: dict[str, str]) -> dict[str, Any]:
+        if service == "aap.v1.Sessions" and method == "get_snapshot":
+            raise PermissionDeniedError("mcp_disabled")
+        return {"ok": True}
+
+    router_pool.rpc_handlers[dev["id"]] = _deny_mcp
+    room = await chat.create_room(user_id=alice_id, title="ACL Room")
+    room_id = room.room.id
+    with pytest.raises(ForbiddenError) as exc_mcp:
+        await chat.add_agent_participant(
+            user_id=alice_id, room_id=room_id, device_id=dev["id"], session_id="codex:denied"
+        )
+    assert exc_mcp.value.code == ERR_DEVICE_PERMISSION_REQUIRED
+
+    # P2-1: Non-member Carol receives uniform ERR_ROOM_NOT_FOUND (no enumeration oracle).
+    with pytest.raises(NotFoundError) as exc_enum:
+        await chat.get_room(user_id=carol_id, room_id=room_id)
+    assert exc_enum.value.code == ERR_ROOM_NOT_FOUND
+
+    # Allow normal snapshot & add Alice's agent + invite Bob (who has NO device access to Alice's device).
+    slow_event = asyncio.Event()
+
+    async def _slow_rpc(service: str, method: str, payload: dict[str, Any], _meta: dict[str, str]) -> dict[str, Any]:
+        if service == "aap.v1.Sessions" and method == "get_snapshot" and slow_event.is_set():
+            await asyncio.sleep(0.25)
+            return {
+                "session": {"id": payload["session_id"], "status": "waiting", "capabilities": {}},
+                "interactions": [
+                    {
+                        "interaction_id": "ix_slow",
+                        "role": "approval",
+                        "blocking": True,
+                        "title": "Slow Approval",
+                        "actions": [{"id": "ok", "label": "OK", "kind": "button"}],
+                    }
+                ],
+                "queued_messages": [],
+            }
+        return {"session": {"id": payload.get("session_id", ""), "status": "idle", "capabilities": {}}}
+
+    router_pool.rpc_handlers[dev["id"]] = _slow_rpc
+    await chat.add_agent_participant(
+        user_id=alice_id, room_id=room_id, device_id=dev["id"], session_id="codex:acl1", handle="bot"
+    )
+    inv = await chat.create_invite(user_id=alice_id, room_id=room_id)
+    await chat.accept_invite(user_id=bob_id, token=inv.token)
+
+    # P2-2: Non-owner Bob WITHOUT device access is blocked from sending busy_policy_override="interrupt".
+    with pytest.raises(ForbiddenError) as exc_bob_int:
+        await chat.send_message(
+            user_id=bob_id,
+            room_id=room_id,
+            parts=[_text_part("@bot kill your task")],
+            client_msg_id="bob-int-1",
+            busy_policy_override="interrupt",
+        )
+    assert exc_bob_int.value.code == ERR_DEVICE_PERMISSION_REQUIRED
+
+    # P1-3: notify_from_device returns immediately (< 0.1s) even with a 0.25s slow get_snapshot,
+    # and draining publishes sidebar RoomSummary with updated pending_interaction_count=1!
+    summaries: list[Any] = []
+    sub_ready = asyncio.Event()
+    got_pending_summary = asyncio.Event()
+
+    async def _watch_sidebar() -> None:
+        async for frame in chat.watch_rooms(user_id=alice_id, heartbeat_seconds=5.0):
+            summaries.append(frame)
+            if frame.type == "snapshot":
+                sub_ready.set()
+            if (
+                frame.type == "room_summary_upsert"
+                and frame.room_summary is not None
+                and frame.room_summary.pending_interaction_count == 1
+            ):
+                got_pending_summary.set()
+                break
+
+    sidebar_task = asyncio.create_task(_watch_sidebar())
+    await asyncio.wait_for(sub_ready.wait(), timeout=3.0)
+
+    slow_event.set()
+    t0 = time.monotonic()
+    await app.state.push_service.notify_from_device(
+        authenticated_device_id=dev["id"],
+        req=PushNotificationRequest(
+            device_id=dev["id"],
+            device_secret=dev_sec,
+            event_type="approval",
+            session_id="codex:acl1",
+            title="Slow Approval",
+        ),
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.15, f"notify_from_device blocked hot path for {elapsed:.3f}s"
+
+    await app.state.chat_lifecycle_hook.drain()
+    await asyncio.wait_for(got_pending_summary.wait(), timeout=3.0)
+    await sidebar_task
+
+    # P2-3: watch_room must emit at most 1 heartbeat per interval (user_sub does not emit redundant heartbeats).
+    hb_times: list[float] = []
+
+    async def _watch_hb() -> None:
+        async for frame in chat.watch_room(user_id=alice_id, room_id=room_id, heartbeat_seconds=0.12):
+            if frame.type == "heartbeat":
+                hb_times.append(time.monotonic())
+                if len(hb_times) >= 2:
+                    break
+
+    await asyncio.wait_for(_watch_hb(), timeout=2.0)
+    assert len(hb_times) == 2
+    assert (hb_times[1] - hb_times[0]) >= 0.08, f"duplicate rapid heartbeats observed: {hb_times}"

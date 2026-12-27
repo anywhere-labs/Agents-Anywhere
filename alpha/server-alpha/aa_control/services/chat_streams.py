@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -55,16 +55,17 @@ class ChatStreamsMixin:
     _control: ControlRepository
     _redis: RedisControlStore
 
-    async def _require_room_member(
-        self,
-        *,
-        room_id: str,
-        user_id: str,
-    ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
+    if TYPE_CHECKING:
+        async def _require_room_member(
+            self,
+            *,
+            room_id: str,
+            user_id: str,
+        ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
 
-    async def _has_device_access(self, *, user_id: str, device_id: str) -> bool: ...
+        async def _has_device_access(self, *, user_id: str, device_id: str) -> bool: ...
 
-    async def list_rooms(self, *, user_id: str, include_archived: bool = False) -> ListRoomsResponse: ...
+        async def list_rooms(self, *, user_id: str, include_archived: bool = False) -> ListRoomsResponse: ...
 
     async def compute_viewer_capabilities(
         self,
@@ -137,6 +138,9 @@ class ChatStreamsMixin:
             pending_interaction_count=pending_ix,
             read_cursor=cursor_from_row(cursor_row),
         )
+
+    async def broadcast_room_summary_to_members(self, room_id: str) -> None:
+        await self._broadcast_room_summary_to_members(room_id)
 
     async def _broadcast_room_summary_to_members(self, room_id: str) -> None:
         room = await self._chat.get_room(room_id)
@@ -327,7 +331,7 @@ class ChatStreamsMixin:
                     if room_task is None:
                         room_task = asyncio.create_task(room_sub.next_message(timeout=heartbeat_seconds))
                     if user_task is None:
-                        user_task = asyncio.create_task(user_sub.next_message(timeout=heartbeat_seconds))
+                        user_task = asyncio.create_task(user_sub.next_message(timeout=None))
                     done, _pending = await asyncio.wait(
                         {room_task, user_task},
                         return_when=asyncio.FIRST_COMPLETED,

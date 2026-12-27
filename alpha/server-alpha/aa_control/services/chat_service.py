@@ -11,6 +11,8 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+from meshcall import MeshCallError
+
 from aa_control.core.chat_models import (
     ERR_DEVICE_PERMISSION_REQUIRED,
     ERR_INTERACTION_CLOSED,
@@ -49,6 +51,7 @@ from aa_control.infra.redis_store import RedisControlStore
 from aa_control.infra.router_pool import AAP_SESSIONS_SERVICE_NAME, RouterPoolPort
 from aa_control.services.chat_envelope import (
     derive_preview_text,
+    extract_mentioned_participant_ids,
     generate_unique_handle,
     normalize_handle,
 )
@@ -112,7 +115,8 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
             raise NotFoundError(f"room {room_id} not found", code=ERR_ROOM_NOT_FOUND)
         member = await self._chat.get_active_human_participant(room_id, user_id)
         if member is None:
-            raise ForbiddenError("you are not a member of this room", code="permission_denied")
+            # Uniform room_not_found prevents room ID enumeration (§4.5).
+            raise NotFoundError(f"room {room_id} not found", code=ERR_ROOM_NOT_FOUND)
         return room, member
 
     async def _require_room_owner(
@@ -431,6 +435,21 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
         reply_to_seq: int | None = None,
     ) -> SendMessageResponse:
         room_row, sender_row = await self._require_room_member(room_id=room_id, user_id=user_id)
+        if busy_policy_override == "interrupt" and room_row.owner_user_id != user_id:
+            active_rows = await self._chat.list_active_participants(room_id)
+            active_models = [participant_from_row(p) for p in active_rows]
+            mentioned_ids = set(extract_mentioned_participant_ids(parts, active_models))
+            target_agents = [p for p in active_rows if p.kind == "agent" and p.id in mentioned_ids]
+            if not target_agents and room_row.leader_participant_id:
+                leader = next(
+                    (p for p in active_rows if p.kind == "agent" and p.id == room_row.leader_participant_id),
+                    None,
+                )
+                if leader is not None:
+                    target_agents = [leader]
+            for target_agent in target_agents:
+                if target_agent.device_id:
+                    await self._require_device_access(user_id=user_id, device_id=target_agent.device_id)
         return await self._send_message_internal(
             room_row=room_row,
             sender_row=sender_row,
@@ -492,8 +511,9 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
         replied_rows = await self._chat.mark_participant_deliveries_status(
             room_id=room_id,
             participant_id=agent_row.id,
-            from_statuses=("delivered", "steered", "queued", "waiting_approval"),
+            from_statuses=("delivered", "steered", "waiting_approval"),
             to_status="replied",
+            max_event_seq=resp.event.seq,
         )
         for dlv_row in replied_rows:
             await self._redis.publish_chat_room_frame(
@@ -579,12 +599,16 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
         delivery_id: str,
         busy_policy_override: BusyDeliveryPolicy | None = None,
     ) -> DeliveryResponse:
-        await self._require_room_member(room_id=room_id, user_id=user_id)
+        room_row, _member = await self._require_room_member(room_id=room_id, user_id=user_id)
         dlv = await self._chat.get_delivery(delivery_id)
         if dlv is None or dlv.room_id != room_id:
             raise NotFoundError(f"delivery {delivery_id} not found", code="not_found")
         if dlv.status not in ("failed", "offline_queued", "deferred", "expired"):
             raise ConflictError(f"delivery {delivery_id} in status '{dlv.status}' cannot be retried")
+        if busy_policy_override == "interrupt" and room_row.owner_user_id != user_id:
+            target = await self._chat.get_participant(dlv.target_participant_id)
+            if target is not None and target.device_id:
+                await self._require_device_access(user_id=user_id, device_id=target.device_id)
         updated = await self._router.execute_delivery(
             delivery_id,
             triggered_by_human=True,
@@ -650,18 +674,39 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
             "action_id": option_id,
         }
         if reason is not None and reason.strip():
-            interact_payload["reason"] = reason.strip()
+            interact_payload["input"] = reason.strip()
 
-        await self._routers.call_device_rpc(
-            device_id=ix.device_id,
-            service=AAP_SESSIONS_SERVICE_NAME,
-            method="interact",
-            payload=interact_payload,
-            on_behalf_of=f"user:{user_id}",
-            via="chat",
-            mcp_client="aa.chat.v1",
-            timeout=15.0,
-        )
+        try:
+            interact_res = await self._routers.call_device_rpc(
+                device_id=ix.device_id,
+                service=AAP_SESSIONS_SERVICE_NAME,
+                method="interact",
+                payload=interact_payload,
+                on_behalf_of=f"user:{user_id}",
+                via="chat",
+                mcp_client="aa.chat.v1",
+                timeout=15.0,
+            )
+        except MeshCallError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            err_code = str(getattr(exc, "code", "") or "").lower()
+            err_reason = str(details.get("reason") or "").lower()
+            if (
+                err_code == "interaction_closed"
+                or err_reason == "interaction_closed"
+                or "interaction_closed" in str(exc).lower()
+            ):
+                raise ConflictError(
+                    f"interaction {ix.interaction_id} is already closed",
+                    code=ERR_INTERACTION_CLOSED,
+                ) from exc
+            raise
+
+        if isinstance(interact_res, dict) and interact_res.get("resolved") is False:
+            raise ConflictError(
+                f"interaction {ix.interaction_id} is already closed",
+                code=ERR_INTERACTION_CLOSED,
+            )
 
         resolved_ix = ix.model_copy(
             update={
@@ -672,8 +717,15 @@ class ChatService(ChatMembershipMixin, ChatInvitesMixin, ChatStreamsMixin):
                 "resolved_at": utc_now_iso(),
             }
         )
-        upd_row = await self._chat.update_event_payload(ev_row.id, payload=resolved_ix.model_dump())
-        assert upd_row is not None
+        upd_row = await self._chat.update_interaction_event_if_pending(
+            ev_row.id,
+            payload=resolved_ix.model_dump(),
+        )
+        if upd_row is None:
+            raise ConflictError(
+                f"interaction {ix.interaction_id} is already closed",
+                code=ERR_INTERACTION_CLOSED,
+            )
         event_model = event_from_row(upd_row)
         await self._redis.publish_chat_room_frame(
             room_id,

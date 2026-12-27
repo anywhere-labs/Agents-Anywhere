@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from meshcall import MeshCallError, PermissionDeniedError
 
 from aa_control.core.chat_models import (
     ERR_DEVICE_E2EE_UNSUPPORTED,
+    ERR_DEVICE_PERMISSION_REQUIRED,
     ERR_HANDLE_TAKEN,
     ERR_PARTICIPANT_NOT_FOUND,
     ERR_SESSION_ALREADY_IN_ROOM,
@@ -40,21 +43,22 @@ class ChatMembershipMixin:
     _redis: RedisControlStore
     _routers: RouterPoolPort
 
-    async def _require_room_member(
-        self,
-        *,
-        room_id: str,
-        user_id: str,
-    ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
+    if TYPE_CHECKING:
+        async def _require_room_member(
+            self,
+            *,
+            room_id: str,
+            user_id: str,
+        ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
 
-    async def _require_device_access(
-        self,
-        *,
-        user_id: str,
-        device_id: str,
-    ) -> tuple[DeviceRow, str]: ...
+        async def _require_device_access(
+            self,
+            *,
+            user_id: str,
+            device_id: str,
+        ) -> tuple[DeviceRow, str]: ...
 
-    async def _broadcast_room_summary_to_members(self, room_id: str) -> None: ...
+        async def _broadcast_room_summary_to_members(self, room_id: str) -> None: ...
 
     async def _validate_agent_session_addition(
         self,
@@ -143,6 +147,19 @@ class ChatMembershipMixin:
                         session_title = sess_obj["title"].strip()
                     if isinstance(sess_obj.get("cwd"), str) and sess_obj["cwd"].strip():
                         cwd = sess_obj["cwd"].strip()
+            except PermissionDeniedError as exc:
+                raise ForbiddenError(
+                    f"device {device.id} denied cloud access ({exc}); enable Cloud/MCP access on this device first",
+                    code=ERR_DEVICE_PERMISSION_REQUIRED,
+                ) from exc
+            except MeshCallError as exc:
+                details = exc.details if isinstance(exc.details, dict) else {}
+                reason = str(details.get("reason") or getattr(exc, "code", "") or "").lower()
+                if reason in ("mcp_disabled", "permission_denied") or "mcp_disabled" in str(exc).lower():
+                    raise ForbiddenError(
+                        f"device {device.id} denied cloud access ({reason or exc}); enable Cloud/MCP access on this device first",
+                        code=ERR_DEVICE_PERMISSION_REQUIRED,
+                    ) from exc
             except Exception:  # noqa: BLE001
                 pass
 

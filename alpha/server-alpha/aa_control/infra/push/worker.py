@@ -138,12 +138,16 @@ class PushRetryWorker:
         envelope_token_ver = (
             raw_token_ver.strip() if isinstance(raw_token_ver, str) and raw_token_ver.strip() else None
         )
+        raw_room_id = job.get("room_id")
+        envelope_room_id = raw_room_id.strip() if isinstance(raw_room_id, str) and raw_room_id.strip() else None
+        raw_deep_link = job.get("deep_link")
+        envelope_deep_link = raw_deep_link.strip() if isinstance(raw_deep_link, str) and raw_deep_link.strip() else None
         envelope = PushDeliveryEnvelope(
             job_id=str(job["job_id"]),
             client_id=str(job["client_id"]),
             platform=str(job["platform"]),
             push_token=str(job["push_token"]),
-            device_id=str(job["device_id"]),
+            device_id=str(job.get("device_id") or ""),
             event_type=str(job["event_type"]),
             encrypted_device=bool(job["encrypted_device"]),
             title=str(job["title"]),
@@ -164,6 +168,8 @@ class PushRetryWorker:
             detail=job.get("detail"),
             user_id=envelope_user_id,
             push_token_version=envelope_token_ver,
+            room_id=envelope_room_id,
+            deep_link=envelope_deep_link,
         )
 
         # Wrap the entire pre-send check + delivery in cancellation recovery so shutdown never drops a popped job.
@@ -618,6 +624,8 @@ class PushRetryWorker:
             "push_token": envelope.push_token,
             "push_token_version": str(job.get("push_token_version") or "") if "push_token_version" in job else None,
             "device_id": envelope.device_id,
+            "room_id": envelope.room_id,
+            "deep_link": envelope.deep_link,
             "event_type": envelope.event_type,
             "encrypted_device": envelope.encrypted_device,
             "title": envelope.title,

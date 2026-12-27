@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from aa_control.core.auth import generate_opaque_token, hash_secret_digest
@@ -57,16 +58,17 @@ class ChatInvitesMixin:
     _control: ControlRepository
     _redis: RedisControlStore
 
-    async def _require_room_owner(
-        self,
-        *,
-        room_id: str,
-        user_id: str,
-    ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
+    if TYPE_CHECKING:
+        async def _require_room_owner(
+            self,
+            *,
+            room_id: str,
+            user_id: str,
+        ) -> tuple[ChatRoomRow, ChatParticipantRow]: ...
 
-    async def _broadcast_room_summary_to_members(self, room_id: str) -> None: ...
+        async def _broadcast_room_summary_to_members(self, room_id: str) -> None: ...
 
-    async def get_room(self, *, user_id: str, room_id: str) -> RoomDetailResponse: ...
+        async def get_room(self, *, user_id: str, room_id: str) -> RoomDetailResponse: ...
 
     async def create_invite(
         self,
@@ -163,32 +165,23 @@ class ChatInvitesMixin:
     async def accept_invite(self, *, user_id: str, token: str) -> RoomDetailResponse:
         invite, room, user, already_member = await self._resolve_invite(user_id=user_id, token=token)
         if not already_member:
-            active = await self._chat.list_active_participants(room.id)
-            handle = generate_unique_handle(
-                user.display_name or (user.email or user.id),
-                {p.handle for p in active},
-                fallback="member",
-            )
             display_name = user_display_name(user, user.id)
-            part_row = await self._chat.add_human_participant(
+            seed = user.display_name or (user.email or user.id)
+            part_row, updated_room = await self._chat.accept_invite_and_add_human(
+                invite_id=invite.id,
                 room_id=room.id,
                 user_id=user.id,
-                handle=handle,
                 display_name=display_name,
-                role="member",
                 email=user.email,
                 avatar_url=user.avatar,
-                bump_roster=True,
+                handle_picker=lambda taken: generate_unique_handle(seed, taken, fallback="member"),
             )
-            await self._chat.mark_invite_accepted(invite_id=invite.id, user_id=user.id)
-            updated_room = await self._chat.get_room(room.id)
-            assert updated_room is not None
             ev_row, _ = await self._chat.append_event(
                 room_id=room.id,
                 kind="system",
                 payload=SystemPayload(
                     system_type="participant_joined",
-                    text=f"{display_name} (@{handle}) 加入了群组",
+                    text=f"{display_name} (@{part_row.handle}) 加入了群组",
                     meta={"participant_id": part_row.id, "user_id": user.id},
                 ).model_dump(),
             )
