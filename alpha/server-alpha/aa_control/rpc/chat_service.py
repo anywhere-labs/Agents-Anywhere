@@ -1,7 +1,7 @@
 """`@service("aa.chat.v1.Chat")` MeshCall RPC adapter for multi-party human + AI collaboration.
 
 Invariants:
-- All 22 client methods require `user:<uid>/client:<cid>` principal; the 2 device methods
+- All client methods require `user:<uid>/client:<cid>` principal; the device methods
   require `device:<did>` principal.
 - Domain error codes (`aa.chat.v1.*`) are preserved verbatim as `MeshCallError` (with
   `aa.chat.v1.device_offline` marked `retryable=True` and NEVER mapped to `unavailable`).
@@ -50,16 +50,21 @@ from aa_control.core.auth import (
 from aa_control.core.chat_models import (
     CHAT_SERVICE_NAME,
     ERR_DEVICE_OFFLINE,
+    ActivityDetail,
+    ActivityInteraction,
+    ActivityPhase,
     AgentSessionRef,
     BusyDeliveryPolicy,
     ChatOkResponse,
     CreateRoomInviteResponse,
     DeliveryResponse,
+    Eligibility,
     EventResponse,
     ListEventsResponse,
     ListRoomInvitesResponse,
     ListRoomsResponse,
     MessagePart,
+    NudgePolicy,
     ParticipantResponse,
     PrivateChatActorRole,
     ReadCursorResponse,
@@ -82,7 +87,7 @@ from aa_control.core.errors import (
     UpstreamUnavailableError,
     ValidationError,
 )
-from aa_control.services.chat_service import ChatService
+from aa_control.services.chat import ChatService
 
 _T = TypeVar("_T")
 
@@ -254,31 +259,97 @@ class ChatRpcService:
     # Client methods (principal: user:<uid>/client:<cid>)
     # ------------------------------------------------------------------
 
-    @query
-    async def list_rooms(
-        self,
-        ctx: RpcContext,
-        include_archived: bool = False,
-    ) -> ListRoomsResponse:
-        """List all collaboration rooms the authenticated user belongs to with unread and activity summaries."""
-        client = _require_client(ctx)
+    async def _call(self, operation: Coroutine[Any, Any, _T]) -> _T:
         try:
-            return await self._on_app_loop(
-                self._chat.list_rooms(user_id=client.user_id, include_archived=include_archived)
-            )
+            return await self._on_app_loop(operation)
         except ControlError as exc:
             raise _translate_chat_error(exc) from exc
 
     @query
+    async def get_eligibility(
+        self,
+        ctx: RpcContext,
+        device_id: str | None = None,
+        session_id: str | None = None,
+        local_only: bool = False,
+    ) -> Eligibility:
+        """Check cloud account and optional session eligibility."""
+        return await self._call(
+            self._chat.rooms.get_eligibility(
+                _require_client(ctx).user_id, device_id, session_id, local_only
+            )
+        )
+
+    @mutates(idempotent=True)
+    async def update_participant(
+        self,
+        room_id: str,
+        participant_id: str,
+        ctx: RpcContext,
+        display_name: str | None = None,
+        handle: str | None = None,
+        expected_roster_version: int | None = None,
+    ) -> ParticipantResponse:
+        """Rename a room member without changing the device session."""
+        return await self._call(
+            self._chat.rooms.update_participant(
+                _require_client(ctx).user_id,
+                room_id,
+                participant_id,
+                display_name,
+                handle,
+                expected_roster_version,
+            )
+        )
+
+    @mutates(idempotent=True)
+    async def report_agent_activity(
+        self,
+        session_id: str,
+        client_msg_id: str,
+        turn_id: str,
+        epoch: str,
+        revision: int,
+        phase: ActivityPhase,
+        ctx: RpcContext,
+        activity_detail: ActivityDetail | None = None,
+        has_final_reply: bool | None = None,
+        interactions: list[ActivityInteraction] | None = None,
+    ) -> ChatOkResponse:
+        """Correlate coarse progress and completion with an accepted group send."""
+        ok = await self._call(
+            self._chat.delivery.report_agent_activity(
+                _require_device(ctx).device_id,
+                session_id,
+                client_msg_id,
+                turn_id,
+                epoch,
+                revision,
+                phase,
+                activity_detail,
+                has_final_reply,
+                interactions,
+            )
+        )
+        return ChatOkResponse(ok=ok)
+
+    @query
+    async def list_rooms(
+        self, ctx: RpcContext, include_archived: bool = False
+    ) -> ListRoomsResponse:
+        """List all collaboration rooms the authenticated user belongs to with unread and activity summaries."""
+        return await self._call(
+            self._chat.views.list_rooms(
+                _require_client(ctx).user_id, include_archived=include_archived
+            )
+        )
+
+    @query
     async def get_room(self, room_id: str, ctx: RpcContext) -> RoomDetailResponse:
         """Fetch full metadata, active participants, read cursor, and viewer capabilities for one room."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.get_room(user_id=client.user_id, room_id=room_id)
-            )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        return await self._call(
+            self._chat.views.get_room(_require_client(ctx).user_id, room_id=room_id)
+        )
 
     @query
     async def list_events(
@@ -287,20 +358,18 @@ class ChatRpcService:
         ctx: RpcContext,
         before_seq: int | None = None,
         limit: int = 50,
+        after_seq: int | None = None,
     ) -> ListEventsResponse:
         """Paginate bounded room events in ascending seq order together with their delivery receipts."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.list_events(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    before_seq=before_seq,
-                    limit=limit,
-                )
+        return await self._call(
+            self._chat.views.list_events(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                before_seq=before_seq,
+                limit=limit,
+                after_seq=after_seq,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=False)
     async def create_room(
@@ -310,43 +379,30 @@ class ChatRpcService:
         kind: RoomKind = "group",
         busy_delivery_policy: BusyDeliveryPolicy = "queue",
         initial_agent_sessions: list[AgentSessionRef] | None = None,
+        client_request_id: str | None = None,
     ) -> RoomDetailResponse:
         """Create a cloud group room after validating all initial Agent sessions are non-E2EE and unbound."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.create_room(
-                    user_id=client.user_id,
-                    title=title,
-                    kind=kind,
-                    busy_delivery_policy=busy_delivery_policy,
-                    initial_agent_sessions=initial_agent_sessions or [],
-                )
+        return await self._call(
+            self._chat.rooms.create_room(
+                _require_client(ctx).user_id,
+                title=title,
+                kind=kind,
+                busy_delivery_policy=busy_delivery_policy,
+                initial_agent_sessions=initial_agent_sessions,
+                client_request_id=client_request_id,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def update_room(
-        self,
-        room_id: str,
-        ctx: RpcContext,
-        title: str | None = None,
-        archived: bool | None = None,
+        self, room_id: str, ctx: RpcContext, title: str | None = None, archived: bool | None = None
     ) -> RoomResponse:
         """Idempotently update room title or archive state (owner only)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.update_room(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    title=title,
-                    archived=archived,
-                )
+        return await self._call(
+            self._chat.rooms.update_room(
+                _require_client(ctx).user_id, room_id=room_id, title=title, archived=archived
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def update_orchestration(
@@ -359,36 +415,31 @@ class ChatRpcService:
         paused: bool | None = None,
         max_auto_hops: int | None = None,
         reset_auto_hops: bool = False,
+        nudge_policy: NudgePolicy | None = None,
     ) -> RoomResponse:
         """Update group orchestration settings (leader, clear_leader, busy policy, pause/resume, auto hops)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.update_orchestration(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    leader_participant_id=leader_participant_id,
-                    clear_leader=clear_leader,
-                    busy_delivery_policy=busy_delivery_policy,
-                    paused=paused,
-                    max_auto_hops=max_auto_hops,
-                    reset_auto_hops=reset_auto_hops,
-                )
+        return await self._call(
+            self._chat.rooms.update_orchestration(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                leader_participant_id=leader_participant_id,
+                clear_leader=clear_leader,
+                busy_delivery_policy=busy_delivery_policy,
+                paused=paused,
+                max_auto_hops=max_auto_hops,
+                reset_auto_hops=reset_auto_hops,
+                nudge_policy=nudge_policy,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(destructive=True)
     async def delete_room(self, room_id: str, ctx: RpcContext) -> ChatOkResponse:
         """Dissolve a room, cancel pending deliveries, and release single-room session locks (owner only)."""
-        client = _require_client(ctx)
-        try:
-            deleted = await self._on_app_loop(
-                self._chat.delete_room(user_id=client.user_id, room_id=room_id)
+        return ChatOkResponse(
+            ok=await self._call(
+                self._chat.rooms.delete_room(_require_client(ctx).user_id, room_id=room_id)
             )
-            return ChatOkResponse(ok=deleted)
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=False)
     async def add_agent_participant(
@@ -399,55 +450,42 @@ class ChatRpcService:
         ctx: RpcContext,
         handle: str | None = None,
         display_name: str | None = None,
+        client_request_id: str | None = None,
     ) -> ParticipantResponse:
         """Bind an authorized non-E2EE Agent session into a room and increment roster_version."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.add_agent_participant(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    device_id=device_id,
-                    session_id=session_id,
-                    handle=handle,
-                    display_name=display_name,
-                )
+        return await self._call(
+            self._chat.rooms.add_agent_participant(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                device_id=device_id,
+                session_id=session_id,
+                handle=handle,
+                display_name=display_name,
+                client_request_id=client_request_id,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(destructive=True)
     async def remove_participant(
-        self,
-        room_id: str,
-        participant_id: str,
-        ctx: RpcContext,
+        self, room_id: str, participant_id: str, ctx: RpcContext
     ) -> ChatOkResponse:
         """Remove a human or Agent participant, cascading owned Agent unbinds and cancelling pending deliveries."""
-        client = _require_client(ctx)
-        try:
-            ok = await self._on_app_loop(
-                self._chat.remove_participant(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    participant_id=participant_id,
+        return ChatOkResponse(
+            ok=await self._call(
+                self._chat.rooms.remove_participant(
+                    _require_client(ctx).user_id, room_id=room_id, participant_id=participant_id
                 )
             )
-            return ChatOkResponse(ok=ok)
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(destructive=True)
     async def leave_room(self, room_id: str, ctx: RpcContext) -> ChatOkResponse:
         """Leave a room voluntarily, unbinding exclusively brought-in Agent sessions and cleaning wake states."""
-        client = _require_client(ctx)
-        try:
-            ok = await self._on_app_loop(
-                self._chat.leave_room(user_id=client.user_id, room_id=room_id)
+        return ChatOkResponse(
+            ok=await self._call(
+                self._chat.rooms.leave_room(_require_client(ctx).user_id, room_id=room_id)
             )
-            return ChatOkResponse(ok=ok)
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def send_message(
@@ -458,22 +496,20 @@ class ChatRpcService:
         ctx: RpcContext,
         busy_policy_override: BusyDeliveryPolicy | None = None,
         reply_to_seq: int | None = None,
+        source_delivery_id: str | None = None,
     ) -> SendMessageResponse:
         """Send an idempotent structured message to a room, reset auto hops, and dispatch Agent routing."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.send_message(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    parts=parts,
-                    client_msg_id=client_msg_id,
-                    busy_policy_override=busy_policy_override,
-                    reply_to_seq=reply_to_seq,
-                )
+        return await self._call(
+            self._chat.messages.send_message(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                parts=parts,
+                client_msg_id=client_msg_id,
+                busy_policy_override=busy_policy_override,
+                reply_to_seq=reply_to_seq,
+                source_delivery_id=source_delivery_id,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def retry_delivery(
@@ -482,40 +518,32 @@ class ChatRpcService:
         delivery_id: str,
         ctx: RpcContext,
         busy_policy_override: BusyDeliveryPolicy | None = None,
+        expected_version: int | None = None,
     ) -> DeliveryResponse:
         """Retry a failed, offline_queued, deferred, or expired delivery (with optional human interrupt override)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.retry_delivery(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    delivery_id=delivery_id,
-                    busy_policy_override=busy_policy_override,
-                )
+        return await self._call(
+            self._chat.messages.retry_delivery(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                delivery_id=delivery_id,
+                busy_policy_override=busy_policy_override,
+                expected_version=expected_version,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def cancel_delivery(
-        self,
-        room_id: str,
-        delivery_id: str,
-        ctx: RpcContext,
+        self, room_id: str, delivery_id: str, ctx: RpcContext, expected_version: int | None = None
     ) -> DeliveryResponse:
         """Cancel a pending, offline_queued, or deferred delivery before execution."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.cancel_delivery(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    delivery_id=delivery_id,
-                )
+        return await self._call(
+            self._chat.messages.cancel_delivery(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                delivery_id=delivery_id,
+                expected_version=expected_version,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def answer_interaction(
@@ -525,41 +553,30 @@ class ChatRpcService:
         option_id: str,
         ctx: RpcContext,
         reason: str | None = None,
+        expected_version: int | None = None,
     ) -> EventResponse:
         """Answer an inline button interaction card after re-verifying caller device ownership or share access."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.answer_interaction(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    event_id=event_id,
-                    option_id=option_id,
-                    reason=reason,
-                )
+        return await self._call(
+            self._chat.messages.answer_interaction(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                event_id=event_id,
+                option_id=option_id,
+                reason=reason,
+                expected_version=expected_version,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def set_read_cursor(
-        self,
-        room_id: str,
-        last_read_seq: int,
-        ctx: RpcContext,
+        self, room_id: str, last_read_seq: int, ctx: RpcContext
     ) -> ReadCursorResponse:
         """Monotonically advance the authenticated user's read cursor for a room."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.set_read_cursor(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    last_read_seq=last_read_seq,
-                )
+        return await self._call(
+            self._chat.views.set_read_cursor(
+                _require_client(ctx).user_id, room_id=room_id, last_read_seq=last_read_seq
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=False)
     async def create_invite(
@@ -570,72 +587,46 @@ class ChatRpcService:
         expires_in_hours: int = 72,
     ) -> CreateRoomInviteResponse:
         """Create a signed room invitation link (owner only)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.create_invite(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    invitee_email=invitee_email,
-                    expires_in_hours=expires_in_hours,
-                )
+        return await self._call(
+            self._chat.rooms.create_invite(
+                _require_client(ctx).user_id,
+                room_id=room_id,
+                invitee_email=invitee_email,
+                expires_in_hours=expires_in_hours,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @query
     async def list_invites(self, room_id: str, ctx: RpcContext) -> ListRoomInvitesResponse:
         """List active invitations for a room (owner only)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.list_invites(user_id=client.user_id, room_id=room_id)
-            )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        return await self._call(
+            self._chat.rooms.list_invites(_require_client(ctx).user_id, room_id=room_id)
+        )
 
     @mutates(destructive=True)
-    async def revoke_invite(
-        self,
-        room_id: str,
-        invite_id: str,
-        ctx: RpcContext,
-    ) -> ChatOkResponse:
+    async def revoke_invite(self, room_id: str, invite_id: str, ctx: RpcContext) -> ChatOkResponse:
         """Revoke an outstanding room invitation (owner only)."""
-        client = _require_client(ctx)
-        try:
-            ok = await self._on_app_loop(
-                self._chat.revoke_invite(
-                    user_id=client.user_id,
-                    room_id=room_id,
-                    invite_id=invite_id,
+        return ChatOkResponse(
+            ok=await self._call(
+                self._chat.rooms.revoke_invite(
+                    _require_client(ctx).user_id, room_id=room_id, invite_id=invite_id
                 )
             )
-            return ChatOkResponse(ok=ok)
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @query
     async def preview_invite(self, token: str, ctx: RpcContext) -> RoomInvitePreviewResponse:
         """Preview a room invitation (title, owner, member count, cloud encryption notice) after login."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.preview_invite(user_id=client.user_id, token=token)
-            )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        return await self._call(
+            self._chat.rooms.preview_invite(_require_client(ctx).user_id, token=token)
+        )
 
     @mutates(idempotent=True)
     async def accept_invite(self, token: str, ctx: RpcContext) -> RoomDetailResponse:
         """Accept a room invitation and join as a human member (idempotent if already joined)."""
-        client = _require_client(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.accept_invite(user_id=client.user_id, token=token)
-            )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        return await self._call(
+            self._chat.rooms.accept_invite(_require_client(ctx).user_id, token=token)
+        )
 
     @stream(read_only=True)
     async def watch_rooms(
@@ -648,7 +639,7 @@ class ChatRpcService:
         try:
             async with contextlib.aclosing(
                 self._stream_on_app_loop_resync(
-                    lambda: self._chat.watch_rooms(
+                    lambda: self._chat.views.watch_rooms(
                         user_id=client.user_id,
                         include_archived=include_archived,
                     )
@@ -671,7 +662,7 @@ class ChatRpcService:
         try:
             async with contextlib.aclosing(
                 self._stream_on_app_loop_resync(
-                    lambda: self._chat.watch_room(
+                    lambda: self._chat.views.watch_room(
                         user_id=client.user_id,
                         room_id=room_id,
                         max_events=max_events,
@@ -683,20 +674,14 @@ class ChatRpcService:
         except ControlError as exc:
             raise _translate_chat_error(exc) from exc
 
-    # ------------------------------------------------------------------
-    # Device methods (principal: device:<did>)
-    # ------------------------------------------------------------------
-
     @query
     async def list_tracked_sessions(self, ctx: RpcContext) -> TrackedSessionsResponse:
         """Return all active room-bound session IDs on the authenticated device."""
-        device = _require_device(ctx)
-        try:
-            return await self._on_app_loop(
-                self._chat.list_tracked_sessions(device_id=device.device_id)
+        return await self._call(
+            self._chat.delivery.list_tracked_sessions(
+                _require_device(ctx).device_id,
             )
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )
 
     @mutates(idempotent=True)
     async def report_private_chat_activity(
@@ -709,11 +694,10 @@ class ChatRpcService:
         actor_role: PrivateChatActorRole | None = None,
     ) -> ChatOkResponse:
         """Record a content-free human 1v1 private-chat notice for a room-bound session (idempotent)."""
-        device = _require_device(ctx)
-        try:
-            ok = await self._on_app_loop(
-                self._chat.report_private_chat_activity(
-                    device_id=device.device_id,
+        return ChatOkResponse(
+            ok=await self._call(
+                self._chat.delivery.report_private_chat_activity(
+                    _require_device(ctx).device_id,
                     session_id=session_id,
                     client_msg_id=client_msg_id,
                     occurred_at=occurred_at,
@@ -721,6 +705,4 @@ class ChatRpcService:
                     actor_role=actor_role,
                 )
             )
-            return ChatOkResponse(ok=ok)
-        except ControlError as exc:
-            raise _translate_chat_error(exc) from exc
+        )

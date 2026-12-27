@@ -17,6 +17,7 @@
 
 import { MeshCallError, MethodNotFoundError, PermissionDeniedError, type Mesh } from "meshcall";
 
+import {observeChatTurn, type ChatTurn} from "./chat-turn.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 
 export const CHAT_SERVICE_NAME = "aa.chat.v1.Chat";
@@ -30,6 +31,7 @@ export type ChatActivityActorRole = "owner" | "collaborator";
 
 export interface SessionSendAcceptedEvent {
   readonly sessionId: string;
+  readonly chatTurn?: ChatTurn;
   readonly clientMsgId: string;
   readonly occurredAt: string;
   readonly actorUserId?: string;
@@ -92,6 +94,7 @@ export class ChatActivityReporter {
     | ((level: "debug" | "info" | "warn", message: string) => void)
     | undefined;
 
+  private readonly turns = new Map<string, AbortController>();
   private readonly trackedSessions = new Set<string>();
   private readonly enrolledDuringRefresh = new Set<string>();
   private readonly inFlightReports = new Set<Promise<void>>();
@@ -153,6 +156,8 @@ export class ChatActivityReporter {
 
   /** Called when `RemoteMesh` disconnects or Connector shuts down. */
   onDisconnected(): void {
+    for (const controller of this.turns.values()) controller.abort();
+    this.turns.clear();
     this.stopTimer();
     this.methodUnsupportedOnConnection = false;
     this.permissionUnsupportedOnConnection = false;
@@ -205,6 +210,36 @@ export class ChatActivityReporter {
       cmid.startsWith(CHAT_NUDGE_CLIENT_ID_PREFIX)
     ) {
       this.trackSession(sid);
+      if (event.chatTurn && !this.turns.has(cmid)) {
+        const ac = new AbortController();
+        this.turns.set(cmid,ac);
+        const timeout = setTimeout(() => ac.abort(), 24*60*60*1000);
+        timeout.unref();
+        void observeChatTurn(event.chatTurn,cmid,ac.signal,async data => {
+          for (let attempt=0;attempt<2;attempt++) {
+            const active = this.getContext();
+            if (ac.signal.aborted || active?.mode !== "normal" || active.deviceId !== ctx.deviceId) return;
+            try {
+              const result = await active.mesh.unary<Record<string,unknown>,{ok?:boolean}>(
+                CHAT_SERVICE_NAME,"report_agent_activity",
+                {session_id:sid,client_msg_id:cmid,...data},{timeoutMs:this.timeoutMs},
+              );
+              if (result?.ok === false) ac.abort();
+              return;
+            } catch(error) {
+              if (isMethodNotFoundChatError(error)) { ac.abort(); return; }
+              if (attempt || (isPermissionDeniedChatError(error) &&
+                !(await this.tryRefreshOnceForPermissionDenied(active,error)))) throw error;
+            }
+          }
+        }).catch(() => {
+          if (!ac.signal.aborted) this.log?.("debug","Group activity stream unavailable");
+        }).finally(() => {
+          clearTimeout(timeout);
+          ac.abort();
+          if (this.turns.get(cmid) === ac) this.turns.delete(cmid);
+        });
+      }
       return;
     }
 

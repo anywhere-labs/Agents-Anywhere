@@ -650,6 +650,115 @@
         "derived_viewer_can_answer_inline": { "ev_approval_1": false },
         "derived_viewer_can_open_native": { "pt_agent_shared": false }
       }
+    },
+    {
+      "id": "terminal_and_late_progress",
+      "description": "Older progress and receipt frames cannot reopen a published turn.",
+      "initial_state": {
+        "room": {
+          "id": "rm_a",
+          "title": "研发",
+          "owner_user_id": "alice",
+          "created_at": "2026-12-25T00:00:00Z",
+          "updated_at": "2026-12-25T00:00:00Z"
+        }
+      },
+      "frames": [
+        {
+          "type": "participant_upsert",
+          "participant": {
+            "id": "pt_a",
+            "room_id": "rm_a",
+            "kind": "agent",
+            "handle": "a1",
+            "display_name": "前端",
+            "role": "member",
+            "subject": {
+              "type": "aap_session"
+            },
+            "joined_at": "2026-12-25T00:00:00Z",
+            "activity": "idle",
+            "activity_revision": 3
+          }
+        },
+        {
+          "type": "participant_upsert",
+          "participant": {
+            "id": "pt_a",
+            "room_id": "rm_a",
+            "kind": "agent",
+            "handle": "a1",
+            "display_name": "前端",
+            "role": "member",
+            "subject": {
+              "type": "aap_session"
+            },
+            "joined_at": "2026-12-25T00:00:00Z",
+            "activity": "running",
+            "activity_detail": {
+              "phase": "tool",
+              "tool_kind": "edit"
+            },
+            "activity_revision": 2
+          }
+        },
+        {
+          "type": "delivery_upsert",
+          "delivery": {
+            "id": "dlv_1",
+            "room_id": "rm_a",
+            "event_id": "ev_1",
+            "event_seq": 1,
+            "target_participant_id": "pt_a",
+            "role": "primary",
+            "requested_policy": "queue",
+            "status": "replied",
+            "execution_status": "completed",
+            "updated_at": "2026-12-25T00:00:00Z",
+            "version": 3,
+            "completion": {
+              "finished_at": "2026-12-25T00:00:00Z",
+              "result": "completed",
+              "publication": "posted",
+              "posted_event_id": "ev_2",
+              "version": 3
+            },
+            "reply_event_id": "ev_2"
+          }
+        },
+        {
+          "type": "delivery_upsert",
+          "delivery": {
+            "id": "dlv_1",
+            "room_id": "rm_a",
+            "event_id": "ev_1",
+            "event_seq": 1,
+            "target_participant_id": "pt_a",
+            "role": "primary",
+            "requested_policy": "queue",
+            "status": "delivered",
+            "execution_status": "completed",
+            "updated_at": "2026-12-25T00:00:00Z",
+            "version": 2,
+            "completion": {
+              "finished_at": "2026-12-25T00:00:00Z",
+              "result": "completed",
+              "publication": "unknown"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "participant_activities": {
+          "pt_a": "idle"
+        },
+        "delivery_statuses": {
+          "dlv_1": "replied"
+        },
+        "publication": {
+          "dlv_1": "posted"
+        }
+      }
     }
   ]
 }

@@ -496,7 +496,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   assert.match(readIo.out(), /@coder \(Codex Mac\):/);
   assert.doesNotMatch(readIo.out(), /\bunknown:/);
   // Real `TextPartPayload`, `MentionPartPayload`, `ResourceRefPartPayload`, and `AttachmentPartPayload` rendered cleanly
-  assert.match(readIo.out(), /Please check build @coder \[file: \/repo\/src\/app\.ts @ MacBook\] \[attachment: build\.log \(drive:\/Logs\/build\.log\)\]/);
+  assert.match(readIo.out(), /Please check build @Codex Mac \[file: \/repo\/src\/app\.ts @ MacBook\] \[attachment: build\.log \(drive:\/Logs\/build\.log\)\]/);
   assert.match(readIo.out(), /Inspecting \[session: Release Triage @ MacBook\] \[attachment: \/tmp\/trace\.json\]/);
   assert.match(readIo.out(), /\[private_chat\] Alice chatted privately with @coder/);
   assert.match(readIo.out(), /\[approval:pending\] Run deploy script/);
@@ -516,7 +516,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   const postStdinIo = createMemoryIo("Line 1 with `code`\nLine 2 @reviewer\n");
   assert.equal(
     await runOrchesCli(
-      [...baseArgs, "group", "post", "g1", "-", "--as", "@coder", "--delivery", "queue", "--client-msg-id", "grp_fixed_1"],
+      [...baseArgs, "group", "post", "g1", "-", "--as", "@coder", "--delivery", "queue", "--client-msg-id", "grp_fixed_1","--reply-to-seq","10","--reply-to-delivery-id","dlv_1","--reply-to-delivery-id","dlv_2"],
       postStdinIo,
     ),
     0,
@@ -528,6 +528,8 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     as_handle: "coder",
     delivery: "queue",
     client_msg_id: "grp_fixed_1",
+    reply_to_seq:10,
+    in_reply_to_delivery_ids:["dlv_1","dlv_2"],
   });
   assert.match(postStdinIo.out(), /Posted to "Release War Room" \(g1 · rm_alpha/);
   assert.match(postStdinIo.out(), /as @coder/);
@@ -583,7 +585,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   // Help & shell completions include `group`
   const helpIo = createMemoryIo();
   assert.equal(await runOrchesCli(["group", "--help"], helpIo), 0);
-  assert.match(helpIo.out(), /orches group <subcommand>/);
+  assert.match(helpIo.out(), /orches-alpha group <subcommand>/);
   for (const sh of ["zsh", "bash", "fish"]) {
     const compIo = createMemoryIo();
     assert.equal(await runOrchesCli(["completion", sh], compIo), 0);
@@ -613,7 +615,7 @@ test("orches group requires Cloud MCP (rejects --local and prompts orches login 
   // 1. Unauthenticated -> EXIT_ORCHES_AUTH (3) with `orches login` hint
   const unauthIo = createMemoryIo();
   assert.equal(await runOrchesCli(["--data-dir", dataDir, "group", "ls"], unauthIo), EXIT_ORCHES_AUTH);
-  assert.match(unauthIo.err(), /orches login/);
+  assert.match(unauthIo.err(), /orches-alpha login/);
 
   // 2. Explicit `--local` -> usage error (exit 2)
   const localFlagIo = createMemoryIo();
@@ -627,7 +629,7 @@ test("orches group requires Cloud MCP (rejects --local and prompts orches login 
   assert.equal(await runOrchesCli(["--data-dir", dataDir, "group", "ls", "--json"], devTierIo), EXIT_ORCHES_AUTH);
   const parsed = JSON.parse(devTierIo.out()) as { ok: false; error: { code: string; hint?: string } };
   assert.equal(parsed.error.code, "full_access_required");
-  assert.match(parsed.error.hint ?? "", /orches login/);
+  assert.match(parsed.error.hint ?? "", /orches-alpha login/);
 });
 
 // ---------------------------------------------------------------------------
@@ -829,7 +831,7 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
   const interceptor = gate.createRemoteInterceptor();
 
   // Normal mode + allowCloudMcp=false: 4 minimal Sessions methods ALLOWED with aa-via="chat"
-  for (const method of ["get_snapshot", "send", "interrupt", "interact"]) {
+  for (const method of ["get_session", "send", "interrupt", "interact"]) {
     const res = await interceptor(
       makeMockCtx({
         service: AAP_MESHCALL_SESSIONS_SERVICE,
@@ -955,7 +957,7 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
     ...existing,
     mode: "encrypted",
   });
-  for (const method of ["get_snapshot", "send", "interrupt", "interact"]) {
+  for (const method of ["get_session", "send", "interrupt", "interact"]) {
     await assert.rejects(
       interceptor(
         makeMockCtx({

@@ -12,7 +12,7 @@
 import type { Readable, Writable } from "node:stream";
 
 import { EXIT_ERROR, EXIT_OK } from "../common/caller.js";
-import { resolveChannel } from "../common/channel.js";
+import { getChannelProfile, resolveChannel } from "../common/channel.js";
 import { resolveDataDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
@@ -148,7 +148,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
     return emitError(
       new OrchesUsageError(
         "Group collaboration commands require Cloud MCP and cannot run in --local mode.",
-        "Drop --local and sign in with 'orches login'.",
+        'Drop --local and sign in with '+getChannelProfile(channel).cliCommandNames[0]+' login.',
       ),
       isJson,
       stdout,
@@ -468,7 +468,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
         return await handleSessionsCommand(cmdCtx);
       case "group":
       case "groups":
-        return await handleGroupCommand(cmdCtx);
+        return await handleGroupCommand(cmdCtx,getChannelProfile(channel).cliCommandNames[0]);
       case "files":
         return await handleFilesCommand(cmdCtx);
       case "drive":
@@ -487,7 +487,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
       }
     }
   } catch (err) {
-    return emitError(err, isJson, stdout, stderr, style);
+    return emitError(err, isJson, stdout, stderr, style, isGroupCommand ? getChannelProfile(channel).cliCommandNames[0] : undefined);
   }
 }
 
@@ -497,6 +497,7 @@ function emitError(
   stdout: Pick<Writable, "write">,
   stderr: Pick<Writable, "write">,
   style: FormatStyle,
+  groupCommand?: string,
 ): number {
   let exitCode = EXIT_ERROR;
   let code = "error";
@@ -515,6 +516,7 @@ function emitError(
     message = err.message;
     hint = err.hint;
     details = err.details;
+    if (groupCommand) hint = hint?.replace(/\borches (?=login|group)/g, groupCommand + ' ');
   }
 
   if (isJson) {

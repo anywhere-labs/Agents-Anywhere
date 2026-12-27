@@ -42,7 +42,6 @@ from aa_control.core.models import (
     WatchDevicesEvent,
 )
 from aa_control.core.push import live_activity_session_hash
-from aa_control.infra.redis_chat_store import RedisChatStoreMixin
 from aa_control.infra.redis_push_store import RedisPushStoreMixin
 
 PRESENCE_PREFIX = "aa:v3:presence:"
@@ -956,7 +955,7 @@ class MobileLoginRecord:
     approved_at_iso: str | None = None
 
 
-class RedisControlStore(RedisPushStoreMixin, RedisChatStoreMixin):
+class RedisControlStore(RedisPushStoreMixin):
     """Single Redis backing store for presence TTL, normal-device digest cache, device flow, Pub/Sub, rate limiting, and push retries."""
 
     def __init__(

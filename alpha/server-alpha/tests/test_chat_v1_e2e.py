@@ -16,6 +16,8 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +28,6 @@ from meshcall import (
     Mesh,
     PermissionDeniedError,
     Router,
-    RpcContext,
-    mutates,
-    query,
-    service,
 )
 from pydantic import BaseModel
 
@@ -39,6 +37,7 @@ from aa_control.core.chat_models import (
     AgentSessionRef,
     ChatOkResponse,
     CreateRoomInviteResponse,
+    MentionPartPayload,
     MessagePart,
     ReadCursorResponse,
     RoomDetailResponse,
@@ -49,6 +48,7 @@ from aa_control.core.chat_models import (
     TextPartPayload,
     TrackedSessionsResponse,
 )
+from aa_control.core.chat_rules import DeviceError
 from aa_control.core.config import ControlSettings, RouterEndpoint
 from aa_control.core.models import EmptyRequest, PresenceReport
 from aa_control.core.utc import utc_now_iso
@@ -107,43 +107,89 @@ class _RenameDeviceReq(BaseModel):
     name: str
 
 
-@service("aap.v1.Sessions", targeted=True)
-class _FakeChatConnectorSessions:
-    """Simulated Connector ``aap.v1.Sessions`` verifying metadata & prompts."""
+@pytest.fixture(scope="module")
+def connector_build():
+    root = Path(__file__).resolve().parents[3]
+    connector = root / "alpha/connector-alpha"
+    peer = connector / "dist/tests/chat-device-peer.js"
+    node = "node"
+    if not peer.exists():
+        # The standalone server CI job starts with neither a submodule nor a Node toolchain.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            subprocess.run(
+                ["git", "submodule", "update", "--init", "--depth", "1", "alpha/vendor/aap"],
+                cwd=root,
+                check=True,
+            )
+            node = subprocess.check_output(
+                [
+                    "npx",
+                    "--yes",
+                    "--package=node@24",
+                    "--package=corepack@0.34.6",
+                    "-c",
+                    "node -p process.execPath",
+                ],
+                cwd=root,
+                text=True,
+            ).strip()
+            env = {
+                **os.environ,
+                "PATH": str(Path(node).parent) + os.pathsep + os.environ["PATH"],
+                "YARN_ENABLE_IMMUTABLE_INSTALLS": "false",
+            }
+            # Use the same Node version for building and running the peer (node:sqlite).
+            subprocess.run(
+                [
+                    "npx",
+                    "--yes",
+                    "--package=node@24",
+                    "--package=corepack@0.34.6",
+                    "-c",
+                    "node scripts/build-aap.mjs alpha && cd alpha/connector-alpha && corepack yarn install && corepack yarn build",
+                ],
+                cwd=root,
+                check=True,
+                env=env,
+            )
+        else:
+            pytest.fail(
+                "Build alpha/connector-alpha with corepack yarn build before the live Chat E2E test"
+            )
+    return node, peer
 
-    def __init__(self) -> None:
-        self.received_sends: list[tuple[dict[str, Any], dict[str, str]]] = []
 
-    @query
-    async def get_snapshot(self, session_id: str, max_turns: int = 0) -> _GenericOut:
-        """Return idle session snapshot."""
-        return _GenericOut(
-            ok=True,
-            session={
-                "id": session_id,
-                "title": "E2E Codex Session",
-                "agent": {"id": "codex", "title": "Codex"},
-                "cwd": "/workspace/demo",
-                "status": "idle",
-                "capabilities": {"steer": {"available": True}, "queue": {"available": True}},
-            },
+@asynccontextmanager
+async def connector_peer(build, tmp_path, url, device_id, token, user_id):
+    node, peer = build
+    proc = await asyncio.create_subprocess_exec(
+        node,
+        str(peer),
+        cwd=peer.parents[2],
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        proc.stdin.write(
+            (
+                json.dumps(
+                    dict(
+                        url=url, deviceId=device_id, token=token, userId=user_id, dir=str(tmp_path)
+                    )
+                )
+                + "\n"
+            ).encode()
         )
-
-    @mutates
-    async def send(
-        self,
-        session_id: str,
-        parts: list[dict[str, Any]],
-        delivery: str | None = None,
-        client_msg_id: str | None = None,
-        ctx: RpcContext | None = None,
-    ) -> _GenericOut:
-        """Record dispatched chat envelope and MeshCall metadata."""
-        meta = dict(ctx.metadata) if ctx is not None and ctx.metadata else {}
-        self.received_sends.append(
-            ({"session_id": session_id, "parts": parts, "delivery": delivery, "client_msg_id": client_msg_id}, meta)
-        )
-        return _GenericOut(ok=True)
+        await proc.stdin.drain()
+        assert (await asyncio.wait_for(proc.stdout.readline(), 12)).strip() == b"ready"
+        yield proc.stdout
+    finally:
+        proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
 
 
 def _hash_router_password(password: str, iterations: int = 600_000) -> str:
@@ -153,7 +199,9 @@ def _hash_router_password(password: str, iterations: int = 600_000) -> str:
 
 
 @pytest.mark.asyncio
-async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis_client) -> None:
+async def test_aa_chat_v1_real_local_router_e2e(
+    tmp_path: Path, db_engine, redis_client, connector_build
+) -> None:
     router_password = "chat-e2e-password"
     auth_file = tmp_path / "router-auth.json"
     auth_file.write_text(
@@ -205,7 +253,9 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
         loop = asyncio.get_running_loop()
         app.state.control_rpc.bind_loop(loop)
         app.state.chat_rpc.bind_loop(loop)
-        await pool.start(control_service=app.state.control_rpc, extra_services=(app.state.chat_rpc,))
+        await pool.start(
+            control_service=app.state.control_rpc, extra_services=(app.state.chat_rpc,)
+        )
 
         try:
             async with httpx.AsyncClient(
@@ -215,13 +265,21 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                 alice = (
                     await http.post(
                         "/auth/register",
-                        json={"email": "alice-e2e@example.test", "password": "password-1234", "display_name": "Alice"},
+                        json={
+                            "email": "alice-e2e@example.test",
+                            "password": "password-1234",
+                            "display_name": "Alice",
+                        },
                     )
                 ).json()
                 bob = (
                     await http.post(
                         "/auth/register",
-                        json={"email": "bob-e2e@example.test", "password": "password-1234", "display_name": "Bob"},
+                        json={
+                            "email": "bob-e2e@example.test",
+                            "password": "password-1234",
+                            "display_name": "Bob",
+                        },
                     )
                 ).json()
                 alice_hdr = {"Authorization": f"Bearer {alice['access_token']}"}
@@ -238,7 +296,10 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                 dev_secret = dev_reg["device_secret"]
 
                 dev_tok = (
-                    await http.post("/devices/router-token", json={"device_id": dev_id, "device_secret": dev_secret})
+                    await http.post(
+                        "/devices/router-token",
+                        json={"device_id": dev_id, "device_secret": dev_secret},
+                    )
                 ).json()["tokens"][0]["token"]
                 alice_tok = (
                     await http.post(
@@ -266,12 +327,11 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                         sent_at=utc_now_iso(),
                     ),
                 )
-                fake_sessions = _FakeChatConnectorSessions()
-                dev_mesh = Mesh(Router(router_url), token=dev_tok)
-                dev_mesh.mount(fake_sessions, instance_id=dev_id, accept_tunnels=True, strict=True)
-
+                uid = alice["user"]["id"]
                 async with (
-                    dev_mesh.serve(access_log=False),
+                    connector_peer(
+                        connector_build, tmp_path, router_url, dev_id, dev_tok, uid
+                    ) as peer,
                     Mesh(Router(router_url), token=dev_tok) as dev_caller,
                     Mesh(Router(router_url), token=alice_tok) as alice_mesh,
                     Mesh(Router(router_url), token=bob_tok) as bob_mesh,
@@ -280,13 +340,19 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                     #    Real meshcall-router scope denials have no `details.source == "server"`.
                     with pytest.raises(PermissionDeniedError) as router_client_exc:
                         await alice_mesh.call_unary(
-                            CHAT_SERVICE_NAME, "list_tracked_sessions", EmptyRequest(), TrackedSessionsResponse
+                            CHAT_SERVICE_NAME,
+                            "list_tracked_sessions",
+                            EmptyRequest(),
+                            TrackedSessionsResponse,
                         )
                     assert (router_client_exc.value.details or {}).get("source") != "server"
 
                     with pytest.raises(PermissionDeniedError) as router_dev_exc:
                         await dev_caller.call_unary(
-                            CHAT_SERVICE_NAME, "create_room", _CreateRoomReq(title="Forbidden"), RoomDetailResponse
+                            CHAT_SERVICE_NAME,
+                            "create_room",
+                            _CreateRoomReq(title="Forbidden"),
+                            RoomDetailResponse,
                         )
                     assert (router_dev_exc.value.details or {}).get("source") != "server"
 
@@ -308,7 +374,9 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                         _CreateRoomReq(
                             title="Live E2E Group",
                             initial_agent_sessions=[
-                                AgentSessionRef(device_id=dev_id, session_id="codex:e2e1", handle="codex-e2e")
+                                AgentSessionRef(
+                                    device_id=dev_id, session_id="codex:e2e1", handle="codex-e2e"
+                                )
                             ],
                         ),
                         RoomDetailResponse,
@@ -340,7 +408,11 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                             received_types.append(frame.type)
                             if frame.type == "snapshot":
                                 got_snapshot.set()
-                            if frame.type == "event_upsert" and frame.event is not None and frame.event.kind == "notice":
+                            if (
+                                frame.type == "event_upsert"
+                                and frame.event is not None
+                                and frame.event.kind == "notice"
+                            ):
                                 got_notice.set()
                                 break
 
@@ -353,19 +425,41 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                         "send_message",
                         _SendMsgReq(
                             room_id=room_id,
-                            parts=[MessagePart(type="text", text=TextPartPayload(text="@codex-e2e run smoke"))],
+                            parts=[
+                                MessagePart(
+                                    type="mention",
+                                    mention=MentionPartPayload(participant_id=agent_pid),
+                                ),
+                                MessagePart(type="text", text=TextPartPayload(text=" run smoke")),
+                            ],
                             client_msg_id="e2e-m1",
                         ),
                         SendMessageResponse,
                     )
                     assert sent.event.seq == 2
-                    assert len(fake_sessions.received_sends) == 1
-                    payload, meta = fake_sessions.received_sends[0]
+                    chat = app.state.chat_service
+                    await chat.delivery.run_once()
+                    page = await chat.views.list_events(uid, room_id)
+                    assert page.deliveries[0].aap_turn_id == "t1", page.deliveries
+                    payload = json.loads(await asyncio.wait_for(peer.readline(), 3))
                     assert payload["session_id"] == "codex:e2e1"
-                    assert payload["client_msg_id"].startswith("chat_msg_")
+                    assert payload["client_msg_id"] == "chat_msg_" + sent.deliveries[0].id
                     assert "run smoke" in payload["parts"][0]["text"]
-                    assert meta.get("aa-caller") == "mcp"
-                    assert meta.get("aa-via") == "chat"
+                    assert "orches-alpha group post" in payload["parts"][0]["text"]
+                    # All production outbound methods use the real targeted service through DeviceGate.
+                    adapter = chat.ctx.device
+                    target = (dev_id, uid, "codex:e2e1")
+                    for mode, expected in (("steer", "steered"), ("queue", "queued")):
+                        ack = await adapter.send(*target, "chat_msg_" + mode, "test", mode)
+                        assert ack.outcome == expected
+                    await adapter.interrupt(*target)
+                    await adapter.interact(*target, "approval", "yes", None)
+                    with pytest.raises(DeviceError) as closed:
+                        await adapter.interact(*target, "closed", "yes", "confirmed")
+                    assert closed.value.code == "interaction_closed"
+                    with pytest.raises(DeviceError) as missing:
+                        await adapter.probe(dev_id, uid, "missing")
+                    assert missing.value.code == "not_found"
 
                     # 6. Device reports private chat activity -> Alice's live watch_room receives Notice event!
                     rep = await dev_caller.call_unary(
@@ -410,7 +504,9 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                     orch = await alice_mesh.call_unary(
                         CHAT_SERVICE_NAME,
                         "update_orchestration",
-                        _UpdateOrchReq(room_id=room_id, leader_participant_id=agent_pid, paused=True),
+                        _UpdateOrchReq(
+                            room_id=room_id, leader_participant_id=agent_pid, paused=True
+                        ),
                         RoomResponse,
                     )
                     assert orch.room.orchestration is not None

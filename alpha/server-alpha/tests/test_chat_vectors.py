@@ -116,13 +116,17 @@ def reduce_room_state(state: RoomState, frame: RoomWatchFrame) -> RoomState:
     if frame.type == "room_upsert" and frame.room is not None:
         state.room = frame.room
     elif frame.type == "participant_upsert" and frame.participant is not None:
-        state.participants[frame.participant.id] = frame.participant
+        prev=state.participants.get(frame.participant.id)
+        if not prev or frame.participant.activity_revision>=prev.activity_revision:
+            state.participants[frame.participant.id] = frame.participant
     elif frame.type == "participant_removed" and frame.participant_id is not None:
         state.participants.pop(frame.participant_id, None)
     elif frame.type == "event_upsert" and frame.event is not None:
         state.events[frame.event.id] = frame.event
     elif frame.type == "delivery_upsert" and frame.delivery is not None:
-        state.deliveries[frame.delivery.id] = frame.delivery
+        prev_delivery=state.deliveries.get(frame.delivery.id)
+        if not prev_delivery or frame.delivery.version>=prev_delivery.version:
+            state.deliveries[frame.delivery.id] = frame.delivery
     elif frame.type == "cursor_upsert" and frame.read_cursor is not None:
         state.read_cursor = frame.read_cursor
     elif frame.type == "viewer_capabilities_upsert" and frame.viewer_capabilities is not None:
@@ -266,6 +270,8 @@ def test_reducer_golden_vector(vector: dict[str, Any]) -> None:
     if "delivery_statuses" in exp:
         for did, st in exp["delivery_statuses"].items():
             assert state.deliveries[did].status == st
+    for did,publication in exp.get("publication",{}).items():
+        assert state.deliveries[did].completion.publication==publication
     if "read_cursor_seq" in exp:
         assert state.read_cursor is not None
         assert state.read_cursor.last_read_seq == exp["read_cursor_seq"]

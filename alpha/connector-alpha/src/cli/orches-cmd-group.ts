@@ -13,6 +13,7 @@ import { EXIT_OK } from "../common/caller.js";
 import {
   asRecord,
   GROUP_HANDLE_RE,
+  allVals,
   lastVal,
   OrchesUsageError,
   parseIntFlag,
@@ -148,7 +149,7 @@ async function fetchAndCacheLiveGroups(
 
 async function resolveGroupTarget(
   ctx: OrchesCommandContext,
-  rawRef: string | undefined,
+  command: string, rawRef: string | undefined,
 ): Promise<ResolvedGroupTarget> {
   const ref = rawRef?.trim() ?? "";
 
@@ -172,7 +173,7 @@ async function resolveGroupTarget(
     }
     throw new OrchesUsageError(
       "No group specified and no recent group cached.",
-      "Run 'orches group ls', pass a group handle/ID (e.g. g1 or rm_...), or set AA_GROUP_ID.",
+      `Run '${command} group ls', pass a group handle/ID (e.g. g1 or rm_...), or set AA_GROUP_ID.`,
     );
   }
 
@@ -187,7 +188,7 @@ async function resolveGroupTarget(
     }
     throw new OrchesUsageError(
       `Unknown or expired group handle "${ref}".`,
-      "Run 'orches group ls' to refresh group handles.",
+      `Run '${command} group ls' to refresh group handles.`,
       "group_handle_not_found",
     );
   }
@@ -233,7 +234,7 @@ async function resolveGroupTarget(
     );
   }
   throw new OrchesClientError("group_not_found", `No group matches "${ref}".`, {
-    hint: "Run 'orches group ls' to see available groups.",
+    hint: `Run '${command} group ls' to see available groups.`,
   });
 }
 
@@ -256,7 +257,7 @@ function recordAndEnrichTarget(
 
 // ── Formatters ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-function formatGroupsList(data: unknown, style: FormatStyle): string {
+function formatGroupsList(command:string,data: unknown, style: FormatStyle): string {
   const rec = asRecord(data);
   const rooms = Array.isArray(rec.rooms) ? rec.rooms.map(asRecord) : [];
   if (rooms.length === 0) {
@@ -293,7 +294,7 @@ function formatGroupsList(data: unknown, style: FormatStyle): string {
   });
   return (
     formatTable(["HANDLE", "TITLE", "ROOM ID", "MEMBERS", "STATUS", "LINK"], rows, style) +
-    paint.dim("Next: 'orches group read g1', 'orches group members g1', or 'orches group post g1 \"...\"'.\n", style)
+    paint.dim(`Next: '${command} group read g1', '${command} group members g1', or '${command} group post g1 "..."'.\n`, style)
   );
 }
 
@@ -413,7 +414,7 @@ function renderMessageParts(partsRaw: unknown): string {
       }
     } else if (type === "mention") {
       const m = asRecord(p.mention);
-      const h = firstNonEmptyString(m.handle);
+      const h = firstNonEmptyString(m.display_name,m.handle);
       if (h) {
         appendPartToken(chunks, `@${h}`, true);
       }
@@ -468,6 +469,7 @@ function formatMessageSender(
   msg: Record<string, unknown>,
   membersById: ReadonlyMap<string, GroupMemberSummary>,
 ): string {
+  if (firstNonEmptyString(msg.sender_display_name)) return String(msg.sender_display_name);
   const pid = firstNonEmptyString(msg.sender_participant_id);
   const senderKind = firstNonEmptyString(msg.sender_kind);
   const member = pid ? membersById.get(pid) : undefined;
@@ -501,7 +503,7 @@ function formatMessageSender(
 }
 
 function formatGroupMessages(
-  data: unknown,
+  command:string,  data: unknown,
   target: ResolvedGroupTarget,
   style: FormatStyle,
   membersById: ReadonlyMap<string, GroupMemberSummary> = new Map(),
@@ -599,17 +601,17 @@ function formatGroupMessages(
   const refLabel = target.handle ?? roomId;
   if (hasMore && firstSeq !== undefined) {
     lines.push("");
-    lines.push(paint.dim(`Older messages: 'orches group read ${refLabel} --before-seq ${String(firstSeq)}'`, style));
+    lines.push(paint.dim(`Older messages: '${command} group read ${refLabel} --before-seq ${String(firstSeq)}'`, style));
   }
   if (lastSeq !== undefined) {
-    lines.push(paint.dim(`Newer messages: 'orches group read ${refLabel} --after-seq ${String(lastSeq)}'`, style));
+    lines.push(paint.dim(`Newer messages: '${command} group read ${refLabel} --after-seq ${String(lastSeq)}'`, style));
   }
   return `${lines.join("\n")}\n`;
 }
 
 // ── Main command handler ─────────────────────────────────────────────────────────────────────────────────────────
 
-export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<number> {
+export async function handleGroupCommand(ctx: OrchesCommandContext,command:string): Promise<number> {
   const { parsed, rest, client, dataDir, env, stdin, stdout, isJson, style, emitJson } = ctx;
   const sub = rest[0] ?? "ls";
 
@@ -617,12 +619,12 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
     const includeArchived = parsed.booleans.has("archived") || parsed.booleans.has("include-archived");
     const { raw, mode } = await fetchAndCacheLiveGroups(ctx, includeArchived);
     if (isJson) emitJson({ mode, tool: "list_groups", data: raw });
-    else stdout.write(formatGroupsList(raw, style));
+    else stdout.write(formatGroupsList(command,raw, style));
     return EXIT_OK;
   }
 
   if (sub === "status") {
-    let target = await resolveGroupTarget(ctx, rest[1]);
+    let target = await resolveGroupTarget(ctx, command, rest[1]);
     const res = await client.callTool("get_group_status", { room_id: target.roomId });
     const roomObj = asRecord(asRecord(res.data).room);
     target = recordAndEnrichTarget(dataDir, target, typeof roomObj.title === "string" ? roomObj.title : undefined);
@@ -635,7 +637,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
   }
 
   if (sub === "members") {
-    let target = await resolveGroupTarget(ctx, rest[1]);
+    let target = await resolveGroupTarget(ctx, command, rest[1]);
     const res = await client.callTool("list_group_members", { room_id: target.roomId });
     const rec = asRecord(res.data);
     target = recordAndEnrichTarget(dataDir, target, typeof rec.title === "string" ? rec.title : undefined);
@@ -653,7 +655,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
     const beforeSeq = parseIntFlag(lastVal(parsed, "before-seq"), "--before-seq", 1, Number.MAX_SAFE_INTEGER);
     const limit = parseIntFlag(lastVal(parsed, "limit"), "--limit", 1, 200);
 
-    let target = await resolveGroupTarget(ctx, rest[1]);
+    let target = await resolveGroupTarget(ctx, command, rest[1]);
     const args: Record<string, unknown> = { room_id: target.roomId };
     if (afterSeq !== undefined) args.after_seq = afterSeq;
     if (beforeSeq !== undefined) args.before_seq = beforeSeq;
@@ -682,7 +684,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
       (res.data as Record<string, unknown>).handle = target.handle;
     }
     if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
-    else stdout.write(formatGroupMessages(res.data, target, style, membersById));
+    else stdout.write(formatGroupMessages(command,res.data, target, style, membersById));
     return EXIT_OK;
   }
 
@@ -698,6 +700,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
       );
     }
     const delivery = deliveryRaw && deliveryRaw !== "auto" ? deliveryRaw : undefined;
+    const deliveryIds = allVals(parsed,"reply-to-delivery-id");
     const replyToSeq = parseIntFlag(lastVal(parsed, "reply-to-seq"), "--reply-to-seq", 1, Number.MAX_SAFE_INTEGER);
     const clientMsgId = resolveIdempotencyKeyFlags(parsed, "grp_");
     const asFlag = lastVal(parsed, "as");
@@ -739,7 +742,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
     } else if (postPos.length === 0) {
       throw new OrchesUsageError(
         "group post requires message text, '-', '--stdin', '--text', or '--prompt-file'",
-        "Example: orches group post g1 - <<'EOF'",
+        `Example: ${command} group post g1 - <<'EOF'`,
       );
     } else if (postPos.length === 1) {
       const sole = postPos[0]!;
@@ -767,13 +770,14 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
       throw new OrchesUsageError("Message text cannot be empty");
     }
 
-    let target = await resolveGroupTarget(ctx, groupRef);
+    let target = await resolveGroupTarget(ctx, command, groupRef);
     const toolArgs: Record<string, unknown> = {
       room_id: target.roomId,
       content,
       client_msg_id: clientMsgId,
       ...(asHandle ? { as_handle: asHandle } : {}),
       ...(delivery ? { delivery } : {}),
+      ...(deliveryIds.length ? {in_reply_to_delivery_ids: deliveryIds} : {}),
       ...(replyToSeq !== undefined ? { reply_to_seq: replyToSeq } : {}),
     };
 
@@ -786,7 +790,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
         err,
         "client-msg-id",
         clientMsgId,
-        `If delivery is uncertain, inspect with 'orches group read ${retryRef}' or`,
+        `If delivery is uncertain, inspect with '${command} group read ${retryRef}' or`,
       );
     }
 
@@ -832,6 +836,6 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
   const sug = suggestCommand(sub, ["ls", "list", "status", "members", "read", "post"]);
   throw new OrchesUsageError(
     `Unknown group subcommand: ${sub}`,
-    sug ? `Did you mean 'orches group ${sug}'?` : "Run 'orches group --help'.",
+    sug ? `Did you mean '${command} group ${sug}'?` : `Run '${command} group --help'.`,
   );
 }

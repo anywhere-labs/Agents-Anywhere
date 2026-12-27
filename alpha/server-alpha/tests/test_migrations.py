@@ -339,6 +339,13 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
             "uq_chat_events_room_client_msg_id",
         } <= chat_indexes
 
+        # A v3_17 process may have sent an apparently pending row just before an upgrade.
+        conn.execute(text("INSERT INTO chat_deliveries (id,room_id,event_id,event_seq,target_participant_id,role,created_at,updated_at) VALUES ('old','r','e',1,'p','primary','now','now')"))
+        command.upgrade(cfg,"v3_18")
+        assert conn.execute(text("SELECT id,status,next_attempt_at FROM chat_deliveries")).one()==("old","pending",None)
+        command.downgrade(cfg,"v3_17")
+        assert conn.scalar(text("SELECT id FROM chat_deliveries"))=="old"
+
         command.downgrade(cfg, "v3_16")
         assert chat_tables.isdisjoint(set(inspect(conn).get_table_names()))
 

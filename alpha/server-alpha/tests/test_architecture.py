@@ -35,32 +35,56 @@ def _violations(layer: str, forbidden: tuple[str, ...]) -> list[str]:
 
 
 def test_core_does_not_depend_on_outer_layers() -> None:
-    assert _violations(
-        "core",
-        (
-            "aa_control.api",
-            "aa_control.rpc",
-            "aa_control.infra",
-            "aa_control.services",
-            "fastapi",
-            "starlette",
-            "sqlalchemy",
-            "redis",
-            "meshcall",
-        ),
-    ) == []
+    assert (
+        _violations(
+            "core",
+            (
+                "aa_control.api",
+                "aa_control.rpc",
+                "aa_control.infra",
+                "aa_control.services",
+                "fastapi",
+                "starlette",
+                "sqlalchemy",
+                "redis",
+                "meshcall",
+            ),
+        )
+        == []
+    )
 
 
 def test_services_do_not_depend_on_fastapi_or_api() -> None:
-    assert _violations(
-        "services",
-        (
-            "aa_control.api",
-            "aa_control.rpc",
-            "fastapi",
-            "starlette",
-        ),
-    ) == []
+    assert (
+        _violations(
+            "services",
+            (
+                "aa_control.api",
+                "aa_control.rpc",
+                "fastapi",
+                "starlette",
+            ),
+        )
+        == []
+    )
+
+
+def test_chat_application_has_no_transport_or_database_imports() -> None:
+    assert (
+        _violations(
+            "services/chat",
+            (
+                "aa_control.infra",
+                "sqlalchemy",
+                "redis",
+                "meshcall",
+                "aa_control.api",
+                "aa_control.rpc",
+                "fastapi",
+            ),
+        )
+        == []
+    )
 
 
 def test_meshcall_control_service_has_zero_strict_warnings() -> None:
@@ -95,7 +119,9 @@ LEGACY_FILE_CEILINGS: dict[str, int] = {
 
 def test_no_new_mega_files_and_legacy_ratchet_ceilings() -> None:
     py_files = sorted(PACKAGE_ROOT.rglob("*.py"))
-    assert len(py_files) > 30, f"expected > 30 Python source files under {PACKAGE_ROOT}, got {len(py_files)}"
+    assert len(py_files) > 30, (
+        f"expected > 30 Python source files under {PACKAGE_ROOT}, got {len(py_files)}"
+    )
 
     violations: list[str] = []
     for path in py_files:

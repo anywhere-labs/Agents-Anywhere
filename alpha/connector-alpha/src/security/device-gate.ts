@@ -117,7 +117,7 @@ export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<stri
  * Strictly forbidden in `encrypted` mode (which always requires a sealed Noise_IK peer tunnel).
  */
 export const CHAT_DIRECT_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_snapshot", "send", "interrupt", "interact"])],
+  [AAP_MESHCALL_SESSIONS_SERVICE, new Set(["get_session", "send", "interrupt", "interact"])],
 ]);
 
 /**

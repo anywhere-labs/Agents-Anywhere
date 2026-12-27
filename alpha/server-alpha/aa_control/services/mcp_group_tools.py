@@ -21,15 +21,17 @@ from aa_control.core.chat_models import (
 )
 from aa_control.core.errors import NotFoundError, UpstreamUnavailableError, ValidationError
 from aa_control.infra.db.repositories import ControlRepository, McpGrantRow
-from aa_control.services.chat_service import ChatService
+from aa_control.services.chat import ChatService
 
-MCP_GROUP_TOOL_NAMES = frozenset({
-    "list_groups",
-    "get_group_status",
-    "read_group_messages",
-    "list_group_members",
-    "post_group_message",
-})
+MCP_GROUP_TOOL_NAMES = frozenset(
+    {
+        "list_groups",
+        "get_group_status",
+        "read_group_messages",
+        "list_group_members",
+        "post_group_message",
+    }
+)
 
 MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
     {
@@ -57,7 +59,10 @@ MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
             "type": "object",
             "required": ["room_id"],
             "properties": {
-                "room_id": {"type": "string", "description": "Target room id (rm_...) from list_groups."},
+                "room_id": {
+                    "type": "string",
+                    "description": "Target room id (rm_...) from list_groups.",
+                },
             },
             "additionalProperties": False,
         },
@@ -116,7 +121,10 @@ MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
             "required": ["room_id", "content"],
             "properties": {
                 "room_id": {"type": "string", "description": "Target room id (rm_...)."},
-                "content": {"type": "string", "description": "Message text body (standard @handle mentions are parsed automatically)."},
+                "content": {
+                    "type": "string",
+                    "description": "Message text body (standard @handle mentions are parsed automatically).",
+                },
                 "as_handle": {
                     "type": "string",
                     "description": "Optional Agent @handle to post on behalf of; omit to post as the authenticated human.",
@@ -135,6 +143,8 @@ MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional idempotency key for safe retries.",
                 },
+                "in_reply_to_delivery_ids": {"type": "array", "items": {"type": "string"}},
+                "mention_participant_ids": {"type": "array", "items": {"type": "string"}},
                 "reply_to_seq": {
                     "type": "integer",
                     "minimum": 1,
@@ -165,9 +175,12 @@ async def execute_mcp_group_tool(
     if chat_service is None:
         raise UpstreamUnavailableError("group collaboration service is not enabled on this server")
 
+    allowed_ids = set(grant.device_ids) if grant.device_ids else None
     if tool_name == "list_groups":
         include_archived = arguments.get("include_archived") is True
-        resp = await chat_service.list_rooms(user_id=grant.user_id, include_archived=include_archived)
+        resp = await chat_service.views.list_rooms(
+            user_id=grant.user_id, include_archived=include_archived
+        )
         await repo.record_audit(user_id=grant.user_id, actor=actor, action="mcp.list_groups")
         return resp.model_dump()
 
@@ -176,7 +189,9 @@ async def execute_mcp_group_tool(
         raise ValidationError("room_id is required")
 
     if tool_name == "get_group_status":
-        detail = await chat_service.get_room(user_id=grant.user_id, room_id=room_id)
+        detail = await chat_service.views.get_room(
+            user_id=grant.user_id, room_id=room_id, grant=allowed_ids
+        )
         await repo.record_audit(
             user_id=grant.user_id,
             actor=actor,
@@ -186,8 +201,12 @@ async def execute_mcp_group_tool(
         return detail.model_dump()
 
     if tool_name == "list_group_members":
-        detail = await chat_service.get_room(user_id=grant.user_id, room_id=room_id)
-        leader_id = detail.room.orchestration.leader_participant_id if detail.room.orchestration else None
+        detail = await chat_service.views.get_room(
+            user_id=grant.user_id, room_id=room_id, grant=allowed_ids
+        )
+        leader_id = (
+            detail.room.orchestration.leader_participant_id if detail.room.orchestration else None
+        )
         members = []
         for p in detail.participants:
             entry: dict[str, Any] = {
@@ -201,14 +220,16 @@ async def execute_mcp_group_tool(
             }
             if p.subject.type == "aap_session" and p.subject.aap_session is not None:
                 s = p.subject.aap_session
-                entry.update({
-                    "device_id": s.device_id,
-                    "device_name": s.device_name,
-                    "session_id": s.session_id,
-                    "agent_id": s.agent_id,
-                    "agent_name": s.agent_name,
-                    "cwd": s.cwd,
-                })
+                entry.update(
+                    {
+                        "device_id": s.device_id,
+                        "device_name": s.device_name,
+                        "session_id": s.session_id,
+                        "agent_id": s.agent_id,
+                        "agent_name": s.agent_name,
+                        "cwd": s.cwd,
+                    }
+                )
             elif p.subject.type == "user" and p.subject.user is not None:
                 entry["user_id"] = p.subject.user.user_id
             members.append(entry)
@@ -223,10 +244,19 @@ async def execute_mcp_group_tool(
     if tool_name == "read_group_messages":
         after_raw = arguments.get("after_seq")
         before_raw = arguments.get("before_seq")
-        after_seq = int(after_raw) if isinstance(after_raw, int) and not isinstance(after_raw, bool) and after_raw >= 0 else None
-        before_seq = int(before_raw) if isinstance(before_raw, int) and not isinstance(before_raw, bool) and before_raw >= 1 else None
+        after_seq = (
+            int(after_raw)
+            if isinstance(after_raw, int) and not isinstance(after_raw, bool) and after_raw >= 0
+            else None
+        )
+        before_seq = (
+            int(before_raw)
+            if isinstance(before_raw, int) and not isinstance(before_raw, bool) and before_raw >= 1
+            else None
+        )
         limit = _clamp_limit(arguments.get("limit"), 50)
-        events_resp = await chat_service.list_events(
+        events_resp = await chat_service.views.list_events(
+            grant=allowed_ids,
             user_id=grant.user_id,
             room_id=room_id,
             before_seq=before_seq,
@@ -259,12 +289,18 @@ async def execute_mcp_group_tool(
             else f"mcp_{secrets.token_hex(12)}"
         )
         reply_raw = arguments.get("reply_to_seq")
-        reply_to_seq = int(reply_raw) if isinstance(reply_raw, int) and not isinstance(reply_raw, bool) and reply_raw >= 1 else None
+        reply_to_seq = (
+            int(reply_raw)
+            if isinstance(reply_raw, int) and not isinstance(reply_raw, bool) and reply_raw >= 1
+            else None
+        )
 
         parts: list[MessagePart] = [MessagePart(type="text", text=TextPartPayload(text=content))]
         raw_mentions = arguments.get("mentions")
         if isinstance(raw_mentions, list) and raw_mentions:
-            detail = await chat_service.get_room(user_id=grant.user_id, room_id=room_id)
+            detail = await chat_service.views.get_room(
+                user_id=grant.user_id, room_id=room_id, grant=allowed_ids
+            )
             by_handle = {p.handle.lower(): p for p in detail.participants}
             for raw_h in raw_mentions:
                 h = str(raw_h or "").strip().lstrip("@").lower()
@@ -283,29 +319,34 @@ async def execute_mcp_group_tool(
                     )
 
         as_handle_raw = arguments.get("as_handle")
-        as_handle = str(as_handle_raw).strip() if isinstance(as_handle_raw, str) and as_handle_raw.strip() else None
-        allowed_ids = set(grant.device_ids) if grant.device_ids else None
-
-        if as_handle is not None:
-            send_resp = await chat_service.post_message_as_agent(
-                user_id=grant.user_id,
-                room_id=room_id,
-                as_handle=as_handle,
-                parts=parts,
-                client_msg_id=client_msg_id,
-                allowed_device_ids=allowed_ids,
-                busy_policy_override=busy_policy,
-                reply_to_seq=reply_to_seq,
-            )
-        else:
-            send_resp = await chat_service.send_message(
-                user_id=grant.user_id,
-                room_id=room_id,
-                parts=parts,
-                client_msg_id=client_msg_id,
-                busy_policy_override=busy_policy,
-                reply_to_seq=reply_to_seq,
-            )
+        as_handle = (
+            str(as_handle_raw).strip()
+            if isinstance(as_handle_raw, str) and as_handle_raw.strip()
+            else None
+        )
+        ids = arguments.get("in_reply_to_delivery_ids", [])
+        mentions = arguments.get("mention_participant_ids", [])
+        for values in (ids, mentions):
+            if not isinstance(values, list) or not all(isinstance(x, str) and x for x in values):
+                raise ValidationError("invalid participant or delivery ids")
+        if ids and not as_handle:
+            raise ValidationError("agent replies require as_handle")
+        parts.extend(
+            MessagePart(type="mention", mention=MentionPartPayload(participant_id=pid))
+            for pid in mentions
+        )
+        send_resp = await chat_service.messages.send_message(
+            grant.user_id,
+            room_id,
+            parts,
+            client_msg_id,
+            busy_policy,
+            reply_to_seq,
+            as_handle=as_handle,
+            grant=allowed_ids,
+            parse_handles=True,
+            in_reply_to_delivery_ids=ids or None,
+        )
 
         await repo.record_audit(
             user_id=grant.user_id,
