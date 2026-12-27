@@ -16,14 +16,17 @@ ENV NEXT_PUBLIC_AA_CONTROL_URL=$NEXT_PUBLIC_AA_CONTROL_URL
 ENV YARN_NPM_REGISTRY_SERVER=$YARN_NPM_REGISTRY_SERVER
 ENV YARN_REGISTRY=$YARN_NPM_REGISTRY_SERVER
 ENV COREPACK_NPM_REGISTRY=$COREPACK_NPM_REGISTRY
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY alpha/vendor/aap ./alpha/vendor/aap
+WORKDIR /repo/alpha/vendor/aap
 RUN --mount=type=cache,target=/usr/local/share/.cache/yarn \
     --mount=type=cache,target=/root/.cache/node/corepack \
-    corepack yarn --cwd alpha/vendor/aap install --non-interactive --ignore-scripts --no-lockfile \
-    && corepack yarn --cwd alpha/vendor/aap/packages/aap-ts build
+    corepack yarn install --non-interactive --ignore-scripts --no-lockfile \
+    && corepack yarn --cwd packages/aap-ts build
 
+WORKDIR /repo
 COPY alpha/web-alpha/package.json alpha/web-alpha/.yarnrc.yml ./alpha/web-alpha/
 
 WORKDIR /repo/alpha/web-alpha

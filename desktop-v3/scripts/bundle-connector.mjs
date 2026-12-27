@@ -163,16 +163,22 @@ await esbuild({
 // Copy Antigravity native Sidecar plugin runtime scripts next to `cli-bundle.mjs` so
 // `installAgySidecar()`'s `new URL("sidecar.js", import.meta.url)` works inside packaged Electron bundles.
 const agyPkgDir = resolvePackageDir("@anywhere-labs/aap-adapter-agy", src);
-const agyNativeDir = agyPkgDir ? path.join(agyPkgDir, "dist", "src", "native") : null;
+if (!agyPkgDir) {
+  console.error(`missing @anywhere-labs/aap-adapter-agy package in ${src}`);
+  process.exit(1);
+}
+const agyNativeDir = path.join(agyPkgDir, "dist", "src", "native");
 const stagedAgySidecarFiles = [];
-if (agyNativeDir) {
-  for (const fileName of ["sidecar.js", "connect.js"]) {
-    const srcFile = path.join(agyNativeDir, fileName);
-    if (existsSync(srcFile)) {
-      cpSync(srcFile, path.join(target, "dist", "src", fileName));
-      stagedAgySidecarFiles.push(fileName);
-    }
+for (const fileName of ["sidecar.js", "connect.js"]) {
+  const srcFile = path.join(agyNativeDir, fileName);
+  if (!existsSync(srcFile)) {
+    console.error(
+      `required Antigravity sidecar runtime script missing: ${srcFile} (rebuild @anywhere-labs/aap-adapter-agy first)`,
+    );
+    process.exit(1);
   }
+  cpSync(srcFile, path.join(target, "dist", "src", fileName));
+  stagedAgySidecarFiles.push(fileName);
 }
 
 const keepRuntimeFiles = (srcFile, fromPkgDir) => {

@@ -11,13 +11,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANDROID_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-REPO_ROOT="$(cd "${ANDROID_DIR}/.." && pwd)"
+PARENT_DIR="$(cd "${ANDROID_DIR}/.." && pwd)"
+if [[ -f "${PARENT_DIR}/scripts/build-aap.mjs" ]]; then
+  REPO_ROOT="${PARENT_DIR}"
+else
+  REPO_ROOT="$(cd "${PARENT_DIR}/.." && pwd)"
+fi
 if [[ -n "${AA_WEB_V3_DIR:-}" ]]; then
   WEB_V3_DIR="${AA_WEB_V3_DIR}"
-elif [[ "$(basename "${ANDROID_DIR}")" == "android-alpha" || -d "${REPO_ROOT}/web-alpha" ]]; then
-  WEB_V3_DIR="${REPO_ROOT}/web-alpha"
+elif [[ "$(basename "${ANDROID_DIR}")" == "android-alpha" || -d "${PARENT_DIR}/web-alpha" ]]; then
+  WEB_V3_DIR="${PARENT_DIR}/web-alpha"
 else
-  WEB_V3_DIR="${REPO_ROOT}/web-v3"
+  WEB_V3_DIR="${PARENT_DIR}/web-v3"
 fi
 OUT_DIR="${WEB_V3_DIR}/out-mobile"
 DEST_DIR="${ANDROID_DIR}/app/src/main/assets/web-embed"
@@ -39,6 +44,11 @@ for arg in "$@"; do
 done
 
 if [[ "${BUILD}" -eq 1 ]]; then
+  if [[ -f "${REPO_ROOT}/scripts/build-aap.mjs" ]]; then
+    WEB_REL="${WEB_V3_DIR#${REPO_ROOT}/}"
+    echo "[sync-web-embed] Ensuring AAP submodule is built for ${WEB_REL}..."
+    node "${REPO_ROOT}/scripts/build-aap.mjs" --for-project "${WEB_REL}"
+  fi
   echo "[sync-web-embed] Building mobile embed bundle in ${WEB_V3_DIR}..."
   (cd "${WEB_V3_DIR}" && AA_MOBILE_EMBED=1 corepack yarn mobile:build)
 fi

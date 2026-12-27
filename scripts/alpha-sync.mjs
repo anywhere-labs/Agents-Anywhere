@@ -1899,6 +1899,12 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     } else {
       const subEntries = parseGitmodules(fs.readFileSync(gitmodulesPath, "utf8"));
       const byPath = new Map(subEntries.filter((e) => e.path).map((e) => [e.path, e]));
+      const hasIndexedFiles =
+        isGitRepo(repoRoot) &&
+        (() => {
+          const tracked = tryGit(repoRoot, ["ls-files"]);
+          return tracked.status === 0 && String(tracked.stdout).trim().length > 0;
+        })();
 
       const checkSubmodule = (relPath) => {
         const entry = byPath.get(relPath);
@@ -1920,18 +1926,24 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
           }
         }
 
-        if (isGitRepo(repoRoot)) {
+        if (hasIndexedFiles) {
           const staged = tryGit(repoRoot, ["ls-files", "--stage", "--", relPath]);
           if (staged.status === 0) {
             const lines = String(staged.stdout)
               .trim()
               .split(/\r?\n/)
               .filter(Boolean);
-            for (const line of lines) {
-              const mode = line.split(/\s+/u)[0];
-              if (mode !== "160000") {
-                errors.push(`${relPath}: expected gitlink mode 160000 in git index, found "${line}"`);
-                break;
+            if (lines.length === 0) {
+              errors.push(
+                `${relPath}: missing gitlink (mode 160000) in git index (plain untracked or unindexed directory is not allowed)`,
+              );
+            } else {
+              for (const line of lines) {
+                const mode = line.split(/\s+/u)[0];
+                if (mode !== "160000") {
+                  errors.push(`${relPath}: expected gitlink mode 160000 in git index, found "${line}"`);
+                  break;
+                }
               }
             }
           }

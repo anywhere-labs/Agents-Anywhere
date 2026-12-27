@@ -295,9 +295,12 @@ async function main() {
   );
   for (const fileName of ["sidecar.js", "connect.js"]) {
     const srcFile = path.join(agyNativeDir, fileName);
-    if (existsSync(srcFile)) {
-      copyFileSync(srcFile, path.join(outDir, "dist", fileName));
+    if (!existsSync(srcFile)) {
+      throw new Error(
+        `Required Antigravity sidecar runtime script missing: ${srcFile}. Rebuild @anywhere-labs/aap-adapter-agy first.`,
+      );
     }
+    copyFileSync(srcFile, path.join(outDir, "dist", fileName));
   }
 
   const anywhereCliBin = path.join(outDir, "bin", "anywhere-cli.mjs");
@@ -425,6 +428,20 @@ runOrchesCli(process.argv.slice(2), {
       "utf8",
     );
     run("npm", ["install", "--no-audit", "--no-fund", tarballPath], { cwd: tmpRoot });
+
+    const installedPkgDist = path.join(tmpRoot, "node_modules", NPM_PACKAGE_NAME, "dist");
+    const requiredInstalledDist = ["sidecar.js", "connect.js"];
+    if (existsSync(pluginHostEntrySrc)) {
+      requiredInstalledDist.push("plugin-host-worker.mjs");
+    }
+    for (const fileName of requiredInstalledDist) {
+      const installedFile = path.join(installedPkgDist, fileName);
+      if (!existsSync(installedFile)) {
+        throw new Error(
+          `Packed ${NPM_PACKAGE_NAME} tarball is missing required runtime file: dist/${fileName}`,
+        );
+      }
+    }
 
     const binExt = process.platform === "win32" ? ".cmd" : "";
     const installedCli = path.join(tmpRoot, "node_modules", ".bin", `anywhere-cli${binExt}`);

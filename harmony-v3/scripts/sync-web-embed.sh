@@ -12,6 +12,10 @@ src_dir="${AA_WEB_BUNDLE_DIR:-$repo_root/web-v3/out-mobile}"
 dst_dir="$here/entry/src/main/resources/rawfile/web-embed"
 
 if [[ "${1:-}" == "--build" ]]; then
+  if [[ -f "$repo_root/scripts/build-aap.mjs" ]]; then
+    echo "Ensuring AAP submodule is built for web-v3..."
+    node "$repo_root/scripts/build-aap.mjs" --for-project web-v3
+  fi
   echo "Building web-v3 mobile embed bundle..."
   (cd "$repo_root/web-v3" && AA_MOBILE_EMBED=1 corepack yarn mobile:build)
 fi

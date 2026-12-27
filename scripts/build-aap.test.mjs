@@ -7,13 +7,20 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  AAP_PACKAGE_INFO,
+  CONSUMER_SYNC_STAMP_REL_PATH,
   FULL_PACKAGES,
+  INSTALL_STAMP_REL_PATH,
   STAMP_REL_PATH,
   WEB_ONLY_PACKAGES,
   buildAapChannel,
+  buildConsumerYarnEnv,
   buildSubmoduleYarnEnv,
   parseCliArgs,
   readBuildStamp,
+  readConsumerSyncStamp,
+  readInstallStamp,
+  resolveSubmoduleTscBin,
   resolveTargetForProject,
   runBuildAap,
 } from "./build-aap.mjs";
@@ -48,12 +55,33 @@ function createFakeAapSubmodule(t, repoRoot, relPath) {
     JSON.stringify({ name: "fake-aap", private: true, packageManager: "yarn@1.22.22" }, null, 2),
   );
   for (const pkg of FULL_PACKAGES) {
-    writeFile(subDir, `${pkg}/package.json`, JSON.stringify({ name: pkg, version: "0.1.0" }, null, 2));
-    writeFile(subDir, `${pkg}/src/index.ts`, "export const ok = true;\n");
+    const info = AAP_PACKAGE_INFO[pkg];
+    writeFile(
+      subDir,
+      `${pkg}/package.json`,
+      JSON.stringify({ name: info.npmName, version: "0.1.0", dependencies: {} }, null, 2),
+    );
+    writeFile(subDir, `${pkg}/src/index.ts`, `export const pkg = ${JSON.stringify(pkg)};\n`);
   }
   git(subDir, ["add", "."]);
   git(subDir, ["commit", "-m", "initial fake aap"]);
   return subDir;
+}
+
+function seedInstalledConsumer(repoRoot, consumerRel, packages, oldMarker = "old-v0") {
+  writeFile(repoRoot, `${consumerRel}/package.json`, JSON.stringify({ name: consumerRel }, null, 2));
+  for (const pkg of packages) {
+    const info = AAP_PACKAGE_INFO[pkg];
+    const pkgDir = `${consumerRel}/node_modules/@anywhere-labs/${info.folderName}`;
+    writeFile(
+      repoRoot,
+      `${pkgDir}/package.json`,
+      JSON.stringify({ name: info.npmName, version: "0.1.0", dependencies: {} }, null, 2),
+    );
+    writeFile(repoRoot, `${pkgDir}/dist/src/index.js`, `export const marker = ${JSON.stringify(oldMarker)};\n`);
+    writeFile(repoRoot, `${pkgDir}/dist/src/index.d.ts`, "export declare const marker: string;\n");
+    writeFile(repoRoot, `${pkgDir}/dist/src/stale-removed.js`, "export const obsolete = true;\n");
+  }
 }
 
 function createMockRunner(subDir) {
@@ -69,11 +97,19 @@ function createMockRunner(subDir) {
     calls.push({ cmd, args, cwd: options.cwd, env: options.env });
     if (args[0] === "yarn" && args[1] === "install") {
       fs.mkdirSync(path.join(options.cwd, "node_modules"), { recursive: true });
+      if (options.cwd === subDir) {
+        const tscBin = resolveSubmoduleTscBin(subDir);
+        fs.mkdirSync(path.dirname(tscBin), { recursive: true });
+        fs.writeFileSync(tscBin, "#!/bin/sh\nexit 0\n", "utf8");
+      }
       return "";
     }
     if (args[0] === "yarn" && args[1] === "--cwd" && args[3] === "build") {
       const pkg = args[2];
-      writeFile(options.cwd, `${pkg}/dist/src/index.js`, "export const ok = true;\n");
+      const srcContent = fs.readFileSync(path.join(options.cwd, ...pkg.split("/"), "src", "index.ts"), "utf8");
+      const distSrc = path.join(options.cwd, ...pkg.split("/"), "dist", "src");
+      fs.rmSync(distSrc, { recursive: true, force: true });
+      writeFile(options.cwd, `${pkg}/dist/src/index.js`, srcContent);
       writeFile(options.cwd, `${pkg}/dist/src/index.d.ts`, "export declare const ok: boolean;\n");
       return "";
     }
@@ -103,8 +139,8 @@ test("parseCliArgs validates positional targets, --for-project, and flag conflic
   assert.throws(() => parseCliArgs(["stable", "--for-project", "web-v3"]), /Cannot combine/);
 });
 
-test("buildSubmoduleYarnEnv strips Yarn Berry variables while preserving proxy/registry settings", () => {
-  const cleaned = buildSubmoduleYarnEnv({
+test("buildSubmoduleYarnEnv & buildConsumerYarnEnv map YARN_NPM_REGISTRY_SERVER -> YARN_REGISTRY and disable Corepack prompts", () => {
+  const subEnv = buildSubmoduleYarnEnv({
     PATH: "/usr/bin",
     YARN_ENABLE_IMMUTABLE_INSTALLS: "false",
     YARN_ENABLE_SCRIPTS: "false",
@@ -113,16 +149,30 @@ test("buildSubmoduleYarnEnv strips Yarn Berry variables while preserving proxy/r
     YARN_ENABLE_GLOBAL_CACHE: "false",
     ELECTRON_RUN_AS_NODE: "1",
     HTTPS_PROXY: "http://127.0.0.1:7890",
-    YARN_NPM_REGISTRY_SERVER: "https://registry.npmjs.org",
+    YARN_NPM_REGISTRY_SERVER: "https://registry.npmmirror.com",
   });
-  assert.equal(cleaned.YARN_ENABLE_IMMUTABLE_INSTALLS, undefined);
-  assert.equal(cleaned.YARN_ENABLE_SCRIPTS, undefined);
-  assert.equal(cleaned.YARN_NODE_LINKER, undefined);
-  assert.equal(cleaned.YARN_CACHE_FOLDER, undefined);
-  assert.equal(cleaned.YARN_ENABLE_GLOBAL_CACHE, undefined);
-  assert.equal(cleaned.ELECTRON_RUN_AS_NODE, undefined);
-  assert.equal(cleaned.HTTPS_PROXY, "http://127.0.0.1:7890");
-  assert.equal(cleaned.YARN_NPM_REGISTRY_SERVER, "https://registry.npmjs.org");
+  assert.equal(subEnv.YARN_ENABLE_IMMUTABLE_INSTALLS, undefined);
+  assert.equal(subEnv.YARN_ENABLE_SCRIPTS, undefined);
+  assert.equal(subEnv.YARN_NODE_LINKER, undefined);
+  assert.equal(subEnv.YARN_CACHE_FOLDER, undefined);
+  assert.equal(subEnv.YARN_ENABLE_GLOBAL_CACHE, undefined);
+  assert.equal(subEnv.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(subEnv.HTTPS_PROXY, "http://127.0.0.1:7890");
+  assert.equal(subEnv.YARN_NPM_REGISTRY_SERVER, "https://registry.npmmirror.com");
+  assert.equal(subEnv.YARN_REGISTRY, "https://registry.npmmirror.com");
+  assert.equal(subEnv.COREPACK_ENABLE_DOWNLOAD_PROMPT, "0");
+
+  // Explicit YARN_REGISTRY is preserved over YARN_NPM_REGISTRY_SERVER
+  const explicitReg = buildSubmoduleYarnEnv({
+    YARN_REGISTRY: "https://custom.registry.example",
+    YARN_NPM_REGISTRY_SERVER: "https://registry.npmmirror.com",
+  });
+  assert.equal(explicitReg.YARN_REGISTRY, "https://custom.registry.example");
+
+  const consumerEnv = buildConsumerYarnEnv({ ELECTRON_RUN_AS_NODE: "1" });
+  assert.equal(consumerEnv.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(consumerEnv.YARN_ENABLE_IMMUTABLE_INSTALLS, "false");
+  assert.equal(consumerEnv.COREPACK_ENABLE_DOWNLOAD_PROMPT, "0");
 });
 
 test("buildAapChannel fails clearly with git submodule hint when submodule is uninitialized", (t) => {
@@ -135,20 +185,21 @@ test("buildAapChannel fails clearly with git submodule hint when submodule is un
   );
 });
 
-test("buildAapChannel builds, caches stamp in node_modules without dirtying submodule, skips when clean, and rebuilds on dirty/force/HEAD change", (t) => {
+test("buildAapChannel builds, caches build/install stamps cleanly, skips when clean, and handles dirty/missing-tsc/manifest changes", (t) => {
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aa-build-aap-cache-"));
   t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }));
 
   const subDir = createFakeAapSubmodule(t, repoRoot, "alpha/vendor/aap");
   const { calls, runCommand } = createMockRunner(subDir);
 
-  // 1. First web-only build installs deps & builds only packages/aap-ts
+  // 1. First web-only build installs deps (writes .aa-aap-installed.json) & builds packages/aap-ts
   const webRes = buildAapChannel("alpha", { repoRoot, webOnly: true, runCommand, log: () => {} });
   assert.equal(webRes.skipped, false);
   assert.equal(webRes.mode, "web-only");
   assert.equal(calls.length, 2); // yarn install + 1 package build
-  assert.equal(git(subDir, ["status", "--porcelain"]), "", "stamp under node_modules must never dirty submodule");
+  assert.equal(git(subDir, ["status", "--porcelain"]), "", "stamps under node_modules must never dirty submodule");
   assert.equal(fs.existsSync(path.join(subDir, ...STAMP_REL_PATH.split("/"))), true);
+  assert.equal(fs.existsSync(path.join(subDir, ...INSTALL_STAMP_REL_PATH.split("/"))), true);
   assert.equal(readBuildStamp(subDir)?.mode, "web-only");
 
   // 2. Second web-only build is skipped cleanly
@@ -157,7 +208,7 @@ test("buildAapChannel builds, caches stamp in node_modules without dirtying subm
   assert.equal(webSkip.skipped, true);
   assert.equal(calls.length, 0);
 
-  // 3. Upgrading from web-only -> full builds all 6 packages (without redoing yarn install!)
+  // 3. Upgrading from web-only -> full builds all 6 packages without redoing yarn install
   const fullRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
   assert.equal(fullRes.skipped, false);
   assert.equal(fullRes.mode, "full");
@@ -174,18 +225,35 @@ test("buildAapChannel builds, caches stamp in node_modules without dirtying subm
   const forced = buildAapChannel("alpha", { repoRoot, webOnly: true, force: true, runCommand, log: () => {} });
   assert.equal(forced.skipped, false);
   assert.equal(calls.length, WEB_ONLY_PACKAGES.length);
-  // Preserves "full" stamp because all 6 packages remain cleanly built for the same HEAD
   assert.equal(readBuildStamp(subDir)?.mode, "full");
 
-  // 6. Dirty submodule worktree always rebuilds and removes cached clean stamp
+  // 6. Dirty submodule worktree rebuilds and clears build stamp, while PRESERVING install stamp
   calls.length = 0;
   writeFile(subDir, "packages/aap-ts/src/index.ts", "export const ok = 'dirty';\n");
   const dirtyBuild = buildAapChannel("alpha", { repoRoot, webOnly: true, runCommand, log: () => {} });
   assert.equal(dirtyBuild.skipped, false);
-  assert.equal(calls.length, WEB_ONLY_PACKAGES.length);
+  assert.equal(calls.length, WEB_ONLY_PACKAGES.length); // no redundant yarn install
   assert.equal(readBuildStamp(subDir), null);
+  assert.ok(readInstallStamp(subDir)?.manifestHash, "install stamp must survive dirty builds");
 
-  // 7. Committing a new HEAD rebuilds and writes a new clean stamp
+  // 7. Modifying package.json while ALREADY dirty MUST still trigger submodule yarn install (P1-2!)
+  calls.length = 0;
+  writeFile(
+    subDir,
+    "packages/aap-ts/package.json",
+    JSON.stringify({ name: "@anywhere-labs/aap", version: "0.1.0", dependencies: { zod: "^4.0.0" } }, null, 2),
+  );
+  buildAapChannel("alpha", { repoRoot, webOnly: true, runCommand, log: () => {} });
+  assert.equal(calls.length, 2, "manifestHash change in dirty worktree must re-run submodule yarn install");
+  assert.equal(calls[0].args[1], "install");
+
+  // 8. Missing .bin/tsc (simulating interrupted/partial install) forces submodule yarn install even when install stamp exists
+  calls.length = 0;
+  fs.rmSync(resolveSubmoduleTscBin(subDir), { force: true });
+  buildAapChannel("alpha", { repoRoot, webOnly: true, force: true, runCommand, log: () => {} });
+  assert.equal(calls[0].args[1], "install", "missing node_modules/.bin/tsc must force submodule reinstall");
+
+  // 9. Committing a new HEAD rebuilds and writes a clean stamp
   git(subDir, ["add", "."]);
   git(subDir, ["commit", "-m", "update aap"]);
   const newHead = git(subDir, ["rev-parse", "HEAD"]);
@@ -194,6 +262,118 @@ test("buildAapChannel builds, caches stamp in node_modules without dirtying subm
   assert.equal(newHeadBuild.skipped, false);
   assert.equal(newHeadBuild.head, newHead);
   assert.equal(readBuildStamp(subDir)?.head, newHead);
+});
+
+test("P1-1: fast-syncs existing consumer node_modules on clean/dirty updates without --reinstall, skips missing node_modules, and triggers yarn install on manifest changes", (t) => {
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "aa-build-aap-consumer-sync-"));
+  t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }));
+
+  const subDir = createFakeAapSubmodule(t, repoRoot, "alpha/vendor/aap");
+  const { calls, runCommand } = createMockRunner(subDir);
+
+  // Consumer package.json exists WITHOUT node_modules (CI path) -> 0ms skip, ZERO consumer installs
+  writeFile(repoRoot, "alpha/connector-alpha/package.json", '{"name":"alpha-connector"}\n');
+  writeFile(repoRoot, "alpha/web-alpha/package.json", '{"name":"alpha-web"}\n');
+
+  const ciRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+  assert.deepEqual(ciRes.syncedConsumers, []);
+  assert.deepEqual(ciRes.reinstalledConsumers, []);
+  assert.equal(
+    calls.some((c) => c.cwd !== subDir),
+    false,
+    "CI path with absent consumer node_modules must never invoke consumer yarn install",
+  );
+
+  // Now simulate existing consumer node_modules with stale snapshots & obsolete compiled files
+  seedInstalledConsumer(repoRoot, "alpha/connector-alpha", FULL_PACKAGES, "stale-v0");
+  seedInstalledConsumer(repoRoot, "alpha/web-alpha", WEB_ONLY_PACKAGES, "stale-v0");
+
+  // 1. Submodule build hits clean stamp (skipped: true), YET stale consumer node_modules MUST STILL be synced!
+  calls.length = 0;
+  const catchupRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+  assert.equal(catchupRes.skipped, true, "submodule build itself should be skipped via clean stamp");
+  assert.deepEqual(catchupRes.syncedConsumers, ["alpha/connector-alpha", "alpha/web-alpha"]);
+  assert.deepEqual(catchupRes.reinstalledConsumers, []);
+  assert.equal(calls.length, 0, "fast dist sync must require zero yarn/network commands");
+
+  // Verify fresh dist/src copied, stale files cleaned, and web-alpha did NOT receive adapter packages!
+  assert.match(
+    fs.readFileSync(
+      path.join(repoRoot, "alpha/connector-alpha/node_modules/@anywhere-labs/aap/dist/src/index.js"),
+      "utf8",
+    ),
+    /packages\/aap-ts/,
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(repoRoot, "alpha/connector-alpha/node_modules/@anywhere-labs/aap/dist/src/stale-removed.js"),
+    ),
+    false,
+    "deleted compiled files must be purged from consumer dist/src",
+  );
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "alpha/web-alpha/node_modules/@anywhere-labs/aap-adapter-acp")),
+    false,
+    "web consumer must NEVER receive connector adapter packages",
+  );
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, "alpha/connector-alpha", ...CONSUMER_SYNC_STAMP_REL_PATH.split("/"))),
+    true,
+  );
+
+  // 2. Subsequent call with clean HEAD + matching sync stamp is a full no-op
+  calls.length = 0;
+  const noopRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+  assert.equal(noopRes.skipped, true);
+  assert.deepEqual(noopRes.syncedConsumers, []);
+  assert.deepEqual(noopRes.reinstalledConsumers, []);
+
+  // 3. Clean commit advancing submodule HEAD refreshes existing consumer node_modules without --reinstall
+  writeFile(subDir, "packages/aap-ts/src/index.ts", "export const version = 'commit-v2';\n");
+  git(subDir, ["add", "."]);
+  git(subDir, ["commit", "-m", "advance aap head"]);
+  const head2 = git(subDir, ["rev-parse", "HEAD"]);
+
+  calls.length = 0;
+  const commitSyncRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+  assert.equal(commitSyncRes.skipped, false);
+  assert.deepEqual(commitSyncRes.syncedConsumers, ["alpha/connector-alpha", "alpha/web-alpha"]);
+  assert.deepEqual(commitSyncRes.reinstalledConsumers, []);
+  assert.match(
+    fs.readFileSync(path.join(repoRoot, "alpha/web-alpha/node_modules/@anywhere-labs/aap/dist/src/index.js"), "utf8"),
+    /commit-v2/,
+  );
+  assert.equal(readConsumerSyncStamp(path.join(repoRoot, "alpha/web-alpha"))?.head, head2);
+
+  // 4. Dirty local edit refreshes consumer node_modules AND clears sync stamp so next dirty edit re-syncs
+  writeFile(subDir, "packages/aap-ts/src/index.ts", "export const version = 'dirty-v3';\n");
+  const dirtySyncRes = buildAapChannel("alpha", { repoRoot, webOnly: true, runCommand, log: () => {} });
+  assert.deepEqual(dirtySyncRes.syncedConsumers, ["alpha/web-alpha"]);
+  assert.match(
+    fs.readFileSync(path.join(repoRoot, "alpha/web-alpha/node_modules/@anywhere-labs/aap/dist/src/index.js"), "utf8"),
+    /dirty-v3/,
+  );
+  assert.equal(readConsumerSyncStamp(path.join(repoRoot, "alpha/web-alpha")), null);
+
+  // Commit dirty edit so consumer gets a clean stamp before testing manifestHash change
+  git(subDir, ["add", "."]);
+  git(subDir, ["commit", "-m", "commit v3"]);
+  buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+
+  // 5. Changing an AAP package.json dependency changes manifestHash -> triggers full consumer yarn install!
+  writeFile(
+    subDir,
+    "adapters/codex/package.json",
+    JSON.stringify({ name: "@anywhere-labs/aap-adapter-codex", version: "0.1.0", dependencies: { ws: "^8.18.0" } }, null, 2),
+  );
+  writeFile(repoRoot, "alpha/connector-alpha/yarn.lock", "# stale lock\n");
+  calls.length = 0;
+  const depChangeRes = buildAapChannel("alpha", { repoRoot, webOnly: false, runCommand, log: () => {} });
+  assert.deepEqual(depChangeRes.reinstalledConsumers, ["alpha/connector-alpha", "alpha/web-alpha"]);
+  assert.equal(fs.existsSync(path.join(repoRoot, "alpha/connector-alpha/yarn.lock")), false);
+  assert.ok(
+    calls.some((c) => c.cwd === path.join(repoRoot, "alpha/connector-alpha") && c.args.join(" ") === "yarn install"),
+  );
 });
 
 test("runBuildAap --reinstall reinstalls submodule + consumer projects and silently no-ops for non-AAP projects", (t) => {

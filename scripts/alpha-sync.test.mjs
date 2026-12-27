@@ -323,6 +323,10 @@ function createFixtureRepo(t) {
   );
 
   git(dir, ["add", "."]);
+  fs.mkdirSync(path.join(dir, "vendor", "aap"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "alpha", "vendor", "aap"), { recursive: true });
+  git(dir, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,vendor/aap"]);
+  git(dir, ["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,alpha/vendor/aap"]);
   git(dir, ["commit", "-m", "initial stable fixture"]);
   return dir;
 }
@@ -889,6 +893,27 @@ test("dual AAP submodules guard: rejects legacy tgz/../../vendor paths, validate
     pulled.skippedProtected.some((entry) => entry.reason === "submodule-gitlink-drift"),
     "pull should also surface a gitlink drift reminder",
   );
+
+  // 4. Unindexed plain directory (gitlink removed from git index) MUST fail checkIdentities
+  git(dir, ["rm", "-f", "--cached", "alpha/vendor/aap"]);
+  const unindexedAlphaSub = checkIdentities({ repoRoot: dir });
+  assert.equal(unindexedAlphaSub.ok, false);
+  assert.ok(
+    unindexedAlphaSub.errors.some((e) => e.includes("alpha/vendor/aap") && e.includes("missing gitlink")),
+    `expected missing gitlink error, got: ${unindexedAlphaSub.errors.join("; ")}`,
+  );
+
+  // Restore gitlink and verify plain committed file (mode 100644 instead of 160000) is also rejected
+  git(dir, ["add", "-f", "alpha/vendor/aap/sentinel.txt"]);
+  const plainFileSub = checkIdentities({ repoRoot: dir });
+  assert.equal(plainFileSub.ok, false);
+  assert.ok(
+    plainFileSub.errors.some((e) => e.includes("alpha/vendor/aap") && e.includes("expected gitlink mode 160000")),
+    `expected mode 160000 error, got: ${plainFileSub.errors.join("; ")}`,
+  );
+  git(dir, ["rm", "-f", "--cached", "alpha/vendor/aap/sentinel.txt"]);
+  git(dir, ["update-index", "--add", "--cacheinfo", `160000,${shaAlpha},alpha/vendor/aap`]);
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
 });
 
 test("promote reports binary-conflict with exit code 2 without corrupting Stable or updating manifest", (t) => {

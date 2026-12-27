@@ -4,6 +4,10 @@
  *   - Stable: `vendor/aap`       (consumed by `connector-v3`, `web-v3`, `desktop-v3`)
  *   - Alpha:  `alpha/vendor/aap` (consumed by `alpha/connector-alpha`, `alpha/web-alpha`, `alpha/desktop-alpha`)
  *
+ * Also keeps existing consumer `node_modules/@anywhere-labs/*` directories synchronized with the
+ * freshly compiled submodule `dist/src` (fast <10ms local copy when only JS/d.ts changed, or automatic
+ * `corepack yarn install` when any AAP `package.json` manifest changed or `--reinstall` was requested).
+ *
  * Zero third-party dependencies (Node >= 22 ESM).
  *
  * Usage:
@@ -22,25 +26,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_REPO_ROOT = path.resolve(__dirname, "..");
 
-export const CHANNEL_CONFIG = Object.freeze({
-  stable: Object.freeze({
-    channel: "stable",
-    submoduleRelPath: "vendor/aap",
-    consumerProjects: Object.freeze({
-      full: Object.freeze(["connector-v3", "web-v3"]),
-      "web-only": Object.freeze(["web-v3"]),
-    }),
-  }),
-  alpha: Object.freeze({
-    channel: "alpha",
-    submoduleRelPath: "alpha/vendor/aap",
-    consumerProjects: Object.freeze({
-      full: Object.freeze(["alpha/connector-alpha", "alpha/web-alpha"]),
-      "web-only": Object.freeze(["alpha/web-alpha"]),
-    }),
-  }),
-});
-
 export const WEB_ONLY_PACKAGES = Object.freeze(["packages/aap-ts"]);
 
 export const FULL_PACKAGES = Object.freeze([
@@ -52,7 +37,41 @@ export const FULL_PACKAGES = Object.freeze([
   "adapters/pi",
 ]);
 
+export const AAP_PACKAGE_INFO = Object.freeze({
+  "packages/aap-ts": Object.freeze({ npmName: "@anywhere-labs/aap", folderName: "aap" }),
+  "adapters/acp": Object.freeze({ npmName: "@anywhere-labs/aap-adapter-acp", folderName: "aap-adapter-acp" }),
+  "adapters/agy": Object.freeze({ npmName: "@anywhere-labs/aap-adapter-agy", folderName: "aap-adapter-agy" }),
+  "adapters/claude": Object.freeze({ npmName: "@anywhere-labs/aap-adapter-claude", folderName: "aap-adapter-claude" }),
+  "adapters/codex": Object.freeze({ npmName: "@anywhere-labs/aap-adapter-codex", folderName: "aap-adapter-codex" }),
+  "adapters/pi": Object.freeze({ npmName: "@anywhere-labs/aap-adapter-pi", folderName: "aap-adapter-pi" }),
+});
+
+export const CHANNEL_CONFIG = Object.freeze({
+  stable: Object.freeze({
+    channel: "stable",
+    submoduleRelPath: "vendor/aap",
+    consumers: Object.freeze([
+      Object.freeze({ relPath: "connector-v3", packages: FULL_PACKAGES }),
+      Object.freeze({ relPath: "web-v3", packages: WEB_ONLY_PACKAGES }),
+    ]),
+  }),
+  alpha: Object.freeze({
+    channel: "alpha",
+    submoduleRelPath: "alpha/vendor/aap",
+    consumers: Object.freeze([
+      Object.freeze({ relPath: "alpha/connector-alpha", packages: FULL_PACKAGES }),
+      Object.freeze({ relPath: "alpha/web-alpha", packages: WEB_ONLY_PACKAGES }),
+    ]),
+  }),
+});
+
 export const STAMP_REL_PATH = path.posix.join("node_modules", ".aa-aap-built.json");
+export const INSTALL_STAMP_REL_PATH = path.posix.join("node_modules", ".aa-aap-installed.json");
+export const CONSUMER_SYNC_STAMP_REL_PATH = path.posix.join(
+  "node_modules",
+  "@anywhere-labs",
+  ".aa-aap-synced.json",
+);
 
 const PROJECT_TARGET_MAP = Object.freeze({
   "connector-v3": Object.freeze({ channel: "stable", webOnly: false }),
@@ -82,6 +101,14 @@ export function resolveTargetForProject(relDir) {
 
 export function packagesForMode(webOnly) {
   return webOnly ? WEB_ONLY_PACKAGES : FULL_PACKAGES;
+}
+
+export function consumersForMode(channel, webOnly) {
+  const cfg = CHANNEL_CONFIG[channel];
+  if (!cfg) return [];
+  if (!webOnly) return [...cfg.consumers];
+  const allowed = new Set(WEB_ONLY_PACKAGES);
+  return cfg.consumers.filter((consumer) => consumer.packages.every((pkg) => allowed.has(pkg)));
 }
 
 export function parseCliArgs(argv) {
@@ -160,10 +187,17 @@ function defaultRunCommand(cmd, args, options = {}) {
 
 /**
  * Strip Yarn Berry (v4) specific env vars before invoking Yarn v1 inside the AAP submodule,
- * while preserving proxy and registry settings.
+ * while mapping `YARN_NPM_REGISTRY_SERVER` -> `YARN_REGISTRY` for Yarn Classic and disabling
+ * interactive Corepack prompts.
  */
 export function buildSubmoduleYarnEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
+  if (!env.YARN_REGISTRY && env.YARN_NPM_REGISTRY_SERVER) {
+    env.YARN_REGISTRY = env.YARN_NPM_REGISTRY_SERVER;
+  }
+  if (!env.COREPACK_ENABLE_DOWNLOAD_PROMPT) {
+    env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
+  }
   delete env.YARN_NODE_LINKER;
   delete env.YARN_ENABLE_GLOBAL_CACHE;
   delete env.YARN_ENABLE_IMMUTABLE_INSTALLS;
@@ -177,7 +211,14 @@ export function buildConsumerYarnEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
   delete env.ELECTRON_RUN_AS_NODE;
   env.YARN_ENABLE_IMMUTABLE_INSTALLS = "false";
+  if (!env.COREPACK_ENABLE_DOWNLOAD_PROMPT) {
+    env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
+  }
   return env;
+}
+
+export function resolveSubmoduleTscBin(submoduleDir, platform = process.platform) {
+  return path.join(submoduleDir, "node_modules", ".bin", platform === "win32" ? "tsc.cmd" : "tsc");
 }
 
 export function readSubmoduleGitState(submoduleDir, runCommand = defaultRunCommand) {
@@ -236,29 +277,57 @@ export function arePackagesBuilt(submoduleDir, packages) {
   return true;
 }
 
-export function readBuildStamp(submoduleDir) {
-  const stampPath = path.join(submoduleDir, ...STAMP_REL_PATH.split("/"));
-  if (!fs.existsSync(stampPath)) return null;
+function readJsonFileSafe(filePath) {
+  if (!fs.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(stampPath, "utf8"));
-    if (!parsed || typeof parsed !== "object") return null;
-    return parsed;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }
 }
 
+function writeJsonFile(filePath, payload) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+}
+
+function removeFileIfExists(filePath) {
+  if (fs.existsSync(filePath)) {
+    fs.rmSync(filePath, { force: true });
+  }
+}
+
+export function readBuildStamp(submoduleDir) {
+  return readJsonFileSafe(path.join(submoduleDir, ...STAMP_REL_PATH.split("/")));
+}
+
 export function writeBuildStamp(submoduleDir, stamp) {
-  const stampPath = path.join(submoduleDir, ...STAMP_REL_PATH.split("/"));
-  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
-  fs.writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
+  writeJsonFile(path.join(submoduleDir, ...STAMP_REL_PATH.split("/")), stamp);
 }
 
 export function removeBuildStamp(submoduleDir) {
-  const stampPath = path.join(submoduleDir, ...STAMP_REL_PATH.split("/"));
-  if (fs.existsSync(stampPath)) {
-    fs.rmSync(stampPath, { force: true });
-  }
+  removeFileIfExists(path.join(submoduleDir, ...STAMP_REL_PATH.split("/")));
+}
+
+export function readInstallStamp(submoduleDir) {
+  return readJsonFileSafe(path.join(submoduleDir, ...INSTALL_STAMP_REL_PATH.split("/")));
+}
+
+export function writeInstallStamp(submoduleDir, stamp) {
+  writeJsonFile(path.join(submoduleDir, ...INSTALL_STAMP_REL_PATH.split("/")), stamp);
+}
+
+export function readConsumerSyncStamp(projectDir) {
+  return readJsonFileSafe(path.join(projectDir, ...CONSUMER_SYNC_STAMP_REL_PATH.split("/")));
+}
+
+export function writeConsumerSyncStamp(projectDir, stamp) {
+  writeJsonFile(path.join(projectDir, ...CONSUMER_SYNC_STAMP_REL_PATH.split("/")), stamp);
+}
+
+export function removeConsumerSyncStamp(projectDir) {
+  removeFileIfExists(path.join(projectDir, ...CONSUMER_SYNC_STAMP_REL_PATH.split("/")));
 }
 
 export function isStampReusable({ stamp, head, dirty, requestedMode, manifestHash, submoduleDir, packages }) {
@@ -268,6 +337,141 @@ export function isStampReusable({ stamp, head, dirty, requestedMode, manifestHas
   const modeCovers = stamp.mode === "full" || (requestedMode === "web-only" && stamp.mode === "web-only");
   if (!modeCovers) return false;
   return arePackagesBuilt(submoduleDir, packages);
+}
+
+function consumerHasChangedPackageDeps(submoduleDir, projectDir, packages) {
+  for (const pkg of packages) {
+    const info = AAP_PACKAGE_INFO[pkg];
+    if (!info) continue;
+    const srcPkg = readJsonFileSafe(path.join(submoduleDir, ...pkg.split("/"), "package.json"));
+    const dstPkg = readJsonFileSafe(
+      path.join(projectDir, "node_modules", "@anywhere-labs", info.folderName, "package.json"),
+    );
+    if (!srcPkg || !dstPkg) continue;
+    for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      if (JSON.stringify(srcPkg[field] ?? {}) !== JSON.stringify(dstPkg[field] ?? {})) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function syncConsumersForChannel({
+  channel,
+  repoRoot,
+  submoduleDir,
+  webOnly,
+  reinstall,
+  gitState,
+  manifestHash,
+  runCommand,
+  log,
+}) {
+  const consumers = consumersForMode(channel, webOnly);
+  const corepack = corepackCommand();
+  const consumerEnv = buildConsumerYarnEnv(process.env);
+  const syncedConsumers = [];
+  const reinstalledConsumers = [];
+
+  for (const consumer of consumers) {
+    const projDir = path.join(repoRoot, ...consumer.relPath.split("/"));
+    if (!fs.existsSync(path.join(projDir, "package.json"))) continue;
+
+    const nodeModulesDir = path.join(projDir, "node_modules");
+    const hasNodeModules = fs.existsSync(nodeModulesDir);
+    if (!hasNodeModules && !reinstall) {
+      // Fresh CI checkout: consumer yarn install has not run yet; 0ms skip.
+      continue;
+    }
+
+    const existingSync = hasNodeModules ? readConsumerSyncStamp(projDir) : null;
+    const anyTargetDirMissing = consumer.packages.some((pkg) => {
+      const info = AAP_PACKAGE_INFO[pkg];
+      return !fs.existsSync(path.join(projDir, "node_modules", "@anywhere-labs", info.folderName));
+    });
+
+    const needsFullInstall =
+      reinstall ||
+      !hasNodeModules ||
+      anyTargetDirMissing ||
+      (existingSync !== null && existingSync.manifestHash !== manifestHash) ||
+      (!existingSync && consumerHasChangedPackageDeps(submoduleDir, projDir, consumer.packages));
+
+    if (needsFullInstall) {
+      // Remove stale local yarn.lock (gitignored) so Yarn Berry repacks fresh file:../vendor/aap snapshots
+      // and installs any new transitive dependencies declared by AAP packages.
+      removeFileIfExists(path.join(projDir, "yarn.lock"));
+      log(`reinstalling consumer dependencies in ${consumer.relPath}...`);
+      runCommand(corepack, ["yarn", "install"], { cwd: projDir, env: consumerEnv });
+      if (!gitState.dirty && gitState.head) {
+        writeConsumerSyncStamp(projDir, {
+          head: gitState.head,
+          manifestHash,
+          packages: [...consumer.packages],
+          syncedAt: new Date().toISOString(),
+        });
+      } else {
+        removeConsumerSyncStamp(projDir);
+      }
+      reinstalledConsumers.push(consumer.relPath);
+      continue;
+    }
+
+    const allPackagesRecorded =
+      Array.isArray(existingSync?.packages) &&
+      consumer.packages.every((pkg) => existingSync.packages.includes(pkg));
+    const allDistPresent = consumer.packages.every((pkg) => {
+      const info = AAP_PACKAGE_INFO[pkg];
+      const dstDistSrc = path.join(projDir, "node_modules", "@anywhere-labs", info.folderName, "dist", "src");
+      return (
+        fs.existsSync(path.join(dstDistSrc, "index.js")) &&
+        fs.existsSync(path.join(dstDistSrc, "index.d.ts"))
+      );
+    });
+
+    const syncUpToDate =
+      !gitState.dirty &&
+      Boolean(gitState.head) &&
+      existingSync !== null &&
+      existingSync.head === gitState.head &&
+      existingSync.manifestHash === manifestHash &&
+      allPackagesRecorded &&
+      allDistPresent;
+
+    if (syncUpToDate) {
+      continue;
+    }
+
+    // Fast (<10ms) local dist/src + package.json sync into existing consumer node_modules.
+    for (const pkg of consumer.packages) {
+      const info = AAP_PACKAGE_INFO[pkg];
+      const srcPkgDir = path.join(submoduleDir, ...pkg.split("/"));
+      const dstPkgDir = path.join(projDir, "node_modules", "@anywhere-labs", info.folderName);
+      fs.mkdirSync(dstPkgDir, { recursive: true });
+      fs.copyFileSync(path.join(srcPkgDir, "package.json"), path.join(dstPkgDir, "package.json"));
+      const dstDistSrc = path.join(dstPkgDir, "dist", "src");
+      fs.rmSync(dstDistSrc, { recursive: true, force: true });
+      fs.cpSync(path.join(srcPkgDir, "dist", "src"), dstDistSrc, { recursive: true });
+    }
+
+    if (!gitState.dirty && gitState.head) {
+      writeConsumerSyncStamp(projDir, {
+        head: gitState.head,
+        manifestHash,
+        packages: [...consumer.packages],
+        syncedAt: new Date().toISOString(),
+      });
+    } else {
+      removeConsumerSyncStamp(projDir);
+    }
+    log(
+      `synced ${consumer.packages.length} AAP package(s) into ${consumer.relPath}/node_modules${gitState.dirty ? " (dirty)" : gitState.head ? ` @ ${gitState.head.slice(0, 8)}` : ""}`,
+    );
+    syncedConsumers.push(consumer.relPath);
+  }
+
+  return { syncedConsumers, reinstalledConsumers };
 }
 
 export function buildAapChannel(
@@ -302,6 +506,7 @@ export function buildAapChannel(
   const manifestHash = computeManifestHash(submoduleDir);
   const existingStamp = readBuildStamp(submoduleDir);
 
+  let skipped = false;
   if (
     !force &&
     !reinstall &&
@@ -318,94 +523,92 @@ export function buildAapChannel(
     log(
       `skip ${cfg.submoduleRelPath} (${requestedMode}, up to date at ${gitState.head.slice(0, 8)} via ${existingStamp.mode} stamp)`,
     );
-    return {
-      channel,
-      submoduleRelPath: cfg.submoduleRelPath,
-      mode: requestedMode,
-      skipped: true,
-      head: gitState.head,
-      reinstalledConsumers: [],
-    };
-  }
-
-  const yarnEnv = buildSubmoduleYarnEnv(process.env);
-  const corepack = corepackCommand();
-  const nodeModulesDir = path.join(submoduleDir, "node_modules");
-  const needsSubmoduleInstall =
-    reinstall ||
-    !fs.existsSync(nodeModulesDir) ||
-    (existingStamp !== null && existingStamp.manifestHash !== manifestHash);
-
-  if (needsSubmoduleInstall) {
-    const installArgs = ["yarn", "install", "--non-interactive", "--ignore-scripts"];
-    if (gitState.hasTrackedLockfile && fs.existsSync(path.join(submoduleDir, "yarn.lock"))) {
-      installArgs.push("--frozen-lockfile");
-    } else {
-      installArgs.push("--no-lockfile");
-    }
-    log(`installing dependencies in ${cfg.submoduleRelPath}...`);
-    runCommand(corepack, installArgs, { cwd: submoduleDir, env: yarnEnv });
-  }
-
-  log(
-    `building ${cfg.submoduleRelPath} (${requestedMode}: ${packages.join(", ")}${gitState.dirty ? "; dirty worktree" : ""})...`,
-  );
-  for (const pkg of packages) {
-    runCommand(corepack, ["yarn", "--cwd", pkg, "build"], { cwd: submoduleDir, env: yarnEnv });
-  }
-
-  if (!arePackagesBuilt(submoduleDir, packages)) {
-    throw new Error(
-      `AAP build in ${cfg.submoduleRelPath} completed but expected dist/src/index.{js,d.ts} outputs are missing.`,
-    );
-  }
-
-  if (!gitState.dirty && gitState.head) {
-    // Keep "full" stamp if a prior clean full build already existed for the same HEAD & manifestHash
-    const nextMode =
-      existingStamp &&
-      existingStamp.head === gitState.head &&
-      existingStamp.manifestHash === manifestHash &&
-      existingStamp.mode === "full" &&
-      arePackagesBuilt(submoduleDir, FULL_PACKAGES)
-        ? "full"
-        : requestedMode;
-    writeBuildStamp(submoduleDir, {
-      head: gitState.head,
-      mode: nextMode,
-      manifestHash,
-      packages: nextMode === "full" ? [...FULL_PACKAGES] : [...WEB_ONLY_PACKAGES],
-      builtAt: new Date().toISOString(),
-    });
+    skipped = true;
   } else {
-    // Never cache a dirty submodule worktree so subsequent local edits always rebuild
-    removeBuildStamp(submoduleDir);
-  }
+    const yarnEnv = buildSubmoduleYarnEnv(process.env);
+    const corepack = corepackCommand();
+    const installedStamp = readInstallStamp(submoduleDir);
+    const tscBin = resolveSubmoduleTscBin(submoduleDir);
+    const needsSubmoduleInstall =
+      reinstall ||
+      !installedStamp ||
+      installedStamp.manifestHash !== manifestHash ||
+      !fs.existsSync(tscBin);
 
-  const reinstalledConsumers = [];
-  if (reinstall) {
-    const consumerEnv = buildConsumerYarnEnv(process.env);
-    for (const relProj of cfg.consumerProjects[requestedMode]) {
-      const projDir = path.join(repoRoot, ...relProj.split("/"));
-      if (!fs.existsSync(path.join(projDir, "package.json"))) continue;
-      // Remove stale local yarn.lock (gitignored) so Yarn Berry refreshes packed file:../vendor/aap snapshots cleanly
-      const localLock = path.join(projDir, "yarn.lock");
-      if (fs.existsSync(localLock)) {
-        fs.rmSync(localLock, { force: true });
+    if (needsSubmoduleInstall) {
+      const installArgs = ["yarn", "install", "--non-interactive", "--ignore-scripts"];
+      if (gitState.hasTrackedLockfile && fs.existsSync(path.join(submoduleDir, "yarn.lock"))) {
+        installArgs.push("--frozen-lockfile");
+      } else {
+        installArgs.push("--no-lockfile");
       }
-      log(`reinstalling consumer dependencies in ${relProj}...`);
-      runCommand(corepack, ["yarn", "install"], { cwd: projDir, env: consumerEnv });
-      reinstalledConsumers.push(relProj);
+      log(`installing dependencies in ${cfg.submoduleRelPath}...`);
+      runCommand(corepack, installArgs, { cwd: submoduleDir, env: yarnEnv });
+      writeInstallStamp(submoduleDir, {
+        manifestHash,
+        installedAt: new Date().toISOString(),
+      });
     }
+
+    log(
+      `building ${cfg.submoduleRelPath} (${requestedMode}: ${packages.join(", ")}${gitState.dirty ? "; dirty worktree" : ""})...`,
+    );
+    for (const pkg of packages) {
+      runCommand(corepack, ["yarn", "--cwd", pkg, "build"], { cwd: submoduleDir, env: yarnEnv });
+    }
+
+    if (!arePackagesBuilt(submoduleDir, packages)) {
+      throw new Error(
+        `AAP build in ${cfg.submoduleRelPath} completed but expected dist/src/index.{js,d.ts} outputs are missing.`,
+      );
+    }
+
+    if (!gitState.dirty && gitState.head) {
+      // Keep "full" stamp if a prior clean full build already existed for the same HEAD & manifestHash
+      const nextMode =
+        existingStamp &&
+        existingStamp.head === gitState.head &&
+        existingStamp.manifestHash === manifestHash &&
+        existingStamp.mode === "full" &&
+        arePackagesBuilt(submoduleDir, FULL_PACKAGES)
+          ? "full"
+          : requestedMode;
+      writeBuildStamp(submoduleDir, {
+        head: gitState.head,
+        mode: nextMode,
+        manifestHash,
+        packages: nextMode === "full" ? [...FULL_PACKAGES] : [...WEB_ONLY_PACKAGES],
+        builtAt: new Date().toISOString(),
+      });
+    } else {
+      // Never cache a dirty submodule build stamp so subsequent local edits always rebuild.
+      // Intentionally preserve `.aa-aap-installed.json` so dirty builds only reinstall when manifests change.
+      removeBuildStamp(submoduleDir);
+    }
+
+    log(`built ${cfg.submoduleRelPath} (${requestedMode}${gitState.head ? ` @ ${gitState.head.slice(0, 8)}` : ""})`);
   }
 
-  log(`built ${cfg.submoduleRelPath} (${requestedMode}${gitState.head ? ` @ ${gitState.head.slice(0, 8)}` : ""})`);
+  // Always check & synchronize existing consumer node_modules (even when submodule build was skipped).
+  const { syncedConsumers, reinstalledConsumers } = syncConsumersForChannel({
+    channel,
+    repoRoot,
+    submoduleDir,
+    webOnly,
+    reinstall,
+    gitState,
+    manifestHash,
+    runCommand,
+    log,
+  });
+
   return {
     channel,
     submoduleRelPath: cfg.submoduleRelPath,
     mode: requestedMode,
-    skipped: false,
+    skipped,
     head: gitState.head,
+    syncedConsumers,
     reinstalledConsumers,
   };
 }
