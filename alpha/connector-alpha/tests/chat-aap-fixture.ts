@@ -28,7 +28,7 @@ export const snapshot = SnapshotSchema.parse({
   interactions: [
     {
       id: "approval",
-      role: "approval",
+      role: "permission",
       blocking: true,
       title: "private",
       turn_id: "t1",

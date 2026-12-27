@@ -122,6 +122,9 @@ def reduce_room_state(state: RoomState, frame: RoomWatchFrame) -> RoomState:
     elif frame.type == "participant_removed" and frame.participant_id is not None:
         state.participants.pop(frame.participant_id, None)
     elif frame.type == "event_upsert" and frame.event is not None:
+        old = state.events.get(frame.event.id)
+        if old and old.interaction and frame.event.interaction and old.interaction.version > frame.event.interaction.version:
+            return state
         state.events[frame.event.id] = frame.event
     elif frame.type == "delivery_upsert" and frame.delivery is not None:
         prev_delivery=state.deliveries.get(frame.delivery.id)

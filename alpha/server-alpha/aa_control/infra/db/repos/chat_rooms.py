@@ -38,8 +38,9 @@ def as_room(row):
 
 
 class Rooms:
-    def __init__(self, c: AsyncConnection):
+    def __init__(self, c: AsyncConnection, *, lock=False):
         self.c = c
+        self.lock = lock
         self.events = Events(c)
         self.deliveries = Deliveries(c)
 
@@ -56,24 +57,24 @@ class Rooms:
 
     async def admission(self, uid, did):
         d = db.devices
-        owner = await self.one(
-            select(d.c.user_id, d.c.mode_hint, d.c.name, d.c.color)
-            .where(d.c.id == did)
-            .with_for_update(read=True)
+
+        async def check(stmt):
+            return await self.one(stmt.with_for_update(read=True) if self.lock else stmt)
+
+        owner = await check(
+            select(d.c.user_id, d.c.mode_hint, d.c.name, d.c.color).where(d.c.id == did)
         )
         if owner is None:
             raise ForbiddenError("device unavailable", code=m.ERR_DEVICE_PERMISSION_REQUIRED)
         if owner.user_id != uid:
             s = db.device_shares
-            share = await self.one(
-                select(s.c.id)
-                .where(
+            share = await check(
+                select(s.c.id).where(
                     s.c.device_id == did,
                     s.c.guest_user_id == uid,
                     s.c.status == "active",
                     s.c.revoked_at.is_(None),
                 )
-                .with_for_update(read=True)
             )
             if not share:
                 raise ForbiddenError(
@@ -207,6 +208,18 @@ class Rooms:
             update(P).where(P.c.id == pid, P.c.removed_at.is_(None)).values(**values)
         )
 
+    async def pin_audience(self, uid):
+        affected = select(P.c.room_id).where(
+            P.c.removed_at.is_(None), (P.c.user_id == uid) | (P.c.subject_owner_user_id == uid)
+        )
+        return (
+            await self.c.execute(
+                select(P.c.room_id, P.c.user_id).where(
+                    P.c.room_id.in_(affected), P.c.removed_at.is_(None), P.c.user_id.is_not(None)
+                )
+            )
+        ).all()
+
     async def invite(self, token_hash):
         return await self.one(select(Invites).where(Invites.c.token_hash == token_hash))
 
@@ -251,19 +264,19 @@ class ChatStore:
         self.lock = asyncio.Lock()
 
     @asynccontextmanager
-    async def transaction(self, rid=None, *, creator=None):
+    async def transaction(self, rid=None, *, lock=False, creator=None):
         sqlite = self.engine.dialect.name == "sqlite"
         if sqlite:
             await self.lock.acquire()
         try:
             async with self.engine.begin() as c:
-                if rid:
+                if rid and lock:
                     await c.execute(select(R.c.id).where(R.c.id == rid).with_for_update())
                 if creator:
                     await c.execute(
                         select(db.users.c.id).where(db.users.c.id == creator).with_for_update()
                     )
-                yield Rooms(c)
+                yield Rooms(c, lock=lock)
         except IntegrityError as exc:
             error = str(exc.orig)
             if (

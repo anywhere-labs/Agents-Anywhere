@@ -363,11 +363,12 @@ export const ChatActivityReporterPlugin = {
       log: config.log,
     });
 
+    ctx.hostBus.on("remote:link_lost", () => reporter.onDisconnected());
     ctx.hostBus.on("session:send_accepted", (event) => {
       reporter.handleSessionSendAccepted(event);
     });
     ctx.hostBus.on("remote:link_restored", () => {
-      void reporter.refreshTrackedSessions();
+      reporter.onConnected();
     });
 
     ctx.inject(["remoteMesh"], (remoteCtx) => {
@@ -381,7 +382,7 @@ export const ChatActivityReporterPlugin = {
 
     return async () => {
       activeRemote = null;
-      reporter.onDisconnected();
+      reporter.dispose();
       await reporter.drain().catch(() => undefined);
     };
   },

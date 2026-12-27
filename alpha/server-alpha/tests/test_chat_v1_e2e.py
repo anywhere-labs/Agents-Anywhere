@@ -26,6 +26,7 @@ import pytest
 from meshcall import (
     LocalRouter,
     Mesh,
+    MeshCallError,
     PermissionDeniedError,
     Router,
 )
@@ -444,6 +445,9 @@ async def test_aa_chat_v1_real_local_router_e2e(
                         while not page.deliveries[0].completion:
                             await asyncio.sleep(0.02)
                             page = await chat.views.list_events(uid, room_id)
+                    approval = next(e.interaction for e in page.events if e.interaction)
+                    assert approval.role == "approval" and approval.options[0].tone == "accent"
+                    assert approval.status == "dismissed"
                     assert page.deliveries[0].completion.publication == "unpublished"
                     assert page.deliveries[0].aap_epoch == "ep-77"
                     assert "PRIVATE ANSWER" not in page.model_dump_json()
@@ -467,6 +471,25 @@ async def test_aa_chat_v1_real_local_router_e2e(
                     with pytest.raises(DeviceError) as missing:
                         await adapter.probe(dev_id, uid, "missing")
                     assert missing.value.code == "not_found"
+
+                    # Exercise the rolling-upgrade exception through the real gate and Zod.
+                    # This is an old-server probe, not a production ChatAAP method.
+                    async def legacy_snapshot(limit):
+                        return await pool.call_device_rpc(
+                            device_id=dev_id,
+                            service="aap.v1.Sessions",
+                            method="get_snapshot",
+                            payload={"session_id": "codex:e2e1", "max_turns": limit},
+                            on_behalf_of=f"user:{uid}",
+                            via="chat",
+                            mcp_client="aa.chat.v1",
+                        )
+
+                    snap = await legacy_snapshot(1)
+                    assert snap["epoch"] == "ep-77" and snap["queued"][0]["id"] == "q1"
+                    with pytest.raises(MeshCallError) as invalid:
+                        await legacy_snapshot(0)
+                    assert invalid.value.code == "invalid_argument"
 
                     # 6. Device reports private chat activity -> Alice's live watch_room receives Notice event!
                     rep = await dev_caller.call_unary(

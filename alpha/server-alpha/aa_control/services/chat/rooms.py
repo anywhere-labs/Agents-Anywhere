@@ -74,8 +74,12 @@ class Rooms:
             return m.Eligibility(allowed=False, reason=exc.code)
         return m.Eligibility(allowed=True)
 
-    async def _probe(self, uid, ref):
-        eligibility = await self.get_eligibility(uid, ref.device_id)
+    async def _probe(self, uid, ref, *, check_bound=False):
+        eligibility = await self.get_eligibility(
+            uid, ref.device_id, ref.session_id if check_bound else None
+        )
+        if eligibility.reason == m.ERR_SESSION_ALREADY_IN_ROOM:
+            raise ConflictError("session already bound", code=eligibility.reason)
         if not eligibility.allowed:
             if eligibility.reason == m.ERR_DEVICE_OFFLINE:
                 raise DeviceOfflineError("device offline")
@@ -85,6 +89,10 @@ class Rooms:
         try:
             return await self.ctx.device.probe(ref.device_id, uid, ref.session_id)
         except DeviceError as exc:
+            if exc.code == "method_not_found":
+                raise ValidationError(
+                    "请升级目标设备的 Connector 后重试", code=m.ERR_CONNECTOR_UPGRADE_REQUIRED
+                ) from exc
             if exc.code in ("permission_denied", "mcp_disabled"):
                 raise ForbiddenError(
                     "device unavailable", code=m.ERR_DEVICE_PERMISSION_REQUIRED
@@ -145,7 +153,15 @@ class Rooms:
         owner = await self.ctx.accounts.get_user_by_id(user_id)
         name = human_name(owner)
         alias = handle_for(name, set(), prefix="u")
-        infos = [await self._probe(user_id, r) for r in refs]
+        try:
+            infos = [await self._probe(user_id, r, check_bound=True) for r in refs]
+        except ConflictError:
+            # A parallel request with the same key may have committed during the probes.
+            async with self.ctx.db.transaction() as tx:
+                existing = await tx.replay(user_id, client_request_id, digest)
+            if existing:
+                return await self.views.get_room(user_id, existing)
+            raise
         rid = "rm_" + secrets.token_hex(12)
         async with self.ctx.write(rid, creator=user_id) as (tx, ch):
             await tx.pin(user_id)
@@ -350,12 +366,15 @@ class Rooms:
                     continue
                 await tx.change_member(p.id, removed_at=utc_now_iso())
                 ch.members.append(p.id)
-                for d in await tx.deliveries.list(room_id, pid=p.id, scheduled=True):
-                    if not d.dispatched_at:
-                        await tx.deliveries.update(
-                            [d.id], status="cancelled", next_attempt_at=None, lease_token=None
-                        )
-                        ch.deliveries.append(d.id)
+                for d in await tx.deliveries.list(room_id, pid=p.id, cancellable=True):
+                    await tx.deliveries.update(
+                        [d.id],
+                        status="cancelled",
+                        next_attempt_at=None,
+                        lease_token=None,
+                        lease_until=None,
+                    )
+                    ch.deliveries.append(d.id)
                 for e in await tx.events.pending(p.id):
                     e.interaction.status = "dismissed"
                     await tx.events.interaction(e, "dismissed")
@@ -382,7 +401,7 @@ class Rooms:
         if email and ("@" not in email or " " in email):
             raise ValidationError("invalid email")
         token = generate_opaque_token("aaginv_", 24)
-        async with self.ctx.db.transaction(room_id) as tx:
+        async with self.ctx.db.transaction(room_id, lock=True) as tx:
             await tx.member(room_id, user_id, owner=True)
             row = await tx.new_invite(
                 room_id=room_id,
@@ -405,13 +424,12 @@ class Rooms:
             )
 
     async def revoke_invite(self, user_id, room_id, invite_id):
-        async with self.ctx.db.transaction(room_id) as tx:
+        async with self.ctx.db.transaction(room_id, lock=True) as tx:
             await tx.member(room_id, user_id, owner=True)
             await tx.claim(room_id, invite_id, revoked_at=utc_now_iso())
         return True
 
     async def _resolve(self, user_id, token):
-        await self.ctx.allowed(user_id)
         user = await self.ctx.accounts.get_user_by_id(user_id)
         if not user or user.disabled:
             raise ForbiddenError("account unavailable")
@@ -427,12 +445,17 @@ class Rooms:
             ):
                 raise ConflictError("invalid invite", code=m.ERR_INVITE_INVALID)
             if row.invitee_email and (user.email or "").lower() != row.invitee_email:
-                raise ForbiddenError("email mismatch", code=m.ERR_INVITE_INVALID)
+                raise ForbiddenError("email mismatch", code=m.ERR_INVITE_EMAIL_MISMATCH)
             return row, room, members, user, already
 
     async def preview_invite(self, user_id, token):
         i, r, members, user, already = await self._resolve(user_id, token)
         owner = next(p for p in members if p.role == "owner")
+        blocked = await self.ctx.accounts.get_assistant_key_envelope(user_id) is not None
+        if not blocked and r.owner_user_id != user_id:
+            blocked = (
+                await self.ctx.accounts.get_assistant_key_envelope(r.owner_user_id) is not None
+            )
         return m.RoomInvitePreviewResponse(
             invite_id=i.id,
             room_id=r.id,
@@ -442,10 +465,13 @@ class Rooms:
             invitee_email=i.invitee_email,
             expires_at=invite_view(i).expires_at,
             already_member=already,
-            eligibility=m.Eligibility(allowed=True),
+            eligibility=m.Eligibility(
+                allowed=not blocked, reason="sync_pin_enabled" if blocked else None
+            ),
         )
 
     async def accept_invite(self, user_id, token):
+        await self.ctx.allowed(user_id)
         i, r, _, user, _ = await self._resolve(user_id, token)
         async with self.ctx.write(r.id) as (tx, ch):
             await tx.pin(user_id)

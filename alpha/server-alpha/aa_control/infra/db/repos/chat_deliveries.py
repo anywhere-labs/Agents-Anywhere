@@ -50,7 +50,16 @@ class Deliveries:
         return did
 
     async def list(
-        self, rid, *, events=None, ids=None, pid=None, source=None, scheduled=False, limit=None
+        self,
+        rid,
+        *,
+        events=None,
+        ids=None,
+        pid=None,
+        source=None,
+        scheduled=False,
+        cancellable=False,
+        limit=None,
     ):
         q = select(D).where(D.c.room_id == rid)
         if events is not None:
@@ -63,12 +72,33 @@ class Deliveries:
             q = q.where(D.c.aap_client_msg_id == source)
         if scheduled:
             q = q.where(D.c.next_attempt_at.is_not(None))
+        if cancellable:
+            q = q.where(
+                D.c.dispatched_at.is_(None),
+                D.c.execution_status == "pending",
+                D.c.status.in_(["pending", "deferred", "offline_queued", "paused_e2ee"]),
+            )
         if limit is not None:
             q = q.limit(limit)
         return [
             receipt(row)
             for row in (await self.c.execute(q.order_by(D.c.event_seq, D.c.created_at)))
         ]
+
+    async def active(self, d):
+        # A retry of an older group message can be the newest actual execution.
+        # Consider only correlated turns, never queued or unconfirmed sends.
+        later = (
+            select(D.c.id)
+            .where(
+                D.c.target_participant_id == d.target_participant_id,
+                D.c.id != d.id,
+                D.c.aap_turn_id.is_not(None),
+                D.c.dispatched_at > d.dispatched_at,
+            )
+            .limit(1)
+        )
+        return await self.c.scalar(later) is None
 
     async def update(self, ids, **changes):
         if ids:
@@ -113,7 +143,8 @@ class Deliveries:
             .where(
                 D.c.target_participant_id.in_(members),
                 D.c.status.in_(["offline_queued", "paused_e2ee"]),
-                D.c.next_attempt_at.is_not(None),
+                D.c.execution_status == "pending",
+                D.c.dispatched_at.is_(None),
             )
             .values(next_attempt_at=int(time.time()))
         )

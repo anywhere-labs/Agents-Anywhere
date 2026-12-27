@@ -90,7 +90,8 @@ export class ChatActivityReporter {
   private readonly timeoutMs: number;
   private readonly log: ((level: "debug" | "info" | "warn", message: string) => void) | undefined;
 
-  private readonly turns = new Map<string, AbortController>();
+  private disconnected = false;
+  private readonly turns = new Map<string, { abort(): void; resume(): void }>();
   private readonly trackedSessions = new Set<string>();
   private readonly enrolledDuringRefresh = new Set<string>();
   private readonly inFlightReports = new Set<Promise<void>>();
@@ -132,15 +133,20 @@ export class ChatActivityReporter {
     this.permissionUnsupportedOnConnection = false;
     const ctx = this.getContext();
     if (!ctx) return;
+    this.disconnected = false;
     if (this.activeDeviceId !== null && this.activeDeviceId !== ctx.deviceId) {
+      this.stopTurns();
+      this.trackedSessions.clear();
       this.permissionRefreshedTokens.clear();
       this.permissionDeniedAfterRefresh = false;
     }
     this.activeDeviceId = ctx.deviceId;
     if (ctx.mode !== "normal") {
+      this.stopTurns();
       this.trackedSessions.clear();
       return;
     }
+    for (const turn of this.turns.values()) turn.resume();
     if (this.refreshIntervalMs > 0) {
       this.refreshTimer = setInterval(() => {
         void this.refreshTrackedSessions();
@@ -150,10 +156,18 @@ export class ChatActivityReporter {
     void this.refreshTrackedSessions();
   }
 
-  /** Called when `RemoteMesh` disconnects or Connector shuts down. */
+  private stopTurns(): void {
+    for (const turn of this.turns.values()) turn.abort();
+  }
+
+  dispose(): void {
+    this.onDisconnected();
+    this.stopTurns();
+  }
+
+  /** The local AAP stream outlives a router connection. */
   onDisconnected(): void {
-    for (const controller of this.turns.values()) controller.abort();
-    this.turns.clear();
+    this.disconnected = true;
     this.stopTimer();
     this.methodUnsupportedOnConnection = false;
     this.permissionUnsupportedOnConnection = false;
@@ -204,45 +218,7 @@ export class ChatActivityReporter {
     if (cmid.startsWith(CHAT_MSG_CLIENT_ID_PREFIX) || cmid.startsWith(CHAT_NUDGE_CLIENT_ID_PREFIX)) {
       this.trackSession(sid);
       if (event.chatTurn && !this.turns.has(cmid)) {
-        const ac = new AbortController();
-        this.turns.set(cmid, ac);
-        const timeout = setTimeout(() => ac.abort(), 24 * 60 * 60 * 1000);
-        timeout.unref();
-        void observeChatTurn(event.chatTurn, cmid, ac.signal, async (data) => {
-          for (let attempt = 0; attempt < 2; attempt++) {
-            const active = this.getContext();
-            if (ac.signal.aborted || active?.mode !== "normal" || active.deviceId !== ctx.deviceId) return;
-            try {
-              const result = await active.mesh.unary<Record<string, unknown>, { ok?: boolean }>(
-                CHAT_SERVICE_NAME,
-                "report_agent_activity",
-                { session_id: sid, client_msg_id: cmid, ...data },
-                { timeoutMs: this.timeoutMs },
-              );
-              if (result?.ok === false) ac.abort();
-              return;
-            } catch (error) {
-              if (isMethodNotFoundChatError(error)) {
-                ac.abort();
-                return;
-              }
-              if (
-                attempt ||
-                (isPermissionDeniedChatError(error) &&
-                  !(await this.tryRefreshOnceForPermissionDenied(active, error)))
-              )
-                throw error;
-            }
-          }
-        })
-          .catch(() => {
-            if (!ac.signal.aborted) this.log?.("debug", "Group activity stream unavailable");
-          })
-          .finally(() => {
-            clearTimeout(timeout);
-            ac.abort();
-            if (this.turns.get(cmid) === ac) this.turns.delete(cmid);
-          });
+        this.observe(event.chatTurn, sid, cmid, ctx.deviceId);
       }
       return;
     }
@@ -266,6 +242,97 @@ export class ChatActivityReporter {
         this.inFlightReports.delete(p);
       });
     this.inFlightReports.add(p);
+  }
+
+  /** Keep one latest revision per local turn, including a terminal frame awaiting acknowledgement. */
+  private observe(turn: ChatTurn, sid: string, cmid: string, deviceId: string): void {
+    const ac = new AbortController();
+    const abort = () => ac.abort();
+    const deadline = setTimeout(abort, 24 * 60 * 60 * 1000);
+    deadline.unref();
+    let retry: NodeJS.Timeout | undefined;
+    let delay = 250;
+    let latest: Record<string, unknown> | undefined;
+    let pending = false;
+    let sending = false;
+    let ended = false;
+    const flush = async (): Promise<void> => {
+      if (sending || retry || this.disconnected || ac.signal.aborted) return;
+      sending = true;
+      try {
+        while (pending && !this.disconnected && !ac.signal.aborted) {
+          const active = this.getContext();
+          if (!active) return; // onConnected will resume.
+          if (active.mode !== "normal" || active.deviceId !== deviceId) return abort();
+          pending = false;
+          try {
+            const result = await active.mesh.unary<Record<string, unknown>, { ok?: boolean }>(
+              CHAT_SERVICE_NAME,
+              "report_agent_activity",
+              { session_id: sid, client_msg_id: cmid, ...latest },
+              { timeoutMs: this.timeoutMs },
+            );
+            if (result?.ok === false) return abort();
+            delay = 250;
+          } catch (error) {
+            if (ac.signal.aborted || isMethodNotFoundChatError(error)) return abort();
+            if (
+              error instanceof MeshCallError &&
+              (error.code.startsWith("aa.chat.v1.") ||
+                ["invalid_argument", "not_found", "failed_precondition"].includes(error.code))
+            ) {
+              return abort();
+            }
+            pending = true;
+            if (isPermissionDeniedChatError(error)) {
+              if (await this.tryRefreshOnceForPermissionDenied(active, error)) continue;
+              return abort();
+            }
+            retry = setTimeout(() => {
+              retry = undefined;
+              void flush();
+            }, delay);
+            retry.unref();
+            delay = Math.min(30000, delay * 2);
+            return;
+          }
+        }
+      } finally {
+        sending = false;
+        if (ended && !pending) abort();
+      }
+    };
+    this.activeDeviceId = deviceId;
+    this.turns.set(cmid, {
+      abort,
+      resume: () => {
+        clearTimeout(retry);
+        retry = undefined;
+        if (latest) pending = true;
+        void flush();
+      },
+    });
+    ac.signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(deadline);
+        clearTimeout(retry);
+        this.turns.delete(cmid);
+      },
+      { once: true },
+    );
+    void observeChatTurn(turn, cmid, ac.signal, async (data) => {
+      latest = data;
+      pending = true;
+      await flush();
+    })
+      .catch(() => {
+        if (!ac.signal.aborted) this.log?.("debug", "Group activity stream unavailable");
+      })
+      .finally(() => {
+        ended = true;
+        if (!pending && !sending) abort();
+      });
   }
 
   /** Await all currently in-flight refreshes and activity reports (deterministic teardown & tests). */
@@ -306,11 +373,12 @@ export class ChatActivityReporter {
       >(CHAT_SERVICE_NAME, "list_tracked_sessions", {}, { timeoutMs: this.timeoutMs });
 
       const afterCtx = this.getContext();
-      if (!afterCtx || afterCtx.mode !== "normal") {
+      if (this.disconnected || !afterCtx || afterCtx.mode !== "normal") {
         this.trackedSessions.clear();
         return false;
       }
 
+      if (afterCtx.deviceId !== ctx.deviceId) return false;
       const nextSet = new Set<string>();
       if (Array.isArray(res?.tracked_session_ids)) {
         for (const item of res.tracked_session_ids) {

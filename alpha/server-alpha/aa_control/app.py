@@ -235,6 +235,7 @@ def create_app(
             origin=(cfg.web_origin or cfg.public_origin or "").rstrip("/"),
         )
     )
+    assistant_service.set_on_pin_changed(chat_service.notify_pin_changed)
     device_service.set_chat_router(chat_service.delivery)
     share_service.set_on_device_access_changed(
         lambda uid, did: chat_service.notify_device_access_changed(user_id=uid, device_id=did)

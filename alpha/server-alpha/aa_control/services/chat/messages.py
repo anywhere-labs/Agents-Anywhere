@@ -106,13 +106,23 @@ class Messages:
             forwarded = None
             ids = set(in_reply_to_delivery_ids or [])
             if source_delivery_id:
+                if ids:
+                    raise ValidationError("ambiguous reply sources")
                 ids = {source_delivery_id}
             if ids:
                 sources = await tx.deliveries.list(room_id, ids=ids)
                 if len(sources) != len(ids):
                     raise ValidationError("invalid source")
             elif as_handle and reply:
-                sources = await tx.deliveries.list(room_id, pid=sender.id, events=[reply.id])
+                # A thread reference is not a publication key. Follow-ups must always append.
+                related = await tx.deliveries.list(room_id, pid=sender.id, events=[reply.id])
+                sources = [
+                    d
+                    for d in related
+                    if d.dispatched_at
+                    and not d.reply_event_id
+                    and d.status not in ("cancelled", "expired")
+                ]
             if source_delivery_id:
                 d = sources[0]
                 p = member_by_id(members, d.target_participant_id)
@@ -133,11 +143,17 @@ class Messages:
                 not as_handle or any(d.target_participant_id != sender.id for d in sources)
             ):
                 raise ForbiddenError("invalid reply source")
-            for d in sources:
-                if d.reply_event_id:
-                    return await response(await tx.events.get(room_id, d.reply_event_id), True)
-                if not d.dispatched_at or d.status in ("cancelled", "expired"):
+            if ids:
+                if any(
+                    not d.dispatched_at or d.status in ("cancelled", "expired") for d in sources
+                ):
                     raise ConflictError("delivery not accepted")
+                unpublished = [d for d in sources if not d.reply_event_id]
+                if not unpublished:
+                    return await response(
+                        await tx.events.get(room_id, sources[0].reply_event_id), True
+                    )
+                sources = unpublished
             targets = [] if forwarded else routes(v.room, sender, members, mentions)
             orch = v.room.orchestration
             if busy_policy_override == "interrupt":
@@ -150,7 +166,7 @@ class Messages:
                     raise ForbiddenError(
                         "target outside grant", code=m.ERR_DEVICE_PERMISSION_REQUIRED
                     )
-                await self.ctx.require_device(tx, p)
+            # Device eligibility is revalidated per receipt by the worker.
             payload = m.MessagePayload(
                 sender_participant_id=sender.id,
                 sender_kind=sender.kind,
@@ -278,36 +294,45 @@ class Messages:
             option = next((o for o in ix.options if o.id == option_id), None)
             if not option:
                 raise ValidationError("unknown action")
+            actor = next(p for p in v.members.values() if p.user_id == user_id)
             ix.can_answer_inline = False
             await tx.events.interaction(ev, "pending")
             ch.events.append(ev.id)
-        failure = None
+        failure = "interrupted"
         try:
             await self.ctx.device.interact(
                 ix.device_id, user_id, ix.session_id, ix.interaction_id, option_id, reason
             )
+            failure = None
         except DeviceError as exc:
             failure = exc.code
-        async with self.ctx.write(room_id) as (tx, ch):
-            v = await viewer(tx, room_id, user_id)
-            current = await tx.events.get(room_id, ev.id)
-            if (
-                current.interaction.status == "pending"
-                and current.interaction.version == ix.version
-            ):
-                if not failure:
-                    ix.status = "resolved"
-                    ix.resolved_at = utc_now_iso()
-                    ix.resolved_by_user_id = user_id
-                    ix.resolved_option_label = option.label
-                elif failure == "interaction_closed":
-                    ix.status = "dismissed"
-                elif failure != "unknown":
-                    ix.can_answer_inline = True
-                await tx.events.interaction(ev, ix.status)
-                ch.events.append(ev.id)
-                current = ev
-            response = m.EventResponse(event=v.event(current))
+        finally:
+            # A cancelled RPC must release its reservation, even if the caller lost access.
+            async with self.ctx.write(room_id) as (tx, ch):
+                current = await tx.events.get(room_id, ev.id)
+                if (
+                    current
+                    and current.interaction.status == "pending"
+                    and current.interaction.version == ix.version
+                ):
+                    if not failure:
+                        ix.status = "resolved"
+                        ix.resolved_at = utc_now_iso()
+                        ix.resolved_by_user_id = user_id
+                        ix.resolved_by_display_name = actor.display_name
+                        ix.resolved_option_label = option.label
+                    elif failure == "interaction_closed":
+                        ix.status = "dismissed"
+                    elif failure != "unknown":
+                        ix.can_answer_inline = True
+                    await tx.events.interaction(ev, ix.status)
+                    ch.events.append(ev.id)
+        if failure == "offline":
+            raise ConflictError("device offline", code=m.ERR_DEVICE_OFFLINE)
+        if failure in ("permission_denied", "mcp_disabled"):
+            raise ForbiddenError("device access required", code=m.ERR_DEVICE_PERMISSION_REQUIRED)
         if failure and failure != "interaction_closed":
             raise ConflictError("confirmation pending", code="aa.chat.v1.interaction_unconfirmed")
-        return response
+        async with self.ctx.db.transaction(room_id) as tx:
+            v = await viewer(tx, room_id, user_id)
+            return m.EventResponse(event=v.event(await tx.events.get(room_id, ev.id)))

@@ -104,6 +104,17 @@ class DeliveryWorker:
             d = scheduled[0]
             if d.next_attempt_at > now or (d.lease_until or 0) > now:
                 return
+            room = await tx.room(rid)
+            if room.orchestration.paused or room.archived_at:
+                return
+            if d.last_revision or d.reply_event_id:
+                # An activity frame or post survived a crashed send. Release without replay.
+                await tx.deliveries.update(
+                    [d.id], lease_token=None, lease_until=None, next_attempt_at=None
+                )
+                ch.deliveries.append(d.id)
+                self.wake()
+                return
             if d.dispatched_at or expired(d.expires_at, utc_now()):
                 # Crash after recording send intent: wait for positive evidence, never replay blindly.
                 await tx.deliveries.update(
@@ -121,6 +132,7 @@ class DeliveryWorker:
             p = member_by_id(await tx.members(rid), pid)
             await tx.deliveries.update([d.id], lease_token=lease, lease_until=now + 60)
         sent = False
+        ack = None
         try:
             async with self.ctx.db.transaction(rid) as tx:
                 await self.ctx.require_device(tx, p)
@@ -129,19 +141,20 @@ class DeliveryWorker:
             target = (p.device_id, p.added_by_user_id, p.session_id)
             info = await self.ctx.device.probe(*target)
             mode = policy(info, d)
-            async with self.ctx.db.transaction(rid) as tx:
+            async with self.ctx.db.transaction(rid, lock=True) as tx:
                 active = await tx.deliveries.list(rid, ids=[d.id])
                 if not active or active[0].lease_token != lease:
                     return
                 room = await tx.room(rid)
                 if room.orchestration.paused or room.archived_at:
-                    raise DeviceError("busy")
+                    await tx.deliveries.update([d.id], lease_token=None, lease_until=None)
+                    return
                 p = member_by_id(await tx.members(rid), pid)
                 await self.ctx.require_device(tx, p)
                 await tx.member(rid, d.initiator_id)
                 if mode == "interrupt":
                     await tx.admission(d.initiator_id, p.device_id)
-                text = await envelope(tx, self.ctx.command, p, d)
+                text = await envelope(tx, self.ctx.command, p, d, room)
                 await tx.deliveries.update([d.id], dispatched_at=utc_now_iso())
             if mode == "interrupt":
                 await self.ctx.device.interrupt(p.device_id, d.initiator_id, p.session_id)
@@ -171,7 +184,7 @@ class DeliveryWorker:
                 status=status,
                 error_code=reason(code),
                 next_attempt_at=None
-                if status == "failed"
+                if status in ("failed", "paused_e2ee")
                 else int(time.time()) + (10 if status == "deferred" else 60),
                 execution_status="unknown"
                 if unknown
@@ -186,20 +199,42 @@ class DeliveryWorker:
             if not rows or rows[0].lease_token != lease:
                 return
             current = rows[0]
+            if not sent:
+                room = await tx.room(rid)
+                if room.orchestration.paused or room.archived_at:
+                    await tx.deliveries.update(
+                        [d.id], lease_token=None, lease_until=None, dispatched_at=None
+                    )
+                    return
+            # Local watch can race ahead of send(). Merge transport metadata without
+            # overwriting a newer execution revision, approval or terminal result.
+            if current.last_revision:
+                changes = dict(next_attempt_at=None, error_code=None)
+                if ack:
+                    changes.update(aap_item_id=ack.item_id, aap_queue_id=ack.queue_id)
+                    if ack.outcome == "steered":
+                        changes["status"] = "steered"
             if current.reply_event_id:
-                changes.update(status="replied", next_attempt_at=None, error_code=None)
-            if changes["status"] in ("delivered", "steered", "replied"):
+                changes.update(
+                    status="replied",
+                    next_attempt_at=None,
+                    error_code=None,
+                    dispatched_at=current.dispatched_at,
+                )
+            if ack and not current.last_revision and ack.outcome != "queued":
+                p = member_by_id(await tx.members(rid), pid)
                 await tx.change_member(
                     pid,
                     last_delivered_seq=max(p.last_delivered_seq, d.event_seq),
                     last_roster_version=room.roster_version,
                 )
-                if changes["execution_status"] == "running":
-                    await activity(tx, ch, p, "running")
+                await activity(tx, ch, p, "running")
             await tx.deliveries.update([d.id], lease_until=None, lease_token=None, **changes)
             ch.deliveries.append(d.id)
         if len(scheduled) > 1 and not changes["next_attempt_at"]:
             self.wake()
+        if ack and current.finished_at:
+            await self._nudge(p, current)
 
     async def on_device_online(self, did, *, mode_hint):
         await self._presence(did, "idle" if mode_hint == "normal" else "paused_e2ee")
@@ -317,16 +352,20 @@ class DeliveryWorker:
                     if finished
                     else "running"
                 )
-                if p.last_delivered_seq <= d.event_seq:
+                if await tx.deliveries.active(d):
                     await activity(tx, ch, p, state, None if finished else detail)
-                    await tx.change_member(p.id, last_delivered_seq=d.event_seq, aap_epoch=epoch)
+                    await tx.change_member(
+                        p.id,
+                        last_delivered_seq=max(p.last_delivered_seq, d.event_seq),
+                        aap_epoch=epoch,
+                    )
                 status = (
                     "replied"
                     if d.reply_event_id
-                    else "waiting_approval"
-                    if waiting
                     else "steered"
                     if d.status == "steered"
+                    else "waiting_approval"
+                    if waiting
                     else "delivered"
                 )
                 await tx.deliveries.update(
@@ -338,9 +377,8 @@ class DeliveryWorker:
                     aap_epoch=epoch,
                     has_final_reply=has_final_reply if finished else None,
                     finished_at=now if finished else None,
-                    lease_token=None,
-                    lease_until=None,
-                    next_attempt_at=None,
+                    # The dispatcher owns its lease until the send result is merged.
+                    next_attempt_at=d.next_attempt_at if d.lease_token else None,
                     error_code=None,
                 )
                 ch.deliveries.append(d.id)
@@ -348,6 +386,7 @@ class DeliveryWorker:
                 await self._interactions(tx, ch, p, d, interactions or [] if waiting else [])
             if (
                 phase == "completed"
+                and not d.lease_token
                 and has_final_reply
                 and not d.reply_event_id
                 and d.role == "primary"
@@ -392,7 +431,7 @@ class DeliveryWorker:
             ch.events.append(ev.id)
 
     async def _nudge(self, p, d):
-        async with self.ctx.db.transaction(p.room_id) as tx:
+        async with self.ctx.db.transaction(p.room_id, lock=True) as tx:
             room = await tx.room(p.room_id)
             if (
                 room.orchestration.nudge_policy != "once"
@@ -405,8 +444,13 @@ class DeliveryWorker:
             if (
                 current.reply_event_id
                 or current.nudged_at
-                or current.status == "steered"
-                or d.status == "pending"
+                or current.status != "delivered"
+                or current.lease_token
+                or not (current.aap_item_id or current.aap_queue_id)
+                or current.execution_status != "completed"
+                or not current.has_final_reply
+                or current.role != "primary"
+                or not await tx.deliveries.active(current)
             ):
                 return
             member_by_id(await tx.members(p.room_id), p.id)

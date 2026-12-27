@@ -84,7 +84,7 @@ class Viewer:
             activity_revision=p.activity_revision or 0,
             can_open_session=allowed,
             can_preview=allowed and p.activity != "offline",
-            can_forward=allowed and p.activity != "offline",
+            can_forward=allowed,
             agent_label=p.agent_name if allowed else None,
             subject=subject,
         )
@@ -113,12 +113,10 @@ class Viewer:
                 publication = "not_required"
             elif allowed and d.has_final_reply is not None:
                 publication = "unpublished" if d.has_final_reply else "no_reply"
-                if (
-                    d.has_final_reply
-                    and d.aap_turn_id
-                    and self.members[d.target_participant_id].activity != "offline"
-                ):
-                    actions.extend(["preview", "forward"])
+                if d.has_final_reply and d.aap_turn_id:
+                    if self.members[d.target_participant_id].activity != "offline":
+                        actions.append("preview")
+                    actions.append("forward")
             completion = m.Completion(
                 result=d.execution_status,
                 turn_id=d.aap_turn_id if allowed else None,
@@ -187,12 +185,10 @@ class Viewer:
             msg.preview_text = preview(msg.parts)[:240]
         if n := e.notice:
             e.client_msg_id = None
-            if (
-                n.target_participant_id not in self.access
-                or n.actor_participant_id not in self.members
-            ):
-                n.actor_user_id = n.target_participant_id = ""
-                n.target_handle = n.target_display_name = ""
+            if n.target_participant_id not in self.access:
+                n.target_participant_id = n.target_handle = n.target_display_name = ""
+            if not n.target_participant_id or n.actor_participant_id not in self.members:
+                n.actor_user_id = ""
                 n.actor_participant_id = None
                 n.actor_display_name = "有人"
         if e.system:
@@ -236,12 +232,8 @@ class Views:
                 has_more=more,
             )
 
-    async def summary(self, tx, room, uid):
-        rid = room.id
-        parts = await tx.members(rid)
-        cursor = await tx.events.cursor(rid, uid)
-        events, _ = await tx.events.page(rid, 1)
-        last = events[0] if events else None
+    @staticmethod
+    def summary(room, cursor, last, total, active, pending):
         seq = last.seq if last else 0
         label = None
         if last:
@@ -255,30 +247,28 @@ class Views:
                 label = "私聊"
         return m.RoomSummary(
             room=room,
-            participant_count=len(parts),
+            participant_count=total,
             read_cursor=cursor,
             unread_count=max(0, seq - cursor.last_read_seq),
             last_event_seq=seq,
             last_event_preview=label,
             last_event_at=last.created_at if last else None,
-            active_agent_count=sum(
-                p.kind == "agent" and p.activity in ("running", "waiting") for p in parts
-            ),
-            pending_interaction_count=await tx.events.count_pending(rid),
+            active_agent_count=active,
+            pending_interaction_count=pending,
         )
 
     async def list_rooms(self, user_id, include_archived=False):
         await self.ctx.allowed(user_id)
         async with self.ctx.db.transaction() as tx:
+            rooms = await tx.list(user_id, include_archived)
             return m.ListRoomsResponse(
-                rooms=[
-                    await self.summary(tx, r, user_id)
-                    for r in await tx.list(user_id, include_archived)
-                ]
+                rooms=[self.summary(*data) async for data in tx.events.summary_data(rooms, user_id)]
+                if rooms
+                else []
             )
 
     async def set_read_cursor(self, user_id, room_id, last_read_seq):
-        async with self.ctx.db.transaction(room_id) as tx:
+        async with self.ctx.db.transaction(room_id, lock=True) as tx:
             await tx.member(room_id, user_id)
             if last_read_seq < 0:
                 raise ValidationError("invalid cursor")
@@ -322,11 +312,10 @@ class Views:
                         try:
                             await tx.member(rid, user_id)
                             r = await tx.room(rid)
-                            summary = (
-                                await self.summary(tx, r, user_id)
-                                if include_archived or not r.archived_at
-                                else None
-                            )
+                            summary = None
+                            if include_archived or not r.archived_at:
+                                async for data in tx.events.summary_data([r], user_id):
+                                    summary = self.summary(*data)
                         except NotFoundError:
                             summary = None
                     if summary:
@@ -356,10 +345,11 @@ class Views:
                     continue
                 frames = []
                 async with self.ctx.db.transaction(room_id) as tx:
-                    v = await viewer(tx, room_id, user_id)
                     if not ch:
+                        await tx.member(room_id, user_id)
                         frames.append(m.RoomWatchFrame(type="heartbeat", server_time=utc_now_iso()))
                     else:
+                        v = await viewer(tx, room_id, user_id)
                         if ch.roster or ch.acl:
                             frames.append(
                                 m.RoomWatchFrame(

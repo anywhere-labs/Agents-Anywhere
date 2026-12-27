@@ -41,7 +41,7 @@ class Notifications(Protocol):
 
 
 class Database(Protocol):
-    def transaction(self, rid=None, *, creator=None) -> AbstractAsyncContextManager: ...
+    def transaction(self, rid=None, *, lock=False, creator=None) -> AbstractAsyncContextManager: ...
 
 
 @dataclass
@@ -75,7 +75,7 @@ class Context:
     async def write(self, rid, *, creator=None):
         """Publish only after commit. Include departed members so streams terminate."""
         change = Change(room_id=rid)
-        async with self.db.transaction(rid, creator=creator) as tx:
+        async with self.db.transaction(rid, lock=True, creator=creator) as tx:
             users = {p.user_id for p in await tx.members(rid) if p.user_id}
             yield tx, change
             if not change.dirty:

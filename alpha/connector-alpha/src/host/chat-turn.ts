@@ -6,18 +6,20 @@ export interface ChatTurn {
 }
 
 // Construct fields individually. Tool titles, args, locations, reasoning and replies stay local.
-// Only blocking cards for this exact turn can enter the separate, access-controlled projection.
-function cards(items: Interaction[], turnId: string) {
+// Only blocking cards associated with the active turn can enter the separate, access-controlled projection.
+function cards(items: Interaction[], turnId: string, running: boolean) {
   return items
-    .filter((i) => i.blocking && i.turn_id === turnId && (i.role === "approval" || i.role === "question"))
+    .filter((i) => i.blocking === true && (i.turn_id === turnId || (running && (!i.turn_id || !!i.slot_id))))
     .map((i) => ({
       interaction_id: i.id,
       title: i.title,
-      role: i.role,
+      role: i.role === "question" ? "question" : "approval",
       summary: i.summary,
       expires_at: i.expires_at,
-      options: i.actions.every((a) => a.kind === "button")
-        ? i.actions.map((a) => ({ id: a.id, label: a.label, tone: a.tone, confirm: a.confirm }))
+      options: i.actions.every((a) => a.kind === "button" || a.kind === "text_input")
+        ? i.actions
+            .filter((a) => a.kind === "button")
+            .map((a) => ({ id: a.id, label: a.label, tone: a.tone, confirm: a.confirm }))
         : [],
     }));
 }
@@ -30,6 +32,7 @@ export async function observeChatTurn(
 ): Promise<void> {
   let turnId = turn.result.outcome === "queued" ? undefined : turn.result.turn_id;
   let epoch: string | undefined;
+  let running = false;
   let interactions: Interaction[] = [];
   // Streaming chunks can be frequent. Retain only the IDs and kinds of active tools.
   const tools = new Map<string, string>();
@@ -55,6 +58,7 @@ export async function observeChatTurn(
     if (!turnId && event.type === "item_upsert" && match(event.item)) turnId = event.turn_id;
     if (!turnId || !epoch) continue;
     const current = turns.find((t) => t.id === turnId);
+    if (snapshot || current) running = current?.status === "running";
     if (current) {
       tools.clear();
       current.items.forEach(updateTool);
@@ -63,7 +67,7 @@ export async function observeChatTurn(
       updateTool(event.item);
     } else if (event.type !== "interactions_upsert") continue;
     const terminal = current && current.status !== "running";
-    const pending = terminal ? [] : cards(interactions, turnId);
+    const pending = terminal ? [] : cards(interactions, turnId, running);
     const phase = terminal ? current.status : pending.length ? "waiting_approval" : "running";
     const toolKind = [...tools.values()].at(-1);
     const detail = {

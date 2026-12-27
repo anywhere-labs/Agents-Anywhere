@@ -39,6 +39,13 @@ const service = fixtureService((req) => {
           type: "snapshot",
           snapshot: {
             ...snapshot,
+            turns: [{ id: "t1", seq: 1, status: "running", started_at: new Date().toISOString(), items: [] }],
+          },
+        };
+        yield {
+          type: "snapshot",
+          snapshot: {
+            ...snapshot,
             interactions: [],
             turns: [
               {
@@ -67,7 +74,7 @@ mesh.mount(service, {
 const server = await mesh.startServing({ instanceId: deviceId, strict: true, accessLog: false });
 console.log("ready");
 await input.next();
-reporter.onDisconnected();
+reporter.dispose();
 await server.close({ drain: false });
 await mesh.close();
 gate.dispose();

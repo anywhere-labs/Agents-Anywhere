@@ -245,11 +245,6 @@ class DeviceService:
         # Hard privacy invariant: immediately purge cached digest & summary when switching to encrypted.
         if next_mode == "encrypted":
             await self._redis.clear_normal_device_digest(user_id=user_id, device_id=row.id)
-            if self._chat_router is not None:
-                try:
-                    await self._chat_router.on_device_mode_changed(row.id, mode_hint="encrypted")
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("chat E2EE pause hook failed device={} err={}", row.id, exc)
 
         presence = await self._redis.get_presence(row.id)
         if presence is not None:
@@ -267,6 +262,11 @@ class DeviceService:
             await self._redis.set_presence(refreshed)
             presence = refreshed
 
+        if self._chat_router is not None and next_mode != row.mode_hint:
+            try:
+                await self._chat_router.on_device_mode_changed(row.id, mode_hint=next_mode)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat device mode hook failed device={} err={}", row.id, exc)
         record = await self._publish_device_upsert_to_all(updated, presence)
         await self._repo.record_audit(
             user_id=user_id,

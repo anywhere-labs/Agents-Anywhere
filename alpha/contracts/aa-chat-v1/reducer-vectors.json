@@ -320,6 +320,7 @@
                 { "id": "allow", "label": "Allow", "style": "primary" },
                 { "id": "deny", "label": "Deny", "style": "danger" }
               ],
+              "version": 2,
               "status": "resolved",
               "resolved_by_user_id": "u_alice",
               "resolved_by_display_name": "Alice",
@@ -327,6 +328,27 @@
               "resolved_at": "2026-12-27T10:03:10Z"
             },
             "system": null
+          }
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "id": "ev_03",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 3,
+            "kind": "interaction",
+            "created_at": "2026-12-27T10:03:00Z",
+            "interaction": {
+              "source_participant_id": "pt_agent_1",
+              "device_id": "dev_mac",
+              "session_id": "agy:s1",
+              "interaction_id": "int_1",
+              "role": "approval",
+              "title": "Run tests",
+              "status": "pending",
+              "version": 1
+            }
           }
         },
         {

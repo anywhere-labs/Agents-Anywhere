@@ -12,6 +12,7 @@ from aa_control.core import chat_models as m
 from aa_control.core.chat_rules import check_request
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.schema import chat_events as E
+from aa_control.infra.db.schema import chat_participants as P
 from aa_control.infra.db.schema import chat_read_cursors as C
 from aa_control.infra.db.schema import chat_rooms as R
 
@@ -91,16 +92,66 @@ class Events:
         items = [decode(r) for r in rows[:limit]]
         return (items if after is not None else items[::-1], len(rows) > limit)
 
+    async def context(self, rid, after, before):
+        # Separate budgets: a burst of notices or approvals must not displace messages.
+        events = []
+        for kind in ("message", "notice"):
+            q = (
+                select(E)
+                .where(E.c.room_id == rid, E.c.kind == kind, E.c.seq > after, E.c.seq < before)
+                .order_by(E.c.seq.desc())
+                .limit(12)
+            )
+            events.extend(decode(row) for row in await self.c.execute(q))
+        return sorted(events, key=lambda e: e.seq)
+
     async def pending(self, pid):
         q = select(E).where(E.c.source_participant_id == pid, E.c.interaction_state == "pending")
         return [decode(r) for r in (await self.c.execute(q))]
 
-    async def count_pending(self, rid):
-        return await self.c.scalar(
-            select(func.count())
-            .select_from(E)
-            .where(E.c.room_id == rid, E.c.interaction_state == "pending")
+    async def summary_data(self, rooms, uid):
+        # A bounded number of queries regardless of the number of rooms.
+        ids = [room.id for room in rooms]
+        counts = (
+            select(
+                P.c.room_id,
+                func.count(),
+                func.count().filter(P.c.kind == "agent", P.c.activity.in_(["running", "waiting"])),
+            )
+            .where(P.c.room_id.in_(ids), P.c.removed_at.is_(None))
+            .group_by(P.c.room_id)
         )
+        members = {rid: (total, active) for rid, total, active in await self.c.execute(counts)}
+        pending = (
+            select(E.c.room_id, func.count())
+            .where(E.c.room_id.in_(ids), E.c.interaction_state == "pending")
+            .group_by(E.c.room_id)
+        )
+        approvals = dict((await self.c.execute(pending)).all())
+        latest = (
+            select(E, R.c.id.label("rid"), C.c.last_read_seq, C.c.updated_at)
+            .select_from(R)
+            .outerjoin(E, (E.c.room_id == R.c.id) & (E.c.seq == R.c.next_seq - 1))
+            .outerjoin(C, (C.c.room_id == R.c.id) & (C.c.user_id == uid))
+            .where(R.c.id.in_(ids))
+        )
+        rows = {row.rid: row for row in await self.c.execute(latest)}
+        for room in rooms:
+            if (row := rows.get(room.id)) is None or room.id not in members:
+                continue
+            cursor = m.ReadCursor(
+                room_id=room.id,
+                user_id=uid,
+                last_read_seq=row.last_read_seq or 0,
+                updated_at=row.updated_at or utc_now_iso(),
+            )
+            yield (
+                room,
+                cursor,
+                decode(row) if row.id else None,
+                *members[room.id],
+                approvals.get(room.id, 0),
+            )
 
     async def interaction(self, event, state):
         ix = event.interaction

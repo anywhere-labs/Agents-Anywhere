@@ -31,6 +31,8 @@ class ChatAAP:
         except MeshCallError as exc:
             details = exc.details if isinstance(exc.details, dict) else {}
             code = details.get("aap_code") or details.get("reason") or exc.code
+            if code == "unimplemented" or (method == "get_session" and code == "mcp_forbidden"):
+                code = "method_not_found"
             if code in ("instance_offline", "instance_unknown", "no_instances"):
                 code = "offline"
             if code not in (

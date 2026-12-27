@@ -317,6 +317,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
             created_at: "2026-12-27T10:00:00Z",
             message: {
               sender_participant_id: "pt_alice",
+              sender_display_name: "前端",
               sender_kind: "human",
               parts: [
                 { type: "text", text: { text: "Please check build " } },
@@ -492,11 +493,11 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   const lastReadCall = [...toolCalls].reverse().find((c) => c.name === "read_group_messages");
   assert.deepEqual(lastReadCall?.args, { room_id: room1Id, after_seq: 9, limit: 25 });
   // Participant IDs resolved via `list_group_members` (never "unknown:")
-  assert.match(readIo.out(), /@alice \(Alice\):/);
+  assert.match(readIo.out(), /@alice \(前端\):/);
   assert.match(readIo.out(), /@coder \(Codex Mac\):/);
   assert.doesNotMatch(readIo.out(), /\bunknown:/);
   // Real `TextPartPayload`, `MentionPartPayload`, `ResourceRefPartPayload`, and `AttachmentPartPayload` rendered cleanly
-  assert.match(readIo.out(), /Please check build @Codex Mac \[file: \/repo\/src\/app\.ts @ MacBook\] \[attachment: build\.log \(drive:\/Logs\/build\.log\)\]/);
+  assert.match(readIo.out(), /Please check build @coder \(Codex Mac\) \[file: \/repo\/src\/app\.ts @ MacBook\] \[attachment: build\.log \(drive:\/Logs\/build\.log\)\]/);
   assert.match(readIo.out(), /Inspecting \[session: Release Triage @ MacBook\] \[attachment: \/tmp\/trace\.json\]/);
   assert.match(readIo.out(), /\[private_chat\] Alice chatted privately with @coder/);
   assert.match(readIo.out(), /\[approval:pending\] Run deploy script/);
@@ -507,7 +508,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   failListMembers = true;
   const readFallbackIo = createMemoryIo();
   assert.equal(await runOrchesCli([...baseArgs, "group", "read", "g1"], readFallbackIo), 0, readFallbackIo.err());
-  assert.match(readFallbackIo.out(), /pt_alice \(human\):/);
+  assert.match(readFallbackIo.out(), /前端:/);
   assert.match(readFallbackIo.out(), /deliveries: pt_coder=delivered/);
   assert.doesNotMatch(readFallbackIo.out(), /\bunknown:/);
   failListMembers = false;
@@ -820,7 +821,7 @@ test("ChatActivityReporter: tracked sync, zero-RPC untracked, chat_msg_ instant 
 // 3. `DeviceGate` `aa-via="chat"` precision allowlist + Hub idle-sleep wake
 // ---------------------------------------------------------------------------
 
-test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in normal mode (even when allowCloudMcp=false) and rejects 100% in encrypted mode", async (t) => {
+test("DeviceGate allows strictly 5 aap.v1.Sessions methods for aa-via=chat in normal mode (even when allowCloudMcp=false) and rejects 100% in encrypted mode", async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "aa-gate-chat-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -830,8 +831,8 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
   t.after(() => gate.dispose());
   const interceptor = gate.createRemoteInterceptor();
 
-  // Normal mode + allowCloudMcp=false: 4 minimal Sessions methods ALLOWED with aa-via="chat"
-  for (const method of ["get_session", "send", "interrupt", "interact"]) {
+  // Normal mode + allowCloudMcp=false: 5 transition Sessions methods ALLOWED with aa-via="chat"
+  for (const method of ["get_session", "get_snapshot", "send", "interrupt", "interact"]) {
     const res = await interceptor(
       makeMockCtx({
         service: AAP_MESHCALL_SESSIONS_SERVICE,
@@ -856,7 +857,6 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
   // Normal mode + allowCloudMcp=false: non-allowlisted Sessions methods & ALL other services REJECTED!
   const forbiddenCases: Array<[string, string]> = [
     [AAP_MESHCALL_SESSIONS_SERVICE, "create"],
-    [AAP_MESHCALL_SESSIONS_SERVICE, "get_snapshot"],
     [AAP_MESHCALL_SESSIONS_SERVICE, "get_timeline"],
     [AAP_MESHCALL_SESSIONS_SERVICE, "fork"],
     ["aa.v3.Terminals", "exec_command"],
@@ -953,12 +953,12 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
     );
   }
 
-  // Encrypted mode: 100% rejected for ALL 4 methods with e2e_peer_required!
+  // Encrypted mode: 100% rejected for all 5 methods with e2e_peer_required!
   stateDb.upsertProfileBinding("prof-chat-1", "https://alpha.agents-anywhere.test", "usr_alice", {
     ...existing,
     mode: "encrypted",
   });
-  for (const method of ["get_session", "send", "interrupt", "interact"]) {
+  for (const method of ["get_session", "get_snapshot", "send", "interrupt", "interact"]) {
     await assert.rejects(
       interceptor(
         makeMockCtx({

@@ -401,6 +401,12 @@ function appendPartToken(chunks: string[], token: string, ensureSpaceBefore: boo
   chunks.push(token);
 }
 
+function memberLabel(handle?: string, name?: string): string {
+  if (!handle) return name || "";
+  const alias = `@${handle}`;
+  return name && name !== handle && name !== alias ? `${alias} (${name})` : alias;
+}
+
 function renderMessageParts(partsRaw: unknown): string {
   if (!Array.isArray(partsRaw)) return "";
   const chunks: string[] = [];
@@ -414,9 +420,9 @@ function renderMessageParts(partsRaw: unknown): string {
       }
     } else if (type === "mention") {
       const m = asRecord(p.mention);
-      const h = firstNonEmptyString(m.display_name,m.handle);
+      const h = memberLabel(firstNonEmptyString(m.handle), firstNonEmptyString(m.display_name));
       if (h) {
-        appendPartToken(chunks, `@${h}`, true);
+        appendPartToken(chunks, h, true);
       }
     } else if (type === "resource_ref") {
       const r = asRecord(p.resource_ref);
@@ -469,34 +475,13 @@ function formatMessageSender(
   msg: Record<string, unknown>,
   membersById: ReadonlyMap<string, GroupMemberSummary>,
 ): string {
-  if (firstNonEmptyString(msg.sender_display_name)) return String(msg.sender_display_name);
   const pid = firstNonEmptyString(msg.sender_participant_id);
   const senderKind = firstNonEmptyString(msg.sender_kind);
   const member = pid ? membersById.get(pid) : undefined;
-  if (member) {
-    const handle = member.handle ? `@${member.handle}` : member.displayName || member.id;
-    if (
-      member.displayName &&
-      member.handle &&
-      member.displayName !== member.handle &&
-      `@${member.displayName}` !== handle
-    ) {
-      return `${handle} (${member.displayName})`;
-    }
-    return handle;
-  }
-
-  // Backward-compatible fallback if a payload embeds `msg.sender`.
-  const legacySender = asRecord(msg.sender);
-  const legacyHandle = firstNonEmptyString(legacySender.handle);
-  const legacyDisplayName = firstNonEmptyString(legacySender.display_name);
-  if (legacyHandle) {
-    const formatted = `@${legacyHandle}`;
-    return legacyDisplayName && `@${legacyDisplayName}` !== formatted
-      ? `${formatted} (${legacyDisplayName})`
-      : formatted;
-  }
-  if (legacyDisplayName) return legacyDisplayName;
+  const legacy = asRecord(msg.sender);
+  const handle = member?.handle || firstNonEmptyString(legacy.handle);
+  const name = firstNonEmptyString(msg.sender_display_name, member?.displayName, legacy.display_name);
+  if (handle || name) return memberLabel(handle, name);
 
   if (pid) return senderKind ? `${pid} (${senderKind})` : pid;
   return senderKind ?? "member";
@@ -567,7 +552,7 @@ function formatGroupMessages(
     } else if (kind === "notice") {
       const n = asRecord(ev.notice);
       const actor = String(n.actor_display_name ?? n.actor_user_id ?? "someone");
-      const targetHandle = String(n.target_handle ?? n.target_display_name ?? "agent");
+      const targetHandle = firstNonEmptyString(n.target_handle) || "agent";
       lines.push(
         `${paint.dim(`${seq} [${ts}]`, style)} ${paint.yellow("[private_chat]", style)} ${actor} chatted privately with @${targetHandle}`,
       );
