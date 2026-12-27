@@ -111,27 +111,6 @@ describe("SSOT nav-links contract (contracts/aa-v3/nav-links.json)", () => {
     })
   })
 
-  it("parses aa://groups/<roomId> and /groups/<roomId> while rejecting /groups/accept", () => {
-    const fromScheme = parseAppNavLink("aa://groups/rm_arch_9")
-    expect(fromScheme).toEqual({ kind: "group", roomId: "rm_arch_9" })
-    // Markdown-safe canonical encoding percent-encodes `_` as `%5F` and round-trips losslessly.
-    expect(canonicalAppNavUrl(fromScheme!)).toBe("aa://groups/rm%5Farch%5F9")
-    expect(parseAppNavLink(canonicalAppNavUrl(fromScheme!))).toEqual(fromScheme)
-    expect(appNavRouteToWebHref(fromScheme!)).toBe("/groups/rm%5Farch%5F9")
-
-    const dashed = parseAppNavLink("aa://groups/rm-arch-9")
-    expect(dashed).toEqual({ kind: "group", roomId: "rm-arch-9" })
-    expect(canonicalAppNavUrl(dashed!)).toBe("aa://groups/rm-arch-9")
-    expect(appNavRouteToWebHref(dashed!)).toBe("/groups/rm-arch-9")
-
-    const fromPath = parseAppNavLink("/groups/rm_arch_9")
-    expect(fromPath).toEqual({ kind: "group", roomId: "rm_arch_9" })
-
-    expect(parseAppNavLink("aa://groups/accept")).toBeNull()
-    expect(parseAppNavLink("/groups/accept")).toBeNull()
-    expect(parseAppNavLink("/groups/accept?token=secret")).toBeNull()
-  })
-
   it("finds bare aa:// URLs in CJK/English prose without linkifying bare slash prose or invalid routes", () => {
     const text =
       "请查看（aa://sessions/mac/codex%3A123），或打开 <aa://devices/mac?tab=previews>；不要误链 /settings 或 fooaa://orches 或 aa://admin。"

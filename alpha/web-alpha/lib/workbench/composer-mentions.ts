@@ -2,7 +2,7 @@
 // Framework-free so editor serialization, draft storage, trigger detection, and prompt compilation
 // can be tested and reused cleanly across Web, Desktop, and future clients.
 
-export type MentionKind = "group_member" | "session" | "project" | "agent" | "device" | "file"
+export type MentionKind = "session" | "project" | "agent" | "device" | "file"
 
 export interface MentionBase {
   kind: MentionKind
@@ -15,19 +15,6 @@ export interface MentionBase {
   /** Semantic palette id (`DEVICE_COLOR_PALETTE`) for matching the sidebar device color dot. */
   deviceColor?: string | null
   deviceEncrypted?: boolean
-}
-
-export interface GroupMemberMention extends MentionBase {
-  kind: "group_member"
-  roomId: string
-  roomTitle: string
-  participantId: string
-  handle: string
-  memberKind: "human" | "agent" | "system"
-  sessionId?: string
-  agent?: string
-  agentName?: string
-  cwd?: string
 }
 
 export interface SessionMention extends MentionBase {
@@ -62,7 +49,6 @@ export interface FileMention extends MentionBase {
 }
 
 export type ComposerMention =
-  | GroupMemberMention
   | SessionMention
   | ProjectMention
   | AgentMention
@@ -82,36 +68,11 @@ export interface AtTriggerMatch {
   query: string
 }
 
-export interface ComposerGroupMemberInfo {
-  participantId: string
-  handle: string
-  displayName: string
-  kind: "human" | "agent" | "system"
-  isLeader?: boolean
-  deviceId: string
-  deviceName: string
-  deviceColor?: string | null
-  sessionId?: string
-  agent?: string
-  agentName?: string
-  cwd?: string
-}
-
-export interface ComposerGroupContext {
-  roomId: string
-  roomTitle: string
-  selfParticipantId: string
-  selfHandle: string
-  members: ComposerGroupMemberInfo[]
-}
-
 export interface CompilePromptContext {
   /** Device id of the current conversation (used to highlight direct local access vs cross-device `orches`). */
   currentDeviceId?: string | null
   /** True when compiling for the built-in Orches web assistant (uses direct MCP tools instead of `orches` CLI). */
   isOrchesAssistant?: boolean
-  /** Active group room membership for the current 1v1 session (switches peer mentions to `orches group post`). */
-  groupContext?: ComposerGroupContext | null
   /** Preferred locale for the compiled prompt wording. */
   locale?: "zh-CN" | "en"
 }
@@ -128,8 +89,6 @@ export interface ParsedCompiledPrompt {
 /** Human-readable tooltip shared by both the live composer editor and sent message pills. */
 export function mentionTooltip(mention: ComposerMention): string {
   switch (mention.kind) {
-    case "group_member":
-      return `@${mention.handle} · ${mention.roomTitle}${mention.agentName ? ` · ${mention.agentName}` : ""}`
     case "session":
       return `${mention.label} · ${mention.agentName} · ${mention.deviceName}`
     case "project":
@@ -145,7 +104,7 @@ export function mentionTooltip(mention: ComposerMention): string {
 
 const DRAFT_ENVELOPE_PREFIX = '{"__aaComposerDraft":1,'
 
-const VALID_KINDS = new Set<string>(["group_member", "session", "project", "agent", "device", "file"])
+const VALID_KINDS = new Set<string>(["session", "project", "agent", "device", "file"])
 
 /** Merge adjacent text segments and strip empty text nodes. */
 export function normalizeSegments(segments: readonly ComposerSegment[]): ComposerSegment[] {
@@ -266,14 +225,6 @@ function isValidMention(value: unknown): value is ComposerMention {
     return false
   }
   switch (m.kind) {
-    case "group_member":
-      return (
-        typeof m.roomId === "string" &&
-        typeof m.roomTitle === "string" &&
-        typeof m.participantId === "string" &&
-        typeof m.handle === "string" &&
-        (m.memberKind === "human" || m.memberKind === "agent" || m.memberKind === "system")
-      )
     case "session":
       return typeof m.sessionId === "string" && typeof m.agent === "string" && typeof m.agentName === "string"
     case "project":
@@ -400,8 +351,6 @@ function unescapeXml(value: string): string {
 
 function canonicalMentionKey(mention: ComposerMention): string {
   switch (mention.kind) {
-    case "group_member":
-      return `group_member:${mention.roomId}:${mention.participantId}`
     case "session":
       return `session:${mention.deviceId}:${mention.sessionId}`
     case "project":
@@ -415,38 +364,6 @@ function canonicalMentionKey(mention: ComposerMention): string {
   }
 }
 
-function resolveSameGroupPeer(
-  mention: ComposerMention,
-  groupContext: ComposerGroupContext | null | undefined
-): { roomId: string; roomTitle: string; selfHandle: string; targetHandle: string; participantId?: string; memberKind?: "human" | "agent" | "system" } | null {
-  if (mention.kind === "group_member") {
-    return {
-      roomId: mention.roomId,
-      roomTitle: mention.roomTitle,
-      selfHandle: groupContext && groupContext.roomId === mention.roomId ? groupContext.selfHandle : "",
-      targetHandle: mention.handle,
-      participantId: mention.participantId,
-      memberKind: mention.memberKind,
-    }
-  }
-  if (mention.kind === "session" && groupContext) {
-    const peer = groupContext.members.find(
-      (m) => m.deviceId === mention.deviceId && m.sessionId === mention.sessionId
-    )
-    if (peer) {
-      return {
-        roomId: groupContext.roomId,
-        roomTitle: groupContext.roomTitle,
-        selfHandle: groupContext.selfHandle,
-        targetHandle: peer.handle,
-        participantId: peer.participantId,
-        memberKind: peer.kind,
-      }
-    }
-  }
-  return null
-}
-
 function formatRefGuidance(mention: ComposerMention, context: CompilePromptContext): string {
   const zh = context.locale !== "en"
   const sameDevice = Boolean(context.currentDeviceId && mention.deviceId === context.currentDeviceId)
@@ -455,18 +372,9 @@ function formatRefGuidance(mention: ComposerMention, context: CompilePromptConte
     ? "端到端加密设备（云端 orches MCP 不可访问；仅在本机同设备或本机显式开启回环 MCP 时可用）"
     : "End-to-end encrypted device (excluded from cloud orches MCP; only accessible locally on that device)"
 
-  const sameGroup = resolveSameGroupPeer(mention, context.groupContext)
-  if (sameGroup) {
-    const roomArg = shellArg(sameGroup.roomId)
-    const asPart = sameGroup.selfHandle ? ` --as ${shellArg(sameGroup.selfHandle)}` : ""
-    return `orches group post ${roomArg}${asPart} - <<'EOF' @${sameGroup.targetHandle} ... EOF`
-  }
-
   if (context.isOrchesAssistant) {
     if (mention.deviceEncrypted) return encryptedNote
     switch (mention.kind) {
-      case "group_member":
-        return `post_group_message (room_id=${mention.roomId}, content="@${mention.handle} ...")`
       case "session":
         return `read_session / send_message (device_id=${mention.deviceId}, session_id=${mention.sessionId})`
       case "project":
@@ -481,10 +389,6 @@ function formatRefGuidance(mention: ComposerMention, context: CompilePromptConte
   }
 
   switch (mention.kind) {
-    case "group_member": {
-      const roomArg = shellArg(mention.roomId)
-      return `orches group post ${roomArg} - <<'EOF' @${mention.handle} ... EOF`
-    }
     case "session": {
       if (mention.deviceEncrypted && !sameDevice) return encryptedNote
       const sidArg = shellArg(mention.sessionId)
@@ -524,11 +428,9 @@ function formatRefGuidance(mention: ComposerMention, context: CompilePromptConte
 }
 
 function serializeRefElement(refId: string, mention: ComposerMention, context: CompilePromptContext): string {
-  const sameGroup = resolveSameGroupPeer(mention, context.groupContext)
-  const effectiveKind: MentionKind = sameGroup ? "group_member" : mention.kind
   const attrs: Array<[string, string]> = [
     ["id", refId],
-    ["kind", effectiveKind],
+    ["kind", mention.kind],
     ["label", mention.label],
     ["device", mention.deviceId],
     ["device_name", mention.deviceName],
@@ -536,46 +438,25 @@ function serializeRefElement(refId: string, mention: ComposerMention, context: C
   if (mention.deviceColor) attrs.push(["color", mention.deviceColor])
   if (mention.deviceEncrypted) attrs.push(["encrypted", "true"])
 
-  if (sameGroup) {
-    attrs.push(
-      ["group_id", sameGroup.roomId],
-      ["group_title", sameGroup.roomTitle],
-      ["member_handle", sameGroup.targetHandle]
-    )
-    if (sameGroup.participantId) attrs.push(["participant", sameGroup.participantId])
-    if (sameGroup.memberKind) attrs.push(["member_kind", sameGroup.memberKind])
-    if (mention.kind === "group_member") {
-      if (mention.sessionId) attrs.push(["session", mention.sessionId])
-      if (mention.agent) attrs.push(["agent", mention.agent])
-      if (mention.agentName) attrs.push(["agent_name", mention.agentName])
-      if (mention.cwd) attrs.push(["cwd", mention.cwd])
-    } else if (mention.kind === "session") {
+  switch (mention.kind) {
+    case "session":
       attrs.push(["session", mention.sessionId], ["agent", mention.agent], ["agent_name", mention.agentName])
       if (mention.cwd) attrs.push(["cwd", mention.cwd])
-    }
-  } else {
-    switch (mention.kind) {
-      case "group_member":
-        break
-      case "session":
-        attrs.push(["session", mention.sessionId], ["agent", mention.agent], ["agent_name", mention.agentName])
-        if (mention.cwd) attrs.push(["cwd", mention.cwd])
-        break
-      case "project":
-        attrs.push(["cwd", mention.cwd])
-        break
-      case "agent":
-        attrs.push(["agent", mention.agentId], ["agent_name", mention.agentName])
-        break
-      case "device":
-        if (mention.platform) attrs.push(["platform", mention.platform])
-        if (mention.presence) attrs.push(["presence", mention.presence])
-        break
-      case "file":
-        attrs.push(["path", mention.path])
-        if (mention.isDir) attrs.push(["is_dir", "true"])
-        break
-    }
+      break
+    case "project":
+      attrs.push(["cwd", mention.cwd])
+      break
+    case "agent":
+      attrs.push(["agent", mention.agentId], ["agent_name", mention.agentName])
+      break
+    case "device":
+      if (mention.platform) attrs.push(["platform", mention.platform])
+      if (mention.presence) attrs.push(["presence", mention.presence])
+      break
+    case "file":
+      attrs.push(["path", mention.path])
+      if (mention.isDir) attrs.push(["is_dir", "true"])
+      break
   }
 
   const attrStr = attrs.map(([k, v]) => `${k}="${escapeXmlAttr(v)}"`).join(" ")
@@ -619,20 +500,13 @@ export function compileComposerPrompt(
 
   const trimmedBody = body.trim()
   const zh = context.locale !== "en"
-  const hasGroupPeerRef = uniqueEntries.some(({ mention }) =>
-    Boolean(resolveSameGroupPeer(mention, context.groupContext))
-  )
   const comment = context.isOrchesAssistant
     ? zh
       ? "<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下精确标识访问 -->"
       : "<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->"
-    : hasGroupPeerRef
-      ? zh
-        ? "<!-- 同群协作成员：优先通过群组沟通，让群内其他成员同步进展 -->"
-        : "<!-- Same-group teammates: prefer posting to the group room so all members stay in sync -->"
-      : zh
-        ? "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
-        : "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
+    : zh
+      ? "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
+      : "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
 
   const refLines = uniqueEntries.map(({ id, mention }) => serializeRefElement(id, mention, context))
   return `${trimmedBody}\n\n<aa-refs>\n${comment}\n${refLines.join("\n")}\n</aa-refs>`
@@ -676,30 +550,6 @@ function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; men
 
   let mention: ComposerMention
   switch (kind as MentionKind) {
-    case "group_member": {
-      if (!attrs.group_id || !attrs.member_handle) return null
-      const memberKind =
-        attrs.member_kind === "human" || attrs.member_kind === "agent" || attrs.member_kind === "system"
-          ? attrs.member_kind
-          : attrs.session
-            ? "agent"
-            : "human"
-      mention = {
-        ...base,
-        kind: "group_member",
-        key: "",
-        roomId: attrs.group_id,
-        roomTitle: attrs.group_title ?? attrs.group_id,
-        participantId: attrs.participant ?? attrs.member_handle,
-        handle: attrs.member_handle,
-        memberKind,
-        ...(attrs.session ? { sessionId: attrs.session } : {}),
-        ...(attrs.agent ? { agent: attrs.agent } : {}),
-        ...(attrs.agent_name ? { agentName: attrs.agent_name } : {}),
-        ...(attrs.cwd ? { cwd: attrs.cwd } : {}),
-      }
-      break
-    }
     case "session": {
       if (!attrs.session || !attrs.agent || !attrs.agent_name) return null
       mention = {

@@ -464,9 +464,8 @@ export interface NavExportContextMessage {
 export interface NavOpenRouteMessage {
   v: 3
   type: "nav.open_route"
-  kind: "device" | "group" | "orches" | "settings" | "help"
+  kind: "device" | "orches" | "settings" | "help"
   device_id?: string
-  room_id?: string
   tab?: string
   section?: string
   slug?: string
