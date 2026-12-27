@@ -87,7 +87,7 @@ alpha/**/.idea/
 alpha/**/.cxx/
 alpha/**/captures/
 alpha/**/*.iml
-alpha/**/Vendor/
+alpha/ios-alpha/Vendor/
 alpha/**/.build/
 alpha/**/.swiftpm/
 alpha/**/DerivedData/

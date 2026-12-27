@@ -14,16 +14,23 @@ ENV NEXT_PUBLIC_AA_CHANNEL=$NEXT_PUBLIC_AA_CHANNEL
 ENV NEXT_PUBLIC_AA_CLOUD_URL=$NEXT_PUBLIC_AA_CLOUD_URL
 ENV NEXT_PUBLIC_AA_CONTROL_URL=$NEXT_PUBLIC_AA_CONTROL_URL
 ENV YARN_NPM_REGISTRY_SERVER=$YARN_NPM_REGISTRY_SERVER
+ENV YARN_REGISTRY=$YARN_NPM_REGISTRY_SERVER
 ENV COREPACK_NPM_REGISTRY=$COREPACK_NPM_REGISTRY
 ENV NEXT_TELEMETRY_DISABLED=1
 
-COPY vendor/aap ./vendor/aap
+COPY alpha/vendor/aap ./alpha/vendor/aap
+RUN --mount=type=cache,target=/usr/local/share/.cache/yarn \
+    --mount=type=cache,target=/root/.cache/node/corepack \
+    corepack yarn --cwd alpha/vendor/aap install --non-interactive --ignore-scripts --no-lockfile \
+    && corepack yarn --cwd alpha/vendor/aap/packages/aap-ts build
+
 COPY alpha/web-alpha/package.json alpha/web-alpha/.yarnrc.yml ./alpha/web-alpha/
 
 WORKDIR /repo/alpha/web-alpha
 RUN --mount=type=cache,target=/root/.yarn/berry/cache \
     --mount=type=cache,target=/root/.cache/node/corepack \
-    yarn install --no-immutable
+    rm -f /root/.yarn/berry/cache/@anywhere-labs-aap*.zip \
+    && yarn install --no-immutable
 
 WORKDIR /repo
 COPY changelog ./changelog

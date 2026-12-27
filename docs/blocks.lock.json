@@ -5,12 +5,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/architecture.md",
         "line": 76,
-        "sha256": "9c7412eba8154d6a"
+        "sha256": "2679176e5b7284ce"
       },
       "en": {
         "file": "docs/en/architecture.md",
         "line": 76,
-        "sha256": "33d25af6240f731f"
+        "sha256": "c0bedb09b8400b03"
       }
     },
     "arch.auth-and-security": {
@@ -245,12 +245,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/development.md",
         "line": 57,
-        "sha256": "d21e226a45083b98"
+        "sha256": "6116028b04c9d2c0"
       },
       "en": {
         "file": "docs/en/development.md",
         "line": 57,
-        "sha256": "81a5cac82ea94a29"
+        "sha256": "0c281d94990ba180"
       }
     },
     "dev.toolchain": {
@@ -425,12 +425,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 22,
-        "sha256": "523d32c1e966747a"
+        "sha256": "1f2e27e09401d1e3"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 22,
-        "sha256": "3777c92bbf273588"
+        "sha256": "139ee33042e67f81"
       }
     },
     "env.connector-desktop-web": {
@@ -557,12 +557,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/protocols-and-contracts.md",
         "line": 27,
-        "sha256": "93cb0d1cba9bf500"
+        "sha256": "ddff8a643cd266e6"
       },
       "en": {
         "file": "docs/en/protocols-and-contracts.md",
         "line": 27,
-        "sha256": "3dbd2713ace6baa3"
+        "sha256": "440142d58658a595"
       }
     },
     "proto.control-rpcs": {

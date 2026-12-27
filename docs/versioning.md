@@ -34,7 +34,7 @@ node scripts/bump-v3-version.mjs --check
 
 > **独立仓库组件**：
 > - **DeepSeek Harness 桥接插件（`@agents-anywhere/dsh-agent-bridge`）** 独立发版于 [`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge)。
-> - **AAP 协议包（`@anywhere-labs/aap` / `aap-adapter-acp`）** 独立发版于 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)，通过 `scripts/sync-vendor-aap.sh` 同步到 `vendor/aap/`。
+> - **AAP 协议包（`@anywhere-labs/aap` / 官方适配器）** 独立发版于 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)，分别以独立 Git Submodule 挂载于 `vendor/aap`（Stable）与 `alpha/vendor/aap`（Alpha），由 `node scripts/build-aap.mjs` 构建。
 
 ## 独立编号的其他版本
 

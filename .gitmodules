@@ -1,0 +1,6 @@
+[submodule "vendor/aap"]
+	path = vendor/aap
+	url = https://github.com/anywhere-labs/anywhere-agent-protocol.git
+[submodule "alpha/vendor/aap"]
+	path = alpha/vendor/aap
+	url = https://github.com/anywhere-labs/anywhere-agent-protocol.git

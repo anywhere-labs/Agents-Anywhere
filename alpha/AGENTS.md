@@ -40,6 +40,7 @@
 | `alpha/android-alpha/` | `android-v3/` | `channel.properties` |
 | `alpha/codex-bridge-alpha/` | `codex-bridge/` | （无） |
 | `alpha/contracts/` | `contracts/` | （无） |
+| `alpha/vendor/aap/` | `vendor/aap/`（独立 Submodule） | 各自独立锁 `anywhere-agent-protocol` commit SHA（绝不跨目录拷贝；由 `node scripts/build-aap.mjs alpha` 构建） |
 | `alpha/docker/` | （Alpha 独占） | 面向 `alpha.agents-anywhere.com` 的 Compose / Caddy / 部署脚本 |
 | `alpha/.alpha-sync-manifest.json` | （Alpha 独占） | 三方合并基线清单（仅由 `scripts/alpha-sync.mjs` 维护） |
 
@@ -93,8 +94,9 @@ node scripts/alpha-dev.mjs ios [simulator-id] # 构建并安装 com.agentsanywhe
   node scripts/alpha-sync.mjs check
   node --test scripts/alpha-sync.test.mjs
   ```
-- **Connector Alpha**（含唯一 TS Orches CLI）：
+- **Connector Alpha**（含唯一 TS Orches CLI；先确保 `alpha/vendor/aap` Submodule 已初始化并构建）：
   ```bash
+  node scripts/build-aap.mjs alpha
   cd alpha/connector-alpha && corepack yarn install && corepack yarn check && corepack yarn build
   ```
 - **Desktop Alpha**（需先在 `alpha/connector-alpha` 执行 `corepack yarn build`）：

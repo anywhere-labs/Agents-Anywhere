@@ -88,11 +88,12 @@ function createFixtureRepo(t) {
         name: "@anywhere-labs/aa-connector-v3",
         version: "3.0.0-beta.11",
         dependencies: {
-          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+          "@anywhere-labs/aap": "file:../vendor/aap/packages/aap-ts",
+          "@anywhere-labs/aap-adapter-acp": "file:../vendor/aap/adapters/acp",
           meshcall: "^0.5.2",
         },
         resolutions: {
-          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+          "@anywhere-labs/aap": "file:../vendor/aap/packages/aap-ts",
         },
       },
       null,
@@ -157,7 +158,7 @@ function createFixtureRepo(t) {
         name: "@anywhere-labs/web-v3",
         version: "3.0.0-beta.11",
         dependencies: {
-          "@anywhere-labs/aap": "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz",
+          "@anywhere-labs/aap": "file:../vendor/aap/packages/aap-ts",
           react: "19.3.0",
         },
       },
@@ -306,6 +307,21 @@ function createFixtureRepo(t) {
   // 9. contracts
   writeFile(dir, "contracts/aa-v3/sas-vectors.json", '{"version":1}\n');
 
+  // 10. dual AAP git submodules declaration
+  writeFile(
+    dir,
+    ".gitmodules",
+    [
+      '[submodule "vendor/aap"]',
+      "\tpath = vendor/aap",
+      "\turl = https://github.com/anywhere-labs/anywhere-agent-protocol.git",
+      '[submodule "alpha/vendor/aap"]',
+      "\tpath = alpha/vendor/aap",
+      "\turl = https://github.com/anywhere-labs/anywhere-agent-protocol.git",
+      "",
+    ].join("\n"),
+  );
+
   git(dir, ["add", "."]);
   git(dir, ["commit", "-m", "initial stable fixture"]);
   return dir;
@@ -388,15 +404,16 @@ test("bootstrap creates complete alpha mirror, applies all Alpha identity overla
 
   // Verify EVERY Alpha identity overlay
   assert.match(readFile(dir, "alpha/connector-alpha/src/common/channel.ts"), /DEFAULT_APP_CHANNEL[^=]*=\s*"alpha"/);
-  assert.match(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
-  assert.doesNotMatch(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/vendor\/aap\//);
+  assert.match(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/vendor\/aap\/packages\/aap-ts/);
+  assert.doesNotMatch(readFile(dir, "alpha/connector-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
   assert.match(readFile(dir, "alpha/server-alpha/aa_control/core/channel.py"), /DEFAULT_SERVER_CHANNEL[^=]*=\s*"alpha"/);
 
   const webCh = readFile(dir, "alpha/web-alpha/lib/channel.ts");
   assert.match(webCh, /DEFAULT_WEB_CHANNEL[^=]*=\s*"alpha"/);
   assert.match(webCh, /DEFAULT_CLOUD_SERVER_URL[^=]*=\s*"https:\/\/alpha\.agents-anywhere\.com\/api\/control"/);
   assert.match(webCh, /DEFAULT_DESKTOP_DEEP_LINK_SCHEME[^=]*=\s*"dev\.agentsanywhere\.desktop\.v3\.alpha"/);
-  assert.match(readFile(dir, "alpha/web-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
+  assert.match(readFile(dir, "alpha/web-alpha/package.json"), /file:\.\.\/vendor\/aap\/packages\/aap-ts/);
+  assert.doesNotMatch(readFile(dir, "alpha/web-alpha/package.json"), /file:\.\.\/\.\.\/vendor\/aap\//);
 
   assert.match(readFile(dir, "alpha/desktop-alpha/src/main/channel.ts"), /DEFAULT_DESKTOP_CHANNEL[^=]*=\s*"alpha"/);
   const dskPkg = JSON.parse(readFile(dir, "alpha/desktop-alpha/package.json"));
@@ -683,7 +700,7 @@ test("connector/package.json dependency changes skip by default with hint and sa
   assert.match(defaultPromote.skippedProtected[0].message, /--allow-deps/);
   assert.equal(JSON.parse(readFile(dir, "connector-v3/package.json")).dependencies.zod, undefined);
 
-  // With --allow-deps: zod promoted cleanly while Stable keeps `file:../vendor/aap/`!
+  // With --allow-deps: zod promoted cleanly while Stable keeps channel-local `file:../vendor/aap/packages/aap-ts`!
   const depsPromote = promoteAlpha({ repoRoot: dir, modules: ["connector"], allowDeps: true });
   assert.equal(depsPromote.conflicts.length, 0);
   assert.equal(depsPromote.fastForwarded.length, 1);
@@ -691,7 +708,7 @@ test("connector/package.json dependency changes skip by default with hint and sa
   const stablePkgRaw = readFile(dir, "connector-v3/package.json");
   const stablePkg = JSON.parse(stablePkgRaw);
   assert.equal(stablePkg.dependencies.zod, "^4.0.0");
-  assert.equal(stablePkg.dependencies["@anywhere-labs/aap"], "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz");
+  assert.equal(stablePkg.dependencies["@anywhere-labs/aap"], "file:../vendor/aap/packages/aap-ts");
   assert.doesNotMatch(stablePkgRaw, /file:\.\.\/\.\.\/vendor\/aap\//);
   assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
 });
@@ -801,9 +818,77 @@ test("pull --allow-deps syncs Stable web/package.json dependency changes while k
   const alphaPkgRaw = readFile(dir, "alpha/web-alpha/package.json");
   const alphaPkg = JSON.parse(alphaPkgRaw);
   assert.equal(alphaPkg.dependencies.clsx, "^2.1.1");
-  assert.equal(alphaPkg.dependencies["@anywhere-labs/aap"], "file:../../vendor/aap/anywhere-labs-aap-0.1.0.tgz");
-  assert.doesNotMatch(alphaPkgRaw, /file:\.\.\/vendor\/aap\//);
+  assert.equal(alphaPkg.dependencies["@anywhere-labs/aap"], "file:../vendor/aap/packages/aap-ts");
+  assert.doesNotMatch(alphaPkgRaw, /file:\.\.\/\.\.\/vendor\/aap\//);
   assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("dual AAP submodules guard: rejects legacy tgz/../../vendor paths, validates .gitmodules, never clobbers alpha/vendor/aap, and warns on gitlink drift", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+
+  // 1. Legacy .tgz or ../../vendor/aap/ in either Stable or Alpha fails checkIdentities
+  const origAlphaConnPkg = readFile(dir, "alpha/connector-alpha/package.json");
+  writeFile(
+    dir,
+    "alpha/connector-alpha/package.json",
+    origAlphaConnPkg.replace("file:../vendor/aap/packages/aap-ts", "file:../../vendor/aap/packages/aap-ts"),
+  );
+  const crossChannelLeak = checkIdentities({ repoRoot: dir });
+  assert.equal(crossChannelLeak.ok, false);
+  assert.ok(crossChannelLeak.errors.some((e) => e.includes("file:../../vendor/aap/")));
+
+  writeFile(
+    dir,
+    "alpha/connector-alpha/package.json",
+    origAlphaConnPkg.replace("file:../vendor/aap/packages/aap-ts", "file:../vendor/aap/anywhere-labs-aap-0.1.0.tgz"),
+  );
+  const tgzLeak = checkIdentities({ repoRoot: dir });
+  assert.equal(tgzLeak.ok, false);
+  assert.ok(tgzLeak.errors.some((e) => e.includes("legacy tarball")));
+  writeFile(dir, "alpha/connector-alpha/package.json", origAlphaConnPkg);
+
+  // 2. Missing alpha/vendor/aap entry in .gitmodules fails checkIdentities
+  const origGitmodules = readFile(dir, ".gitmodules");
+  writeFile(
+    dir,
+    ".gitmodules",
+    '[submodule "vendor/aap"]\n\tpath = vendor/aap\n\turl = https://github.com/anywhere-labs/anywhere-agent-protocol.git\n',
+  );
+  const missingAlphaSub = checkIdentities({ repoRoot: dir });
+  assert.equal(missingAlphaSub.ok, false);
+  assert.ok(missingAlphaSub.errors.some((e) => e.includes("alpha/vendor/aap")));
+  writeFile(dir, ".gitmodules", origGitmodules);
+
+  // 3. Register real 160000 gitlinks at different commits and place sentinel files in alpha/vendor/aap
+  const shaStable = "1111111111111111111111111111111111111111";
+  const shaAlpha = "2222222222222222222222222222222222222222";
+  git(dir, ["update-index", "--add", "--cacheinfo", `160000,${shaStable},vendor/aap`]);
+  git(dir, ["update-index", "--add", "--cacheinfo", `160000,${shaAlpha},alpha/vendor/aap`]);
+  writeFile(dir, "vendor/aap/sentinel.txt", "stable-aap\n");
+  writeFile(dir, "alpha/vendor/aap/sentinel.txt", "alpha-aap\n");
+  assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+
+  // bootstrap --force, pull, and promote MUST NEVER overwrite alpha/vendor/aap or vendor/aap
+  const promoted = promoteAlpha({ repoRoot: dir, modules: ["connector"], allowDeps: true });
+  assert.equal(readFile(dir, "vendor/aap/sentinel.txt"), "stable-aap\n");
+  assert.equal(readFile(dir, "alpha/vendor/aap/sentinel.txt"), "alpha-aap\n");
+  assert.ok(
+    promoted.skippedProtected.some(
+      (entry) =>
+        entry.reason === "submodule-gitlink-drift" &&
+        entry.message.includes("22222222") &&
+        entry.message.includes("11111111"),
+    ),
+    "promote should surface a clear gitlink drift reminder without overwriting vendor/aap",
+  );
+
+  const pulled = pullStable({ repoRoot: dir, modules: ["connector"] });
+  assert.equal(readFile(dir, "alpha/vendor/aap/sentinel.txt"), "alpha-aap\n");
+  assert.ok(
+    pulled.skippedProtected.some((entry) => entry.reason === "submodule-gitlink-drift"),
+    "pull should also surface a gitlink drift reminder",
+  );
 });
 
 test("promote reports binary-conflict with exit code 2 without corrupting Stable or updating manifest", (t) => {
@@ -1031,6 +1116,54 @@ test("CI and Alpha CI path filters select codex-bridge, android-core, and Alpha 
     alphaMaterialized,
   );
   assert.equal(alphaStableBridge.codex_bridge_alpha, "false");
+
+  // Dual AAP submodules trigger strictly per channel (git diff emits path without trailing slash!)
+  const ciStableSubmodule = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["vendor/aap"]);
+  assert.equal(ciStableSubmodule.connector_v3, "true");
+  assert.equal(ciStableSubmodule.web_v3, "true");
+  assert.equal(ciStableSubmodule.desktop_v3, "true");
+  assert.equal(ciStableSubmodule.server_v3, "false");
+
+  const ciAlphaSubmodule = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["alpha/vendor/aap"]);
+  assert.equal(ciAlphaSubmodule.connector_v3, "false");
+  assert.equal(ciAlphaSubmodule.web_v3, "false");
+  assert.equal(ciAlphaSubmodule.desktop_v3, "false");
+
+  const alphaAlphaSubmodule = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["alpha/vendor/aap"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaAlphaSubmodule.connector_alpha, "true");
+  assert.equal(alphaAlphaSubmodule.web_alpha, "true");
+  assert.equal(alphaAlphaSubmodule.desktop_alpha, "true");
+  assert.equal(alphaAlphaSubmodule.server_alpha, "false");
+
+  const alphaStableSubmodule = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["vendor/aap"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaStableSubmodule.connector_alpha, "false");
+  assert.equal(alphaStableSubmodule.web_alpha, "false");
+  assert.equal(alphaStableSubmodule.desktop_alpha, "false");
+
+  const ciBuildAap = runWorkflowPathSelector(t, ".github/workflows/ci.yml", ["scripts/build-aap.mjs"]);
+  assert.equal(ciBuildAap.connector_v3, "true");
+  assert.equal(ciBuildAap.web_v3, "true");
+  assert.equal(ciBuildAap.desktop_v3, "true");
+
+  const alphaBuildAap = runWorkflowPathSelector(
+    t,
+    ".github/workflows/alpha-ci.yml",
+    ["scripts/build-aap.mjs"],
+    alphaMaterialized,
+  );
+  assert.equal(alphaBuildAap.connector_alpha, "true");
+  assert.equal(alphaBuildAap.web_alpha, "true");
+  assert.equal(alphaBuildAap.desktop_alpha, "true");
 
   // Confirm both workflows define Go vet + race test jobs bound to their bridge directory
   const ciYml = extractWorkflowPathsScript(".github/workflows/ci.yml").yml;

@@ -32,7 +32,7 @@
 | `android-v3/` | 原生 Kotlin / Jetpack Compose 液态玻璃客户端（Android 10+ / `:core`） | [android-v3/README.md](../../android-v3/README.md) · [AGENTS.md](../../android-v3/AGENTS.md) |
 | `orches-cli/` | 零依赖原生 Go 编排 CLI（毫秒级回环快路径、短句柄、幂等发送） | [orches-cli/README.md](../../orches-cli/README.md) · [AGENTS.md](../../orches-cli/AGENTS.md) |
 | `contracts/aa-v3/` | 6 份跨端共享 SSOT 契约与确定性测试向量 | [contracts/aa-v3/README.md](../../contracts/aa-v3/README.md) |
-| `vendor/aap/` | 打包后的 6 个上游 AAP / 适配器 tarball（源码见 `anywhere-agent-protocol`） | [vendor/aap/README.md](../../vendor/aap/README.md) |
+| `vendor/aap/` & `alpha/vendor/aap/` | Stable 与 Alpha 各自独立锁定的上游 AAP / 适配器 Git Submodule（由 `scripts/build-aap.mjs` 构建） | [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) |
 | 独立仓库 | 开源统一 Agent 协议 / DeepSeek Harness 桥接插件 | [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) · [`dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge) |
 <!-- /aa:block -->
 

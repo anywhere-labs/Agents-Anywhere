@@ -19,13 +19,32 @@ runs:
     - name: Enable Corepack
       shell: bash
       run: corepack enable
+    - name: Build channel AAP submodule (when required)
+      shell: bash
+      run: node scripts/build-aap.mjs --for-project "${{ inputs.project }}"
+    - name: Resolve AAP submodule HEAD for Yarn cache key
+      id: aap-rev
+      shell: bash
+      run: |
+        proj="${{ inputs.project }}"
+        sub=""
+        case "$proj" in
+          connector-v3|desktop-v3|web-v3) sub="vendor/aap" ;;
+          alpha/connector-alpha|alpha/desktop-alpha|alpha/web-alpha) sub="alpha/vendor/aap" ;;
+        esac
+        if [[ -n "$sub" && -d "$sub" ]]; then
+          rev="$(git -C "$sub" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+        else
+          rev="none"
+        fi
+        echo "sha=$rev" >> "$GITHUB_OUTPUT"
     - name: Restore Yarn downloads
       uses: actions/cache@v5
       with:
         path: ${{ runner.temp }}/yarn-cache/${{ inputs.project }}
-        key: yarn-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-${{ inputs.project }}-${{ hashFiles(format('{0}/package.json', inputs.project), format('{0}/*/package.json', inputs.project), format('{0}/.yarnrc.yml', inputs.project)) }}
+        key: yarn-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-${{ inputs.project }}-${{ steps.aap-rev.outputs.sha }}-${{ hashFiles(format('{0}/package.json', inputs.project), format('{0}/*/package.json', inputs.project), format('{0}/.yarnrc.yml', inputs.project)) }}
         restore-keys: |
-          yarn-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-${{ inputs.project }}-
+          yarn-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.node-version }}-${{ inputs.project }}-
     - name: Install dependencies from current manifests
       shell: bash
       working-directory: ${{ inputs.project }}
@@ -33,5 +52,8 @@ runs:
         YARN_ENABLE_GLOBAL_CACHE: "false"
         YARN_CACHE_FOLDER: ${{ runner.temp }}/yarn-cache/${{ inputs.project }}
         YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
-      # Always resolve/install, even on a cache hit: there is no committed lockfile.
-      run: corepack yarn install
+      # Always resolve/install, even on a cache hit: there is no committed lockfile, and local
+      # file:../vendor/aap snapshots must always be repacked from the freshly built submodule dist/.
+      run: |
+        rm -f "${YARN_CACHE_FOLDER}"/@anywhere-labs-aap*.zip
+        corepack yarn install

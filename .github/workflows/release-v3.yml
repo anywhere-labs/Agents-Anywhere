@@ -273,6 +273,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
 
       - name: Set up Go (for native Orches CLI binary)
         uses: actions/setup-go@v5
@@ -372,6 +374,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -560,6 +564,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
 
       - name: Compute lowercase GHCR image name and Docker Hub login availability
         id: meta
@@ -725,6 +731,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          submodules: true
 
       - name: Set up Go (for native Orches CLI binary)
         uses: actions/setup-go@v5

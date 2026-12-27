@@ -3,8 +3,8 @@
  * Stage a clean, self-contained npm package (`anywhere-cli`) into `connector-v3/dist-npm/`.
  *
  * Why a staging bundle instead of publishing `connector-v3/` directly:
- * - In the monorepo, `@anywhere-labs/aap*` are vendored tarballs (`file:../vendor/aap/*.tgz`) that are not
- *   on the public npm registry yet.
+ * - In the monorepo, `@anywhere-labs/aap*` come from the local Git Submodule (`file:../vendor/aap/...`)
+ *   which is not on the public npm registry yet.
  * - Bundling `connector-v3` + vendored AAP pure-JS code with esbuild while keeping real public npm packages
  *   (`meshcall`, `@anthropic-ai/claude-agent-sdk`, `zod`, `ws`, and optional `@lydell/node-pty`) external
  *   lets `npm install -g anywhere-cli` work out of the box on macOS, Linux, and Windows while
@@ -34,7 +34,9 @@ import { build as esbuild } from "esbuild";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONNECTOR_ROOT = path.resolve(HERE, "..");
-const REPO_ROOT = path.resolve(CONNECTOR_ROOT, "..");
+const REPO_ROOT = existsSync(path.join(CONNECTOR_ROOT, "..", "scripts", "build-aap.mjs"))
+  ? path.resolve(CONNECTOR_ROOT, "..")
+  : path.resolve(CONNECTOR_ROOT, "..", "..");
 const NPM_PACKAGE_NAME = "anywhere-cli";
 
 function parseArgs(argv) {
@@ -177,6 +179,11 @@ async function main() {
   const pkg = readJson(path.join(CONNECTOR_ROOT, "package.json"));
 
   if (!skipBuild) {
+    const buildAapScript = path.join(REPO_ROOT, "scripts", "build-aap.mjs");
+    if (existsSync(buildAapScript)) {
+      const relProject = path.relative(REPO_ROOT, CONNECTOR_ROOT).split(path.sep).join("/");
+      run(process.execPath, [buildAapScript, "--for-project", relProject], { cwd: REPO_ROOT });
+    }
     run("corepack", ["yarn", "build"], {
       cwd: CONNECTOR_ROOT,
       env: { ...process.env, YARN_NODE_LINKER: "node-modules" },
@@ -220,6 +227,22 @@ async function main() {
   mkdirSync(path.join(outDir, "dist"), { recursive: true });
   mkdirSync(path.join(outDir, "bin"), { recursive: true });
 
+  const sharedExternal = [
+    "meshcall",
+    "meshcall/*",
+    "meshcall-router-*",
+    "@lydell/node-pty",
+    "@lydell/node-pty-*",
+    "@anthropic-ai/claude-agent-sdk",
+    "@anthropic-ai/claude-agent-sdk-*",
+    "zod",
+    "zod/*",
+    "ws",
+  ];
+  const sharedBanner = {
+    js: 'import { createRequire as __aaNpmCreateRequire } from "node:module";\nconst require = __aaNpmCreateRequire(import.meta.url);',
+  };
+
   const bundlePath = path.join(outDir, "dist", "cli-bundle.mjs");
   await esbuild({
     entryPoints: [cliJs],
@@ -231,22 +254,51 @@ async function main() {
     nodePaths: [path.join(CONNECTOR_ROOT, "node_modules")],
     legalComments: "none",
     logLevel: "warning",
-    banner: {
-      js: 'import { createRequire as __aaNpmCreateRequire } from "node:module";\nconst require = __aaNpmCreateRequire(import.meta.url);',
-    },
-    external: [
-      "meshcall",
-      "meshcall/*",
-      "meshcall-router-*",
-      "@lydell/node-pty",
-      "@lydell/node-pty-*",
-      "@anthropic-ai/claude-agent-sdk",
-      "@anthropic-ai/claude-agent-sdk-*",
-      "zod",
-      "zod/*",
-      "ws",
-    ],
+    banner: sharedBanner,
+    external: sharedExternal,
   });
+
+  // Bundle isolated Plugin Host worker next to `cli-bundle.mjs` when present (Alpha Plugin Host).
+  const pluginHostEntrySrc = path.join(CONNECTOR_ROOT, "dist", "src", "plugin-host", "worker-entry.js");
+  if (existsSync(pluginHostEntrySrc)) {
+    const pluginHostWorkerPath = path.join(outDir, "dist", "plugin-host-worker.mjs");
+    await esbuild({
+      entryPoints: [pluginHostEntrySrc],
+      outfile: pluginHostWorkerPath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node22",
+      nodePaths: [path.join(CONNECTOR_ROOT, "node_modules")],
+      legalComments: "none",
+      logLevel: "warning",
+      banner: sharedBanner,
+      external: sharedExternal,
+    });
+    if (readFileSync(pluginHostWorkerPath, "utf8").includes("spec/v0.1/schema.json")) {
+      throw new Error(
+        "plugin-host-worker.mjs unexpectedly bundled @anywhere-labs/aap export-schema.js CLI side effect!",
+      );
+    }
+  }
+
+  // Copy Antigravity Sidecar runtime scripts next to `cli-bundle.mjs` / `plugin-host-worker.mjs`
+  // so `installAgySidecar()` resolves `new URL("sidecar.js", import.meta.url)` inside npm installs.
+  const agyNativeDir = path.join(
+    CONNECTOR_ROOT,
+    "node_modules",
+    "@anywhere-labs",
+    "aap-adapter-agy",
+    "dist",
+    "src",
+    "native",
+  );
+  for (const fileName of ["sidecar.js", "connect.js"]) {
+    const srcFile = path.join(agyNativeDir, fileName);
+    if (existsSync(srcFile)) {
+      copyFileSync(srcFile, path.join(outDir, "dist", fileName));
+    }
+  }
 
   const anywhereCliBin = path.join(outDir, "bin", "anywhere-cli.mjs");
   writeFileSync(

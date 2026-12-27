@@ -38,7 +38,7 @@ server-v3/aa_control/{rpc,api}/*.py (Pydantic)
 | **`aa.v3.Terminals`** | 8 | Local / Remote / LAN | 允许 | `list`, `create`, `exec_command`, `read_output`, `write_input`, `resize`, `close`, `attach`（首帧 `@xterm/headless` 快照 + `seq` 续传） |
 | **`aa.v3.Logs`** | 2 | Local / Remote | **禁止** | `list`, `watch` |
 | **`aa.v3.Previews`** | 6 | Local / Remote（**禁 LAN**） | 仅允许私有预览 | `list`, `list_ports`, `open`, `update`, `close`, `watch` |
-| **`aap.v1.Agents` & `aap.v1.Sessions`** | AAP v0.1 | Local / Remote / LAN | 允许 | 统一流式对话、首帧完整快照 + 整项幂等更新、审批/结构化表单、排队/插话/分叉/撤回、上下文压缩（定义见 [`vendor/aap/`](../../vendor/aap/README.md)） |
+| **`aap.v1.Agents` & `aap.v1.Sessions`** | AAP v0.1 | Local / Remote / LAN | 允许 | 统一流式对话、首帧完整快照 + 整项幂等更新、审批/结构化表单、排队/插话/分叉/撤回、上下文压缩（定义见 [`anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)，挂载于 `vendor/aap/` 与 `alpha/vendor/aap/`） |
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.control-rpcs" -->

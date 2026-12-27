@@ -70,7 +70,6 @@
     "orches-cli/README.md",
     "orches-cli/AGENTS.md",
     "contracts/aa-v3/README.md",
-    "vendor/aap/README.md",
     "changelog/README.md"
   ],
   "allowDeprecatedLinkFiles": [
