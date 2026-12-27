@@ -55,9 +55,14 @@ export type ComposerMention =
   | DeviceMention
   | FileMention
 
-export type ComposerSegment =
+// Participant chips belong to the group editor only. Resource serialization and
+// prompt compilation deliberately keep the narrower ComposerMention default.
+export type ParticipantMention = { kind: "participant"; key: string; label: string }
+export type InlineMention = ComposerMention | ParticipantMention
+
+export type ComposerSegment<M extends InlineMention = ComposerMention> =
   | { type: "text"; text: string }
-  | { type: "mention"; mention: ComposerMention }
+  | { type: "mention"; mention: M }
 
 export interface AtTriggerMatch {
   /** Offset of `@` inside the current text run before the caret. */
@@ -107,8 +112,8 @@ const DRAFT_ENVELOPE_PREFIX = '{"__aaComposerDraft":1,'
 const VALID_KINDS = new Set<string>(["session", "project", "agent", "device", "file"])
 
 /** Merge adjacent text segments and strip empty text nodes. */
-export function normalizeSegments(segments: readonly ComposerSegment[]): ComposerSegment[] {
-  const out: ComposerSegment[] = []
+export function normalizeSegments<M extends InlineMention>(segments: readonly ComposerSegment<M>[]): ComposerSegment<M>[] {
+  const out: ComposerSegment<M>[] = []
   for (const seg of segments) {
     if (seg.type === "text") {
       if (!seg.text) continue
@@ -140,12 +145,12 @@ export function segmentsToPlainText(segments: readonly ComposerSegment[]): strin
 }
 
 /** True when there is either non-whitespace text or at least one mention pill. */
-export function hasComposerContent(segments: readonly ComposerSegment[]): boolean {
+export function hasComposerContent(segments: readonly ComposerSegment<InlineMention>[]): boolean {
   return segments.some((s) => s.type === "mention" || s.text.trim().length > 0)
 }
 
 /** Fast structural equality for avoiding unnecessary editor DOM re-syncs. */
-export function segmentsEqual(a: readonly ComposerSegment[], b: readonly ComposerSegment[]): boolean {
+export function segmentsEqual(a: readonly ComposerSegment<InlineMention>[], b: readonly ComposerSegment<InlineMention>[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     const sa = a[i]!

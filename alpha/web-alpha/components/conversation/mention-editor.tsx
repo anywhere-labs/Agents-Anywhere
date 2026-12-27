@@ -5,7 +5,6 @@
 // surface) so browser editing, CJK IME composition, undo/redo, and atomic pill deletion never conflict with
 // React reconciliation.
 import {
-  forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -27,6 +26,7 @@ import {
   segmentsEqual,
   type ComposerMention,
   type ComposerSegment,
+  type InlineMention,
 } from "@/lib/workbench/composer-mentions"
 
 const SVG_NS = "http://www.w3.org/2000/svg"
@@ -36,11 +36,11 @@ export interface ActiveAtTrigger {
   query: string
 }
 
-export interface MentionEditorHandle {
+export interface MentionEditorHandle<M extends InlineMention = ComposerMention> {
   focus: () => void
   focusEnd: () => void
   /** Replace the active `@query` (or saved trigger / end) with a mention pill and restore caret cleanly. */
-  replaceActiveTrigger: (mention: ComposerMention) => void
+  replaceActiveTrigger: (mention: M) => void
   /** Insert `@` at the current caret (or end) to trigger the mention picker from the `+` menu. */
   insertAtTrigger: () => void
   /** Snapshot the current `@` trigger or caret before opening a modal dialog (e.g. file browser). */
@@ -151,7 +151,7 @@ const X_PATHS = ["M18 6 6 18", "m6 6 12 12"]
 
 /** Build an atomic, non-editable inline pill DOM element styled purely with semantic Anywhere UI tokens. */
 function createMentionPillElement(
-  mention: ComposerMention,
+  mention: InlineMention,
   uid: string,
   removeAriaLabel: string
 ): HTMLSpanElement {
@@ -161,6 +161,11 @@ function createMentionPillElement(
   pill.dataset.mentionKind = mention.kind
   pill.dataset.mentionKey = mention.key
   pill.dataset.slot = "composer-mention-pill"
+  if (mention.kind === "participant") {
+    pill.title = pill.textContent = "@" + mention.label
+    pill.className = "mx-0.5 inline-block max-w-full truncate rounded-full bg-foreground/10 px-2 align-bottom text-sm leading-6 font-medium text-foreground"
+    return pill
+  }
   pill.title = mentionTooltip(mention)
   pill.className =
     "mx-0.5 inline-flex max-w-[16rem] items-center gap-1 rounded-md border border-border/75 bg-secondary/75 px-1.5 py-px align-[-0.125em] text-[0.9em] leading-[1.35] font-medium text-foreground select-none transition-colors hover:bg-secondary dark:border-border/60 dark:bg-secondary/65"
@@ -243,12 +248,12 @@ function isSentinelBr(node: Node | null): boolean {
   )
 }
 
-/** Serialize the live contentEditable DOM tree back into normalized `ComposerSegment[]`. */
-function readSegmentsFromDom(
+/** Serialize the live contentEditable DOM tree back into normalized `ComposerSegment<M>[]`. */
+function readSegmentsFromDom<M extends InlineMention>(
   root: HTMLElement,
-  mentionsByUid: ReadonlyMap<string, ComposerMention>
-): ComposerSegment[] {
-  const out: ComposerSegment[] = []
+  mentionsByUid: ReadonlyMap<string, M>
+): ComposerSegment<M>[] {
+  const out: ComposerSegment<M>[] = []
 
   const walk = (parent: Node) => {
     const children = parent.childNodes
@@ -499,9 +504,10 @@ function findAdjacentPill(root: HTMLElement, direction: "before" | "after"): HTM
 
 const ASCII_EMAIL_LOCAL_CHAR = /[A-Za-z0-9._%+-]/
 
-export interface MentionEditorProps {
-  segments: ComposerSegment[]
-  onSegmentsChange: (segments: ComposerSegment[]) => void
+export interface MentionEditorProps<M extends InlineMention = ComposerMention> {
+  ref?: React.Ref<MentionEditorHandle<M>>
+  segments: ComposerSegment<M>[]
+  onSegmentsChange: (segments: ComposerSegment<M>[]) => void
   onAtTriggerChange: (trigger: ActiveAtTrigger | null) => void
   onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void
   onPasteFiles?: (dataTransfer: DataTransfer) => boolean
@@ -517,8 +523,9 @@ export interface MentionEditorProps {
   className?: string
 }
 
-export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(function MentionEditor(
+export function MentionEditor<M extends InlineMention = ComposerMention>(
   {
+    ref,
     segments,
     onSegmentsChange,
     onAtTriggerChange,
@@ -534,13 +541,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     ariaActiveDescendant,
     enterKeyHint,
     className,
-  },
-  ref
+  }: MentionEditorProps<M>
 ) {
   const editorRef = useRef<HTMLDivElement>(null)
-  const mentionsByUidRef = useRef<Map<string, ComposerMention>>(new Map())
+  const mentionsByUidRef = useRef<Map<string, M>>(new Map())
   const uidSeqRef = useRef(0)
-  const lastDomSegmentsRef = useRef<ComposerSegment[] | null>(null)
+  const lastDomSegmentsRef = useRef<ComposerSegment<M>[] | null>(null)
   const activeTriggerRef = useRef<DomAtTrigger | null>(null)
   const lastEmittedTriggerQueryRef = useRef<string | null>(null)
   const savedPointRef = useRef<SavedInsertionPoint | null>(null)
@@ -548,10 +554,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   const [composing, setComposing] = useState(false)
 
   const syncDomFromSegments = useCallback(
-    (nextSegments: readonly ComposerSegment[]) => {
+    (nextSegments: readonly ComposerSegment<M>[]) => {
       const root = editorRef.current
       if (!root) return
-      const nextMap = new Map<string, ComposerMention>()
+      const nextMap = new Map<string, M>()
       const frag = document.createDocumentFragment()
       const normalized = normalizeSegments(nextSegments)
 
@@ -637,7 +643,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   }, [autoFocus, disabled])
 
   const insertPillReplacingRange = useCallback(
-    (range: Range | null, mention: ComposerMention) => {
+    (range: Range | null, mention: M) => {
       const root = editorRef.current
       if (!root || disabled) return
 
@@ -738,7 +744,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
         savedPointRef.current = { range: null, wasTrigger: false }
       },
-      replaceActiveTrigger: (mention: ComposerMention) => {
+      replaceActiveTrigger: (mention: M) => {
         const root = editorRef.current
         if (!root || disabled) return
         const trigger = activeTriggerRef.current ?? findActiveTriggerInDom(root)
@@ -987,4 +993,4 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       />
     </div>
   )
-})
+}
