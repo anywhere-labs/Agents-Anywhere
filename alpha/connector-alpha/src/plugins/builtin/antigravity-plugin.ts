@@ -123,7 +123,12 @@ function formatAgyInstallOutcome(
   }
 }
 
-function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonStatus {
+export function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonStatus {
+  const activelyLinked =
+    status.transport === "native" &&
+    status.desktop_integration_enabled &&
+    status.sidecar_connected;
+
   const pluginTone: PluginStatusRow["tone"] =
     status.plugin_state === "installed"
       ? "ok"
@@ -132,6 +137,20 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
         : status.plugin_state === "error" || status.plugin_state === "agy_missing"
           ? "error"
           : "neutral";
+
+  const sidecarValue: LocalizedString = activelyLinked
+    ? { default: "Connected", i18n: { "zh-CN": "已连接" } }
+    : status.sidecar_connected && status.transport !== "native"
+      ? {
+          default: "Ready (requires Native mode)",
+          i18n: { "zh-CN": "已就绪（需切至原生模式）" },
+        }
+      : status.sidecar_connected && !status.desktop_integration_enabled
+        ? {
+            default: "Ready (integration off)",
+            i18n: { "zh-CN": "已就绪（未启用联动）" },
+          }
+        : { default: "Disconnected", i18n: { "zh-CN": "未连接" } };
 
   const rows: PluginStatusRow[] = [
     {
@@ -171,10 +190,8 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
     {
       key: "sidecar_connected",
       label: { default: "Sidecar Connected", i18n: { "zh-CN": "侧车连接" } },
-      value: status.sidecar_connected
-        ? { default: "Connected", i18n: { "zh-CN": "已连接" } }
-        : { default: "Disconnected", i18n: { "zh-CN": "未连接" } },
-      tone: status.sidecar_connected ? "ok" : "neutral",
+      value: sidecarValue,
+      tone: activelyLinked ? "ok" : "neutral",
     },
     {
       key: "node_available",
@@ -196,7 +213,7 @@ function formatAgyAddonStatus(status: AgyNativeIntegrationStatus): PluginAddonSt
 
   const transportLabel = formatAgyTransport(status.transport);
   return {
-    summary: status.sidecar_connected
+    summary: activelyLinked
       ? {
           default: "Antigravity Desktop Sidecar connected",
           i18n: { "zh-CN": "Antigravity 桌面端侧车已连接" },

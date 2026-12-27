@@ -13,6 +13,7 @@ import {
   PluginHostSupervisor,
   StateDb,
 } from "../src/index.js";
+import { formatAgyAddonStatus } from "../src/plugins/builtin/antigravity-plugin.js";
 import { supportsAgentUpdateCheck } from "../src/runtime/agents/agent-updater.js";
 import { CODEX_BRIDGE_BACKUP_KV_KEY } from "../src/runtime/agents/codex-bridge-manager.js";
 import { DSH_RECONNECT_BACKOFF_MS } from "../src/runtime/agents/dsh-bridge.js";
@@ -329,6 +330,80 @@ test(
     await client.stopAgent("antigravity");
   },
 );
+
+test("formatAgyAddonStatus only lights up green connected state when native + desktop_integration_enabled + sidecar_connected", () => {
+  const baseStatus = {
+    plugin_state: "installed" as const,
+    plugin_version: "0.1.8",
+    expected_plugin_version: "0.1.8",
+    desktop_running: true,
+    node_available: true,
+    language_server_available: true,
+    detail: null,
+  };
+
+  // 1. Native + integration enabled + sidecar connected -> green Connected + connected summary
+  const linked = formatAgyAddonStatus({
+    ...baseStatus,
+    transport: "native",
+    desktop_integration_enabled: true,
+    sidecar_connected: true,
+  });
+  const linkedSidecar = linked.rows.find((r) => r.key === "sidecar_connected");
+  assert.equal(linkedSidecar?.tone, "ok");
+  assert.deepEqual(linkedSidecar?.value, { default: "Connected", i18n: { "zh-CN": "已连接" } });
+  assert.deepEqual(linked.summary, {
+    default: "Antigravity Desktop Sidecar connected",
+    i18n: { "zh-CN": "Antigravity 桌面端侧车已连接" },
+  });
+
+  // 2. Native + integration OFF + sidecar alive on disk -> neutral "Ready (integration off)", NOT green / NOT connected summary
+  const integrationOff = formatAgyAddonStatus({
+    ...baseStatus,
+    transport: "native",
+    desktop_integration_enabled: false,
+    sidecar_connected: true,
+  });
+  const offSidecar = integrationOff.rows.find((r) => r.key === "sidecar_connected");
+  assert.equal(offSidecar?.tone, "neutral");
+  assert.deepEqual(offSidecar?.value, {
+    default: "Ready (integration off)",
+    i18n: { "zh-CN": "已就绪（未启用联动）" },
+  });
+  assert.deepEqual(integrationOff.summary, {
+    default: "Antigravity (Native Connect RPC)",
+    i18n: { "zh-CN": "Antigravity（原生 Connect RPC）" },
+  });
+
+  // 3. ACP + sidecar alive on disk -> neutral "Ready (requires Native mode)", NOT green / NOT connected summary
+  const acpReady = formatAgyAddonStatus({
+    ...baseStatus,
+    transport: "acp",
+    desktop_integration_enabled: true,
+    sidecar_connected: true,
+  });
+  const acpSidecar = acpReady.rows.find((r) => r.key === "sidecar_connected");
+  assert.equal(acpSidecar?.tone, "neutral");
+  assert.deepEqual(acpSidecar?.value, {
+    default: "Ready (requires Native mode)",
+    i18n: { "zh-CN": "已就绪（需切至原生模式）" },
+  });
+  assert.deepEqual(acpReady.summary, {
+    default: "Antigravity (ACP (Stable))",
+    i18n: { "zh-CN": "Antigravity（ACP（稳定））" },
+  });
+
+  // 4. Sidecar not running -> neutral "Disconnected"
+  const disconnected = formatAgyAddonStatus({
+    ...baseStatus,
+    transport: "native",
+    desktop_integration_enabled: true,
+    sidecar_connected: false,
+  });
+  const discSidecar = disconnected.rows.find((r) => r.key === "sidecar_connected");
+  assert.equal(discSidecar?.tone, "neutral");
+  assert.deepEqual(discSidecar?.value, { default: "Disconnected", i18n: { "zh-CN": "未连接" } });
+});
 
 test(
   "Wave P3-A builtin-codex: plugin_kv backup read/restore (zero StateDb coupling), getAddonStatus, configDriver, and Windows/POSIX beforeUpdate hook",

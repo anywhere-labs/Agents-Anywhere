@@ -16,6 +16,8 @@ import {
   installAgySidecarPlugin,
   isBundledStandardNodePath,
   isElectronExecutablePath,
+  isSidecarVersionCurrent,
+  probeAgyNativeStatus,
   resolveStandaloneNodeExecutable,
 } from "../src/runtime/agents/agy-native-manager.js";
 import {
@@ -490,6 +492,63 @@ process.exit(1);
     };
     assert.equal(writtenManifest.name, "agents-anywhere");
     assert.equal(writtenManifest.version, "0.1.8");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("isSidecarVersionCurrent and probeAgyNativeStatus treat semver >= expected as installed and < expected as outdated", async () => {
+  assert.equal(isSidecarVersionCurrent("0.1.8", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.1.9", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.1.10", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.2.0", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("1.0.0", "0.1.8"), true);
+  assert.equal(isSidecarVersionCurrent("0.1.7", "0.1.8"), false);
+  assert.equal(isSidecarVersionCurrent("0.1.8-beta.1", "0.1.8"), false);
+  assert.equal(isSidecarVersionCurrent(null, "0.1.8"), false);
+  assert.equal(isSidecarVersionCurrent("not-a-version", "0.1.8"), false);
+
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "aa-agy-semver-probe-"));
+  const fakeAgyScript = path.join(tmp, process.platform === "win32" ? "fake-agy.cmd" : "fake-agy");
+  const fakeAgyJs = path.join(tmp, "fake-agy.mjs");
+  try {
+    writeFileSync(
+      fakeAgyJs,
+      `
+const ver = process.env.FAKE_SIDECAR_VERSION;
+process.stdout.write(JSON.stringify([{ name: "agents-anywhere", enabled: true, version: ver }]));
+`,
+      "utf8",
+    );
+    if (process.platform === "win32") {
+      writeFileSync(fakeAgyScript, `@echo off\r\n"${process.execPath}" "${fakeAgyJs}" %*\r\n`, "utf8");
+    } else {
+      writeFileSync(fakeAgyScript, `#!/bin/sh\nexec "${process.execPath}" "${fakeAgyJs}" "$@"\n`, { mode: 0o755 });
+    }
+
+    const baseEnv = { ...process.env, AGY_GEMINI_DIR: path.join(tmp, ".gemini"), AA_NODE_BIN: process.execPath };
+    for (const higher of ["0.1.9", "0.2.0"]) {
+      const status = await probeAgyNativeStatus({
+        transport: "native",
+        desktopIntegrationEnabled: false,
+        agyCommand: fakeAgyScript,
+        env: { ...baseEnv, FAKE_SIDECAR_VERSION: higher },
+        homeDir: tmp,
+      });
+      assert.equal(status.plugin_state, "installed", `expected ${higher} >= ${AGY_SIDECAR_EXPECTED_VERSION} to be installed`);
+      assert.equal(status.plugin_version, higher);
+    }
+
+    for (const badOrOld of ["0.1.7", "invalid"]) {
+      const status = await probeAgyNativeStatus({
+        transport: "native",
+        desktopIntegrationEnabled: false,
+        agyCommand: fakeAgyScript,
+        env: { ...baseEnv, FAKE_SIDECAR_VERSION: badOrOld },
+        homeDir: tmp,
+      });
+      assert.equal(status.plugin_state, "outdated", `expected ${badOrOld} to be outdated`);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
