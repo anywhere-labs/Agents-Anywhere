@@ -21,7 +21,11 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
+import {
+  canShowAgentSignIn,
+  filterAllowedSignInMethods,
+  useModelCredentialsRestricted,
+} from "@/lib/mobile-embed/policy"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
@@ -373,7 +377,7 @@ export function DeviceAgents({
                 setSignInTarget({
                   id: a.id,
                   name: a.name,
-                  methods: a.entry?.sign_in ?? [],
+                  methods: filterAllowedSignInMethods(a.entry?.sign_in ?? [], hideModelCredentials),
                   supportsCredentials: hideModelCredentials
                     ? false
                     : isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
@@ -574,14 +578,14 @@ function UsableAgent({
   const updateManagedHintKey = updateManagedByMessageKey(updateInfo?.update_managed_by)
   const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
-  const hasAllowedSignInMethod = (entry?.sign_in ?? []).some(
-    (m) => !hideModelCredentials || m.authKind !== "api_key"
-  )
   const canOpenAuthConfig = Boolean(
     isUnauthenticated &&
-      (authStatus?.can_sign_in ||
-        (!hideModelCredentials && (isNativeConfigurableAgent(a.id) || entry?.cc_switch)) ||
-        hasAllowedSignInMethod)
+      canShowAgentSignIn({
+        signInMethods: entry?.sign_in,
+        canSignInFromAuthStatus: authStatus?.can_sign_in,
+        supportsModelGateway: isNativeConfigurableAgent(a.id) || Boolean(entry?.cc_switch),
+        hideModelCredentials,
+      })
   )
   const shortAuthLabel =
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
@@ -730,7 +734,7 @@ function UsableAgent({
                 onClick={onConfigureAuth}
                 className="h-7 gap-1 rounded-lg px-2 text-xs font-medium text-warning hover:bg-warning/10 hover:text-warning"
               >
-                <span>{t("device.agentAuthConfigureAction")}</span>
+                <span>{t(hideModelCredentials ? "agentSignIn.action" : "device.agentAuthConfigureAction")}</span>
                 <ArrowRightIcon className="size-3" aria-hidden="true" />
               </Button>
             )}

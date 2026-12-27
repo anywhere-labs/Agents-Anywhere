@@ -403,6 +403,7 @@ export const enV3 = {
   "agent.authSignedInAs": "Signed in · {account}",
   "agent.authSignedOut": "Not signed in",
   "agent.authExternal": "Managed externally or via environment variables",
+  "agent.authExternalRestricted": "Sign in from a terminal on this computer",
   "agent.authLoadFailed": "Could not check sign-in status",
   "agent.signOut": "Sign out",
   "agent.signOutTitle": "Sign out of {agent}?",

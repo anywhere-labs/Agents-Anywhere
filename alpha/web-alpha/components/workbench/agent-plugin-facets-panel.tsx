@@ -84,6 +84,14 @@ function statusDotClass(tone?: "neutral" | "ok" | "warn" | "error"): string {
   return "bg-muted-foreground/50"
 }
 
+const SECRET_KEY_NAME_RE = /(?:^|[_-])(?:api_?key|secret|token|password)(?:$|[_-])/i
+
+function isRestrictedSecretSettingField(field: PluginSettingField): boolean {
+  if (field.type === "secret") return true
+  const rawType = field.type as string
+  return (rawType === "text" || rawType === "string") && SECRET_KEY_NAME_RE.test(field.key)
+}
+
 export function AgentPluginFacetsPanel({
   agentId,
   device,
@@ -133,7 +141,7 @@ export function AgentPluginFacetsPanel({
   const visibleFields = useMemo(() => {
     const platformFields = filterPluginItemsForPlatform(settingsSchema, platform)
     return hideModelCredentials
-      ? platformFields.filter((field) => field.type !== "secret")
+      ? platformFields.filter((field) => !isRestrictedSecretSettingField(field))
       : platformFields
   }, [hideModelCredentials, platform, settingsSchema])
   const configuredSecrets = useMemo(() => new Set(configuredSecretKeys ?? []), [configuredSecretKeys])

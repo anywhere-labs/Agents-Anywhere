@@ -11,8 +11,50 @@ import {
   isModelCredentialsRestricted,
   isNativeMobileBridgeActive,
 } from "@/lib/mobile-embed/bridge"
+import type { SignInMethod } from "@/lib/types/v3"
 
 export { HOST_CAPABILITY_HIDE_MODEL_CREDENTIALS, isModelCredentialsRestricted }
+
+/**
+ * Returns `false` when `hideModelCredentials` is active and the sign-in method collects an API key
+ * or any secret text input (used for App Store Guideline 3.1.1 compliance on iOS).
+ */
+export function isSignInMethodAllowed(
+  method: Pick<SignInMethod, "authKind" | "fields">,
+  hideModelCredentials: boolean
+): boolean {
+  if (!hideModelCredentials) return true
+  if (method.authKind === "api_key") return false
+  if (method.fields?.some((f) => f.input.type === "text" && f.input.secret)) return false
+  return true
+}
+
+export function filterAllowedSignInMethods<T extends Pick<SignInMethod, "authKind" | "fields">>(
+  methods: readonly T[],
+  hideModelCredentials: boolean
+): T[] {
+  return hideModelCredentials ? methods.filter((m) => isSignInMethodAllowed(m, true)) : [...methods]
+}
+
+/**
+ * Single source of truth for whether an agent exposes a Sign-In / Configure action button.
+ * When `hideModelCredentials` is true and `signInMethods` was populated yet filtered down to 0
+ * allowed methods (e.g. API-key-only agents), prevents an undifferentiated `authStatus.can_sign_in`
+ * from opening a dead-end empty sign-in modal.
+ */
+export function canShowAgentSignIn(params: {
+  signInMethods?: readonly Pick<SignInMethod, "authKind" | "fields">[] | null
+  canSignInFromAuthStatus?: boolean
+  supportsModelGateway?: boolean
+  hideModelCredentials: boolean
+}): boolean {
+  const raw = params.signInMethods ?? []
+  const allowed = filterAllowedSignInMethods(raw, params.hideModelCredentials)
+  if (allowed.length > 0) return true
+  if (!params.hideModelCredentials && params.supportsModelGateway) return true
+  if (params.hideModelCredentials && raw.length > 0) return false
+  return Boolean(params.canSignInFromAuthStatus)
+}
 
 function subscribeModelCredentialsPolicy(onStoreChange: () => void): () => void {
   const cleanups: Array<() => void> = []

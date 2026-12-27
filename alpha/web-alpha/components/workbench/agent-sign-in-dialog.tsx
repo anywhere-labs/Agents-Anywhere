@@ -23,7 +23,11 @@ import type { FormField } from "@/lib/aap/web-client"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, SignInResult } from "@/lib/mesh/device-tunnel"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
-import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
+import {
+  filterAllowedSignInMethods,
+  isSignInMethodAllowed,
+  useModelCredentialsRestricted,
+} from "@/lib/mobile-embed/policy"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { applyProfileToDeviceAgent } from "@/lib/providers/gateway"
 import {
@@ -299,11 +303,7 @@ function SignInBody({
 
   const startMethod = (method: SignInMethod) => {
     setFailure(null)
-    if (
-      hideModelCredentials &&
-      (method.authKind === "api_key" ||
-        method.fields?.some((f) => f.input.type === "text" && f.input.secret))
-    ) {
+    if (!isSignInMethodAllowed(method, hideModelCredentials)) {
       return
     }
     if (method.kind === "terminal") {
@@ -447,14 +447,7 @@ function SignInBody({
   }
 
   const visibleMethods = useMemo(
-    () =>
-      hideModelCredentials
-        ? methods.filter(
-            (m) =>
-              m.authKind !== "api_key" &&
-              !m.fields?.some((f) => f.input.type === "text" && f.input.secret)
-          )
-        : methods,
+    () => filterAllowedSignInMethods(methods, hideModelCredentials),
     [hideModelCredentials, methods]
   )
 

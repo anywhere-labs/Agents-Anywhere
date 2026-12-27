@@ -17,6 +17,7 @@ import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench
 import { Card, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { slugAgentId, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { splitArgs } from "@/lib/workbench/args"
 
@@ -53,6 +54,7 @@ function AddAgentBody({
   onAdded: (entry: AgentEntry) => void
 }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [name, setName] = useState("")
   const [agentId, setAgentId] = useState("")
   const [idTouched, setIdTouched] = useState(false)
@@ -175,7 +177,7 @@ function AddAgentBody({
               autoComplete="off"
             />
           </div>
-          <EnvEditor saved={[]} draft={env} onDraft={setEnv} />
+          {!hideModelCredentials && <EnvEditor saved={[]} draft={env} onDraft={setEnv} />}
           <Row label={t("addAgent.enableNow")}>
             <Switch
               checked={enableNow}

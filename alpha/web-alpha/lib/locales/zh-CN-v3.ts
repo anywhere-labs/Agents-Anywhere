@@ -405,6 +405,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "agent.authSignedInAs": "已登录 · {account}",
   "agent.authSignedOut": "未登录",
   "agent.authExternal": "由外部环境或环境变量管理",
+  "agent.authExternalRestricted": "请在这台电脑的终端中完成登录",
   "agent.authLoadFailed": "无法检查登录状态",
   "agent.signOut": "退出登录",
   "agent.signOutTitle": "退出 {agent} 登录？",

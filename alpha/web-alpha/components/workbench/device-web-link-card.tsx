@@ -1,20 +1,22 @@
 "use client"
 
 // "Open Device in Browser" action card inside Device Settings › General.
-// Visible strictly inside native App hosts (iOS / Android / Desktop) for owned cloud devices
-// when a valid http(s) web workbench origin can be resolved; hidden in regular web browsers
-// and for LAN-only or shared devices.
+// Visible strictly inside unrestricted native App hosts (Android / Desktop) for owned cloud devices
+// when a valid http(s) web workbench origin can be resolved; hidden on iOS (App Store Guideline 3.1.1),
+// in regular web browsers, and for LAN-only or shared devices.
 
-import { useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { ExternalLinkIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { resolveMobileHelpOrigin } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { useHostMirror } from "@/lib/kernel"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 
@@ -43,6 +45,7 @@ function normalizeWebOriginBase(raw: string | null | undefined): string | null {
   const proto = parsed.protocol.toLowerCase()
   if (proto !== "http:" && proto !== "https:") return null
   if (!parsed.hostname) return null
+  if (parsed.hostname.toLowerCase() === "appassets.androidplatform.net") return null
 
   let basePath = stripTrailingSlashes(parsed.pathname)
   const lowered = basePath.toLowerCase()
@@ -60,9 +63,9 @@ function normalizeWebOriginBase(raw: string | null | undefined): string | null {
 
 /**
  * Resolves the target Web Workbench device URL (`${origin}/devices/${encodeURIComponent(deviceId)}`),
- * prioritizing explicit `webOrigin` (e.g. from native `BridgeRoute.web_origin`) and falling back
- * to `serverUrl` with any trailing `/api/control` or `/control` suffix stripped (matching iOS
- * `HelpURLResolver.swift`). Strictly permits only `http:` / `https:` schemes.
+ * prioritizing explicit `webOrigin` (e.g. from native `BridgeRoute.web_origin` or `/auth/config`)
+ * and falling back to `serverUrl` with any trailing `/api/control` or `/control` suffix stripped
+ * (matching iOS `HelpURLResolver.swift`). Strictly permits only `http:` / `https:` schemes.
  */
 export function resolveDeviceWebUrl(params: {
   deviceId: string
@@ -95,15 +98,37 @@ export function DeviceWebLinkCard({
   webOrigin?: string | null
 }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const mirrorWebOrigin = useHostMirror((s) => s.route?.web_origin ?? null)
   const workbenchServerUrl = useOptionalWorkbench()?.activeAccount?.serverUrl ?? null
   const isAppHost = useSyncExternalStore(subscribeNoop, getIsAppHost, () => false)
+  const [resolvedMobileOrigin, setResolvedMobileOrigin] = useState<string | null>(null)
 
-  if (!isAppHost || isLan || isShared) return null
+  const explicitOrigin = webOrigin ?? mirrorWebOrigin
+  const needsMobileOriginLookup =
+    !hideModelCredentials &&
+    isAppHost &&
+    !isLan &&
+    !isShared &&
+    !explicitOrigin &&
+    isNativeMobileBridgeActive()
+
+  useEffect(() => {
+    if (!needsMobileOriginLookup) return
+    let alive = true
+    void resolveMobileHelpOrigin().then((origin) => {
+      if (alive) setResolvedMobileOrigin(origin)
+    })
+    return () => {
+      alive = false
+    }
+  }, [needsMobileOriginLookup])
+
+  if (hideModelCredentials || !isAppHost || isLan || isShared) return null
 
   const targetUrl = resolveDeviceWebUrl({
     deviceId,
-    webOrigin: webOrigin ?? mirrorWebOrigin,
+    webOrigin: explicitOrigin ?? resolvedMobileOrigin,
     serverUrl: workbenchServerUrl,
   })
   if (!targetUrl) return null

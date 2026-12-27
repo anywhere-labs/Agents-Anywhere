@@ -13,8 +13,17 @@ import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { fetchAuthConfig } from "@/lib/api/control-http"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import type { AuthConfigResponse } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+
+function stripTrailingSlashes(path: string): string {
+  let out = path
+  while (out.endsWith("/")) {
+    out = out.slice(0, -1)
+  }
+  return out
+}
 
 function normalizeHttpOrigin(raw: string | null | undefined): string | null {
   const trimmed = (raw ?? "").trim()
@@ -23,7 +32,18 @@ function normalizeHttpOrigin(raw: string | null | undefined): string | null {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
     if (parsed.hostname.toLowerCase() === "appassets.androidplatform.net") return null
-    return parsed.origin
+    let basePath = stripTrailingSlashes(parsed.pathname)
+    const lowered = basePath.toLowerCase()
+    if (lowered === "/api/control") {
+      basePath = ""
+    } else if (lowered.endsWith("/api/control")) {
+      basePath = stripTrailingSlashes(basePath.slice(0, -"/api/control".length))
+    } else if (lowered === "/control") {
+      basePath = ""
+    } else if (lowered.endsWith("/control")) {
+      basePath = stripTrailingSlashes(basePath.slice(0, -"/control".length))
+    }
+    return `${parsed.origin}${basePath}`
   } catch {
     return null
   }
@@ -37,9 +57,18 @@ export function extractWebOriginFromAuthConfig(config: AuthConfigResponse | null
     if (!candidate) continue
     try {
       const parsed = new URL(candidate)
-      const pathname = parsed.pathname.replace(/\/+$/, "")
-      if (pathname === "/terms" || pathname === "/privacy") {
-        const origin = normalizeHttpOrigin(parsed.origin)
+      const pathname = stripTrailingSlashes(parsed.pathname)
+      const lowered = pathname.toLowerCase()
+      let strippedPath: string | null = null
+      if (lowered === "/terms" || lowered === "/privacy") {
+        strippedPath = ""
+      } else if (lowered.endsWith("/terms")) {
+        strippedPath = stripTrailingSlashes(pathname.slice(0, -"/terms".length))
+      } else if (lowered.endsWith("/privacy")) {
+        strippedPath = stripTrailingSlashes(pathname.slice(0, -"/privacy".length))
+      }
+      if (strippedPath !== null) {
+        const origin = normalizeHttpOrigin(`${parsed.origin}${strippedPath}`)
         if (origin) return origin
       }
     } catch {
@@ -91,6 +120,7 @@ export function HelpLearnMoreLink({
   className?: string
 }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [mobileOriginState, setMobileOriginState] = useState<"unknown" | "unavailable" | string>(() => {
     if (!isNativeMobileBridgeActive()) return "unknown"
     if (cachedMobileHelpOrigin === undefined) return "unknown"
@@ -98,7 +128,7 @@ export function HelpLearnMoreLink({
   })
 
   useEffect(() => {
-    if (!isNativeMobileBridgeActive()) return
+    if (hideModelCredentials || !isNativeMobileBridgeActive()) return
     let alive = true
     void resolveMobileHelpOrigin().then((origin) => {
       if (!alive) return
@@ -107,7 +137,11 @@ export function HelpLearnMoreLink({
     return () => {
       alive = false
     }
-  }, [])
+  }, [hideModelCredentials])
+
+  if (hideModelCredentials) {
+    return null
+  }
 
   if (isNativeMobileBridgeActive() && mobileOriginState === "unavailable") {
     return null
