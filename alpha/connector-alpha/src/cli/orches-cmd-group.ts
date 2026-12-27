@@ -373,6 +373,33 @@ function formatGroupMembers(data: unknown, target: ResolvedGroupTarget, style: F
   return `${header}${formatTable(["HANDLE", "KIND", "NAME", "DEVICE", "AGENT", "CWD", "ACTIVITY"], rows, style)}`;
 }
 
+interface GroupMemberSummary {
+  readonly id: string;
+  readonly handle: string;
+  readonly displayName: string;
+}
+
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const val of values) {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function appendPartToken(chunks: string[], token: string, ensureSpaceBefore: boolean): void {
+  if (!token) return;
+  if (ensureSpaceBefore && chunks.length > 0) {
+    const prev = chunks[chunks.length - 1] ?? "";
+    if (prev.length > 0 && !/\s$/u.test(prev)) {
+      chunks.push(" ");
+    }
+  }
+  chunks.push(token);
+}
+
 function renderMessageParts(partsRaw: unknown): string {
   if (!Array.isArray(partsRaw)) return "";
   const chunks: string[] = [];
@@ -380,22 +407,105 @@ function renderMessageParts(partsRaw: unknown): string {
     const p = asRecord(part);
     const type = String(p.type ?? "");
     if (type === "text") {
-      const t = asRecord(p.text).text;
-      if (typeof t === "string") chunks.push(t);
+      const t = typeof p.text === "string" ? p.text : asRecord(p.text).text;
+      if (typeof t === "string" && t.length > 0) {
+        chunks.push(t);
+      }
     } else if (type === "mention") {
       const m = asRecord(p.mention);
-      const h = typeof m.handle === "string" ? m.handle : "";
-      if (h) chunks.push(`@${h}`);
+      const h = firstNonEmptyString(m.handle);
+      if (h) {
+        appendPartToken(chunks, `@${h}`, true);
+      }
+    } else if (type === "resource_ref") {
+      const r = asRecord(p.resource_ref);
+      const refKind = firstNonEmptyString(r.ref_kind) ?? "resource";
+      const label = firstNonEmptyString(r.label);
+      const refPath = firstNonEmptyString(r.path);
+      const devName = firstNonEmptyString(r.device_name, r.device_id);
+      const primary =
+        refKind === "file"
+          ? (refPath ?? label ?? firstNonEmptyString(r.key) ?? "file")
+          : (label ?? refPath ?? firstNonEmptyString(r.key) ?? refKind);
+      const token = devName ? `[${refKind}: ${primary} @ ${devName}]` : `[${refKind}: ${primary}]`;
+      appendPartToken(chunks, token, true);
     } else if (type === "attachment") {
       const a = asRecord(p.attachment);
-      const name = String(a.filename ?? a.ref ?? a.file_id ?? "attachment");
-      chunks.push(`[attachment: ${name}]`);
+      const name =
+        firstNonEmptyString(a.name, a.drive_uri, a.path, a.filename, a.ref, a.file_id) ??
+        "attachment";
+      const loc = firstNonEmptyString(a.drive_uri, a.path);
+      const token =
+        loc && loc !== name ? `[attachment: ${name} (${loc})]` : `[attachment: ${name}]`;
+      appendPartToken(chunks, token, true);
     }
   }
   return chunks.join("");
 }
 
-function formatGroupMessages(data: unknown, target: ResolvedGroupTarget, style: FormatStyle): string {
+function extractMembersById(data: unknown): {
+  membersById: Map<string, GroupMemberSummary>;
+  title?: string;
+} {
+  const rec = asRecord(data);
+  const membersRaw = Array.isArray(rec.members) ? rec.members : [];
+  const membersById = new Map<string, GroupMemberSummary>();
+  for (const item of membersRaw) {
+    const m = asRecord(item);
+    const id = firstNonEmptyString(m.id);
+    if (!id) continue;
+    membersById.set(id, {
+      id,
+      handle: firstNonEmptyString(m.handle) ?? "",
+      displayName: firstNonEmptyString(m.display_name) ?? "",
+    });
+  }
+  const title = firstNonEmptyString(rec.title);
+  return { membersById, ...(title ? { title } : {}) };
+}
+
+function formatMessageSender(
+  msg: Record<string, unknown>,
+  membersById: ReadonlyMap<string, GroupMemberSummary>,
+): string {
+  const pid = firstNonEmptyString(msg.sender_participant_id);
+  const senderKind = firstNonEmptyString(msg.sender_kind);
+  const member = pid ? membersById.get(pid) : undefined;
+  if (member) {
+    const handle = member.handle ? `@${member.handle}` : member.displayName || member.id;
+    if (
+      member.displayName &&
+      member.handle &&
+      member.displayName !== member.handle &&
+      `@${member.displayName}` !== handle
+    ) {
+      return `${handle} (${member.displayName})`;
+    }
+    return handle;
+  }
+
+  // Backward-compatible fallback if a payload embeds `msg.sender`.
+  const legacySender = asRecord(msg.sender);
+  const legacyHandle = firstNonEmptyString(legacySender.handle);
+  const legacyDisplayName = firstNonEmptyString(legacySender.display_name);
+  if (legacyHandle) {
+    const formatted = `@${legacyHandle}`;
+    return legacyDisplayName && `@${legacyDisplayName}` !== formatted
+      ? `${formatted} (${legacyDisplayName})`
+      : formatted;
+  }
+  if (legacyDisplayName) return legacyDisplayName;
+
+  if (pid) return senderKind ? `${pid} (${senderKind})` : pid;
+  return senderKind ?? "member";
+}
+
+function formatGroupMessages(
+  data: unknown,
+  target: ResolvedGroupTarget,
+  style: FormatStyle,
+  membersById: ReadonlyMap<string, GroupMemberSummary> = new Map(),
+): string {
   const rec = asRecord(data);
   const roomId = String(rec.room_id ?? target.roomId);
   const events = Array.isArray(rec.events) ? rec.events.map(asRecord) : [];
@@ -431,10 +541,7 @@ function formatGroupMessages(data: unknown, target: ResolvedGroupTarget, style: 
 
     if (kind === "message") {
       const msg = asRecord(ev.message);
-      const sender = asRecord(msg.sender);
-      const handle = typeof sender.handle === "string" && sender.handle ? `@${sender.handle}` : String(sender.display_name ?? "unknown");
-      const displayName = typeof sender.display_name === "string" ? sender.display_name : "";
-      const who = displayName && `@${displayName}` !== handle ? `${handle} (${displayName})` : handle;
+      const who = formatMessageSender(msg, membersById);
       const body = renderMessageParts(msg.parts) || String(msg.preview_text ?? "");
       const replySuffix = msg.reply_to_seq !== undefined && msg.reply_to_seq !== null ? ` [reply #${String(msg.reply_to_seq)}]` : "";
       lines.push(`${paint.dim(`${seq} [${ts}]`, style)} ${paint.bold(who, style)}${replySuffix}:`);
@@ -444,9 +551,13 @@ function formatGroupMessages(data: unknown, target: ResolvedGroupTarget, style: 
         const receipts = dlvs
           .map((d) => {
             const targetPid = String(d.target_participant_id ?? "?");
+            const targetMember = membersById.get(targetPid);
+            const targetLabel = targetMember?.handle
+              ? `@${targetMember.handle}`
+              : targetMember?.displayName || targetPid;
             const st = String(d.status ?? "?");
             const err = typeof d.error_code === "string" && d.error_code ? `:${d.error_code}` : "";
-            return `${targetPid}=${st}${err}`;
+            return `${targetLabel}=${st}${err}`;
           })
           .join(", ");
         lines.push(paint.dim(`  ↳ deliveries: ${receipts}`, style));
@@ -549,12 +660,29 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
     if (limit !== undefined) args.limit = limit;
 
     const res = await client.callTool("read_group_messages", args);
-    target = recordAndEnrichTarget(dataDir, target);
+    let membersById = new Map<string, GroupMemberSummary>();
+    let resolvedTitle: string | undefined;
+    if (!isJson) {
+      const eventsList = Array.isArray(asRecord(res.data).events)
+        ? (asRecord(res.data).events as unknown[])
+        : [];
+      if (eventsList.length > 0) {
+        try {
+          const membersRes = await client.callTool("list_group_members", { room_id: target.roomId });
+          const extracted = extractMembersById(membersRes.data);
+          membersById = extracted.membersById;
+          resolvedTitle = extracted.title;
+        } catch {
+          // Best-effort member lookup for human-readable handles; degrade gracefully to participant IDs.
+        }
+      }
+    }
+    target = recordAndEnrichTarget(dataDir, target, resolvedTitle);
     if (res.data && typeof res.data === "object" && !Array.isArray(res.data) && target.handle) {
       (res.data as Record<string, unknown>).handle = target.handle;
     }
     if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
-    else stdout.write(formatGroupMessages(res.data, target, style));
+    else stdout.write(formatGroupMessages(res.data, target, style, membersById));
     return EXIT_OK;
   }
 
@@ -572,8 +700,24 @@ export async function handleGroupCommand(ctx: OrchesCommandContext): Promise<num
     const delivery = deliveryRaw && deliveryRaw !== "auto" ? deliveryRaw : undefined;
     const replyToSeq = parseIntFlag(lastVal(parsed, "reply-to-seq"), "--reply-to-seq", 1, Number.MAX_SAFE_INTEGER);
     const clientMsgId = resolveIdempotencyKeyFlags(parsed, "grp_");
-    const rawAs = lastVal(parsed, "as")?.trim() || env.AA_GROUP_HANDLE?.trim() || "";
-    const asHandle = rawAs ? rawAs.replace(/^@+/u, "") : undefined;
+    const asFlag = lastVal(parsed, "as");
+    let asHandle: string | undefined;
+    if (asFlag !== undefined) {
+      const trimmed = asFlag.trim();
+      const lowered = trimmed.toLowerCase();
+      if (trimmed === "" || lowered === "human" || lowered === "self") {
+        // Explicit `--as ""`, `--as human`, or `--as self` forces human identity (ignoring AA_GROUP_HANDLE).
+        asHandle = undefined;
+      } else {
+        const cleaned = trimmed.replace(/^@+/u, "");
+        asHandle = cleaned || undefined;
+      }
+    } else {
+      const envAs = env.AA_GROUP_HANDLE?.trim().replace(/^@+/u, "") ?? "";
+      if (envAs) {
+        asHandle = envAs;
+      }
+    }
 
     const textFlag = lastVal(parsed, "text");
     const promptFile = lastVal(parsed, "prompt-file");

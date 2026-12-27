@@ -600,7 +600,7 @@ export class DeviceGate {
     if (
       ctx.tokenPrincipal?.startsWith("mcp:") ||
       ctx.metadata["aa-caller"] === "mcp" ||
-      ctx.metadata["aa-via"] === "chat"
+      (ctx.tokenPrincipal === null && ctx.metadata["aa-via"] === "chat")
     ) {
       const principal =
         ctx.tokenPrincipal ?? (ctx.metadata["aa-via"] === "chat" ? "chat" : "mcp");
@@ -1038,8 +1038,10 @@ export class DeviceGate {
 
           // Server-side `aa.chat.v1` group routing (`aa-via: "chat"`) is strictly scoped to
           // 4 minimal `aap.v1.Sessions` methods in normal mode, independent of `allowCloudMcp`.
+          // Require `tokenPrincipal === null` so no scoped token (current `mcp:*` or future
+          // non-`mcp:` scoped tokens) can ever bypass `allowCloudMcp` by setting `aa-via: "chat"`.
           const isChatDirectCall =
-            !ctx.tokenPrincipal?.startsWith("mcp:") && ctx.metadata["aa-via"] === "chat";
+            ctx.tokenPrincipal === null && ctx.metadata["aa-via"] === "chat";
           if (isChatDirectCall) {
             if (CHAT_DIRECT_ALLOWED_METHODS.get(ctx.service)?.has(ctx.method)) {
               return next();

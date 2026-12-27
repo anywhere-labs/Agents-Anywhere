@@ -437,7 +437,7 @@ export function commandHelpText(command: string, channel?: AppChannel): string |
         "",
         "Environment fallbacks:",
         "  AA_GROUP_ID             Default room ID when [group] is omitted",
-        "  AA_GROUP_HANDLE         Default --as @handle when posting from a group-bound Agent session",
+        "  AA_GROUP_HANDLE         Default --as @handle when posting from a group-bound Agent session (pass --as human|self|\"\" to post as human)",
         "",
         "Examples:",
         "  orches group ls",

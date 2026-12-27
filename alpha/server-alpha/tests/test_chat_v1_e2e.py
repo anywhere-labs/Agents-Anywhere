@@ -102,6 +102,11 @@ class _SetCursorReq(BaseModel):
     last_read_seq: int
 
 
+class _RenameDeviceReq(BaseModel):
+    device_id: str
+    name: str
+
+
 @service("aap.v1.Sessions", targeted=True)
 class _FakeChatConnectorSessions:
     """Simulated Connector ``aap.v1.Sessions`` verifying metadata & prompts."""
@@ -272,14 +277,29 @@ async def test_aa_chat_v1_real_local_router_e2e(tmp_path: Path, db_engine, redis
                     Mesh(Router(router_url), token=bob_tok) as bob_mesh,
                 ):
                     # 1. Strict Router scope isolation: client cannot call device methods; device cannot call client methods.
-                    with pytest.raises(PermissionDeniedError):
+                    #    Real meshcall-router scope denials have no `details.source == "server"`.
+                    with pytest.raises(PermissionDeniedError) as router_client_exc:
                         await alice_mesh.call_unary(
                             CHAT_SERVICE_NAME, "list_tracked_sessions", EmptyRequest(), TrackedSessionsResponse
                         )
-                    with pytest.raises(PermissionDeniedError):
+                    assert (router_client_exc.value.details or {}).get("source") != "server"
+
+                    with pytest.raises(PermissionDeniedError) as router_dev_exc:
                         await dev_caller.call_unary(
                             CHAT_SERVICE_NAME, "create_room", _CreateRoomReq(title="Forbidden"), RoomDetailResponse
                         )
+                    assert (router_dev_exc.value.details or {}).get("source") != "server"
+
+                    # 1b. P1-2: Server-level ForbiddenError over live `aa.v3.Control` preserves `details.source == "server"`.
+                    with pytest.raises(PermissionDeniedError) as srv_forbidden_exc:
+                        await bob_mesh.call_unary(
+                            "aa.v3.Control",
+                            "rename_device",
+                            _RenameDeviceReq(device_id=dev_id, name="Hijacked"),
+                            _GenericOut,
+                        )
+                    assert isinstance(srv_forbidden_exc.value.details, dict)
+                    assert srv_forbidden_exc.value.details.get("source") == "server"
 
                     # 2. Alice creates room with agent over live aa.chat.v1.Chat RPC.
                     created = await alice_mesh.call_unary(

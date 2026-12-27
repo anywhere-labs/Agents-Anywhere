@@ -146,12 +146,8 @@ export class RemoteConnectionService extends Service {
         return true;
       }
       this.routerToken = null;
-      try {
-        await this.connectInternal(true);
-        return this.isConnected;
-      } catch {
-        return false;
-      }
+      await this.connectInternal(false);
+      return this.isConnected;
     });
   }
 

@@ -112,14 +112,15 @@ def _require_device(ctx: RpcContext) -> DevicePrincipal:
 
 
 def _translate_error(exc: ControlError) -> Exception:
+    details = {"source": "server", "reason": exc.code}
     if isinstance(exc, UnauthenticatedError):
-        return MeshUnauthenticatedError(exc.message)
+        return MeshUnauthenticatedError(exc.message, details=details)
     if isinstance(exc, ForbiddenError):
-        return MeshPermissionDeniedError(exc.message)
+        return MeshPermissionDeniedError(exc.message, details=details)
     if isinstance(exc, ValidationError):
-        return MeshInvalidArgumentError(exc.message)
+        return MeshInvalidArgumentError(exc.message, details=details)
     if isinstance(exc, RateLimitError):
-        return MeshResourceExhaustedError(exc.message)
+        return MeshResourceExhaustedError(exc.message, details=details)
     if isinstance(exc, DeviceOfflineError):
         # Use an application-defined error code instead of `unavailable` so normal calls against
         # offline devices never trip meshcall-router's circuit breaker on `aa.v3.Control`.
@@ -127,13 +128,13 @@ def _translate_error(exc: ControlError) -> Exception:
             "device_offline",
             exc.message,
             retryable=True,
-            details={"reason": "device_offline"},
+            details={"source": "server", "reason": "device_offline"},
         )
     if isinstance(exc, UpstreamUnavailableError):
-        return MeshUnavailableError(exc.message, retryable=True)
+        return MeshUnavailableError(exc.message, retryable=True, details=details)
     if isinstance(exc, NotFoundError):
-        return MeshInvalidArgumentError(exc.message)
-    return MeshCallError(exc.code, exc.message)
+        return MeshInvalidArgumentError(exc.message, details=details)
+    return MeshCallError(exc.code, exc.message, details=details)
 
 
 _T = TypeVar("_T")

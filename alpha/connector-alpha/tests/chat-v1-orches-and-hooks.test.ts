@@ -8,16 +8,21 @@ import test from "node:test";
 
 import type { AapHandler } from "@anywhere-labs/aap";
 import {
+  LocalRouter,
+  Mesh,
   MeshCallError,
   MethodNotFoundError,
   PermissionDeniedError,
+  query,
+  service,
+  z,
   type E2EPeer,
-  type Mesh,
   type RpcContext,
   type RpcLogger,
   type Tunnel,
 } from "meshcall";
 
+import { computeProfileId } from "../src/common/paths.js";
 import { runOrchesCli } from "../src/cli/orches-cli.js";
 import { EXIT_ORCHES_AUTH } from "../src/cli/orches-client.js";
 import {
@@ -27,6 +32,12 @@ import {
   type SessionSendAcceptedEvent,
 } from "../src/host/chat-activity-reporter.js";
 import {
+  CloudClient,
+  CloudHttpError,
+  type DeviceRouterTokens,
+} from "../src/host/cloud-client.js";
+import { ConnectorHost } from "../src/host/connector-host.js";
+import {
   AAP_MESHCALL_AGENTS_SERVICE,
   AAP_MESHCALL_SESSIONS_SERVICE,
 } from "../src/contracts/timeline-types.js";
@@ -35,6 +46,7 @@ import { LOCAL_MCP_DISCOVERY_FILE } from "../src/runtime/mcp/local-mcp-server.js
 import { DeviceGate } from "../src/security/device-gate.js";
 import { CacheDb } from "../src/storage/cache-db.js";
 import { StateDb } from "../src/storage/state-db.js";
+import { waitFor } from "./_helpers/test-helpers.js";
 
 function createMemoryIo(inputText = "", env: NodeJS.ProcessEnv = {}) {
   let stdoutText = "";
@@ -154,6 +166,7 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   const room1Id = "rm_alpha111111111111111111";
   const room2Id = "rm_beta2222222222222222222";
   const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let failListMembers = false;
 
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -258,6 +271,13 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     }
 
     if (name === "list_group_members") {
+      if (failListMembers) {
+        reply({
+          content: [{ type: "text", text: JSON.stringify({ error: "temporary_unavailable" }) }],
+          isError: true,
+        });
+        return;
+      }
       ok({
         room_id: args.room_id,
         title: "Release War Room",
@@ -283,6 +303,9 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     }
 
     if (name === "read_group_messages") {
+      // Matches exact `chat_models.py` Phase 1A wire contract:
+      // MessagePayload (`sender_participant_id`, `sender_kind`, `parts`, `preview_text`),
+      // TextPartPayload (`text: { text }`), MentionPartPayload, ResourceRefPartPayload, AttachmentPartPayload.
       ok({
         room_id: args.room_id,
         has_more: true,
@@ -293,9 +316,73 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
             kind: "message",
             created_at: "2026-12-27T10:00:00Z",
             message: {
-              sender: { handle: "alice", display_name: "Alice" },
-              parts: [{ type: "text", text: "Please check build @coder" }],
+              sender_participant_id: "pt_alice",
+              sender_kind: "human",
+              parts: [
+                { type: "text", text: { text: "Please check build " } },
+                {
+                  type: "mention",
+                  mention: {
+                    participant_id: "pt_coder",
+                    handle: "coder",
+                    display_name: "Codex Mac",
+                    kind: "agent",
+                  },
+                },
+                {
+                  type: "resource_ref",
+                  resource_ref: {
+                    ref_kind: "file",
+                    key: "dev_1:/repo/src/app.ts",
+                    label: "app.ts",
+                    device_id: "dev_1",
+                    device_name: "MacBook",
+                    path: "/repo/src/app.ts",
+                  },
+                },
+                {
+                  type: "attachment",
+                  attachment: {
+                    name: "build.log",
+                    mime_type: "text/plain",
+                    size_bytes: 2048,
+                    drive_uri: "drive:/Logs/build.log",
+                  },
+                },
+              ],
               preview_text: "Please check build @coder",
+            },
+          },
+          {
+            id: "ev_1b",
+            seq: 10.5,
+            kind: "message",
+            created_at: "2026-12-27T10:00:30Z",
+            message: {
+              sender_participant_id: "pt_coder",
+              sender_kind: "agent",
+              parts: [
+                { type: "text", text: { text: "Inspecting" } },
+                {
+                  type: "resource_ref",
+                  resource_ref: {
+                    ref_kind: "session",
+                    key: "dev_1:codex:s1",
+                    label: "Release Triage",
+                    device_id: "dev_1",
+                    device_name: "MacBook",
+                    session_id: "codex:s1",
+                  },
+                },
+                {
+                  type: "attachment",
+                  attachment: {
+                    name: "/tmp/trace.json",
+                    path: "/tmp/trace.json",
+                  },
+                },
+              ],
+              preview_text: "Inspecting",
             },
           },
           {
@@ -402,12 +489,28 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     0,
     readIo.err(),
   );
-  assert.deepEqual(toolCalls.at(-1)?.args, { room_id: room1Id, after_seq: 9, limit: 25 });
-  assert.match(readIo.out(), /Please check build @coder/);
+  const lastReadCall = [...toolCalls].reverse().find((c) => c.name === "read_group_messages");
+  assert.deepEqual(lastReadCall?.args, { room_id: room1Id, after_seq: 9, limit: 25 });
+  // Participant IDs resolved via `list_group_members` (never "unknown:")
+  assert.match(readIo.out(), /@alice \(Alice\):/);
+  assert.match(readIo.out(), /@coder \(Codex Mac\):/);
+  assert.doesNotMatch(readIo.out(), /\bunknown:/);
+  // Real `TextPartPayload`, `MentionPartPayload`, `ResourceRefPartPayload`, and `AttachmentPartPayload` rendered cleanly
+  assert.match(readIo.out(), /Please check build @coder \[file: \/repo\/src\/app\.ts @ MacBook\] \[attachment: build\.log \(drive:\/Logs\/build\.log\)\]/);
+  assert.match(readIo.out(), /Inspecting \[session: Release Triage @ MacBook\] \[attachment: \/tmp\/trace\.json\]/);
   assert.match(readIo.out(), /\[private_chat\] Alice chatted privately with @coder/);
   assert.match(readIo.out(), /\[approval:pending\] Run deploy script/);
   assert.match(readIo.out(), /\[system:room_paused\] Paused by Alice/);
-  assert.match(readIo.out(), /deliveries: pt_coder=delivered/);
+  assert.match(readIo.out(), /deliveries: @coder=delivered/);
+
+  // Member lookup failure degrades gracefully to participant_id + sender_kind (never fails & never prints "unknown:")
+  failListMembers = true;
+  const readFallbackIo = createMemoryIo();
+  assert.equal(await runOrchesCli([...baseArgs, "group", "read", "g1"], readFallbackIo), 0, readFallbackIo.err());
+  assert.match(readFallbackIo.out(), /pt_alice \(human\):/);
+  assert.match(readFallbackIo.out(), /deliveries: pt_coder=delivered/);
+  assert.doesNotMatch(readFallbackIo.out(), /\bunknown:/);
+  failListMembers = false;
 
   // 4. `group post` via stdin heredoc, `--as`, `--delivery`, `--client-msg-id`, and `AA_GROUP_ID`/`AA_GROUP_HANDLE`
   const postStdinIo = createMemoryIo("Line 1 with `code`\nLine 2 @reviewer\n");
@@ -449,6 +552,21 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   assert.equal(envArgs.as_handle, "reviewer");
   assert.equal("delivery" in envArgs, false, "--delivery auto must omit delivery override");
   assert.match(String(envArgs.client_msg_id ?? ""), /^grp_/);
+
+  // Explicit `--as ""`, `--as human`, and `--as self` force human identity even when AA_GROUP_HANDLE is set
+  for (const overrideVal of ["", "human", "self", "HUMAN"]) {
+    const humanIo = createMemoryIo("", { AA_GROUP_ID: room2Id, AA_GROUP_HANDLE: "reviewer" });
+    assert.equal(
+      await runOrchesCli(
+        [...baseArgs, "group", "post", "--as", overrideVal, "--text", `Human override ${overrideVal || "empty"}`],
+        humanIo,
+      ),
+      0,
+      humanIo.err(),
+    );
+    const humanArgs = toolCalls.at(-1)?.args ?? {};
+    assert.equal("as_handle" in humanArgs, false, `--as "${overrideVal}" must omit as_handle and ignore AA_GROUP_HANDLE`);
+  }
 
   // Bare group handle without text is rejected with exit 2 (never posted as message body!)
   const preBareCount = toolCalls.length;
@@ -807,6 +925,31 @@ test("DeviceGate allows strictly 4 aap.v1.Sessions methods for aa-via=chat in no
       (err.details as Record<string, unknown> | undefined)?.reason === "mcp_disabled",
   );
 
+  // Any non-null scoped `tokenPrincipal` (even non-`mcp:`) MUST NOT hit `isChatDirectCall`
+  for (const [principal, meta, expectedReason] of [
+    ["scoped:partner_1", { "aa-via": "chat" }, "mcp_forbidden"],
+    ["control:server-v3", { "aa-via": "chat" }, "mcp_forbidden"],
+    ["scoped:partner_1", { "aa-via": "chat", "aa-caller": "mcp" }, "mcp_disabled"],
+  ] as const) {
+    await assert.rejects(
+      interceptor(
+        makeMockCtx({
+          service: AAP_MESHCALL_SESSIONS_SERVICE,
+          method: "send",
+          tokenPrincipal: principal,
+          metadata: { ...meta },
+        }),
+        {},
+        async () => ({ ok: true }),
+      ),
+      (err: unknown) =>
+        err instanceof MeshCallError &&
+        err.code === "permission_denied" &&
+        (err.details as Record<string, unknown> | undefined)?.reason === expectedReason,
+      `non-null principal ${principal} with aa-via=chat must be rejected with ${expectedReason}`,
+    );
+  }
+
   // Encrypted mode: 100% rejected for ALL 4 methods with e2e_peer_required!
   stateDb.upsertProfileBinding("prof-chat-1", "https://alpha.agents-anywhere.test", "usr_alice", {
     ...existing,
@@ -1053,4 +1196,127 @@ test("MultiAgentAapHub wakes idle-sleeping agent on aa-via=chat send and interac
   assert.deepEqual(interactRes, { resolved: true });
   assert.equal(hub.runtimeInfo("codex").sleeping, false);
   assert.equal(interactCalls, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 4. P0-1 regression: `refreshForPermissionDenied` schedules retry on transient
+//    token-fetch failure and recovers online automatically
+// ---------------------------------------------------------------------------
+
+test("RemoteConnectionService.refreshForPermissionDenied schedules backoff retry after transient 502 and recovers online", { timeout: 25_000 }, async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-chat-refresh-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const cloudRouter = await LocalRouter.start({ port: 0 });
+  t.after(() => cloudRouter.stop().catch(() => undefined));
+
+  let fetchAttempts = 0;
+  let trackedRpcCalls = 0;
+  let trackedSucceeded = 0;
+
+  @service(CHAT_SERVICE_NAME, { description: "Mock aa.chat.v1.Chat for permission-denied refresh recovery test." })
+  class MockChatService {
+    @query({
+      description: "Return tracked sessions (simulates router PermissionDenied on first old token).",
+      input: {},
+      output: z.object({
+        device_id: z.string(),
+        tracked_session_ids: z.array(z.string()),
+      }),
+    })
+    async list_tracked_sessions() {
+      trackedRpcCalls += 1;
+      if (fetchAttempts <= 1) {
+        // Real meshcall-router scope denials have no `details.source` ("server").
+        throw new PermissionDeniedError("missing aa.chat.v1.Chat scope");
+      }
+      trackedSucceeded += 1;
+      return { device_id: "dev_retry_1", tracked_session_ids: ["codex:recovered_s1"] };
+    }
+  }
+
+  const chatServerMesh = new Mesh(cloudRouter);
+  chatServerMesh.mount(new MockChatService());
+  const chatServing = await chatServerMesh.startServing({ accessLog: false });
+  t.after(async () => {
+    await chatServing.close({ drain: false }).catch(() => undefined);
+    await chatServerMesh.close().catch(() => undefined);
+  });
+
+  class Transient502CloudClient extends CloudClient {
+    override async fetchRouterTokens(): Promise<DeviceRouterTokens> {
+      fetchAttempts += 1;
+      if (fetchAttempts === 2) {
+        // Transient 502 during `refreshForPermissionDenied`: must NOT leave Connector permanently stuck offline!
+        throw new CloudHttpError(502, "Bad Gateway");
+      }
+      return {
+        device_id: "dev_retry_1",
+        principal: "device:dev_retry_1",
+        tokens: [
+          {
+            router_id: "r1",
+            router_url: cloudRouter.url,
+            token: `mt_chat_tok_${fetchAttempts}`,
+            token_id: `tok_${fetchAttempts}`,
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        ],
+      };
+    }
+  }
+
+  const host = new ConnectorHost({
+    dataDir: dir,
+    skipLock: true,
+    enablePresence: false,
+    remoteLinkMonitorIntervalMs: 50,
+    cloudClient: new Transient502CloudClient(),
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+  await host.start();
+  t.after(() => host.stop());
+
+  const serverUrl = "https://control.example.test";
+  const userId = "usr_retry";
+  const profileId = computeProfileId(serverUrl, userId);
+  host.stateDb.upsertProfileAuth(profileId, serverUrl, userId, {
+    accessToken: "at_1",
+    refreshToken: "rt_1",
+    accessLevel: "full",
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    user: { id: userId, email: "retry@example.test" },
+  });
+  host.stateDb.upsertProfileBinding(profileId, serverUrl, userId, {
+    deviceId: "dev_retry_1",
+    deviceName: "Mac-Retry",
+    deviceSecret: "sec_1",
+    mode: "normal",
+    enrollOnline: true,
+    allowMcp: false,
+    e2ePrivateKey: "priv",
+    e2ePublicKey: "pub",
+  });
+  host.stateDb.setActiveProfileId(profileId);
+
+  await host.goOnline({});
+
+  // Wait for `ChatActivityReporterPlugin` -> `refreshForPermissionDenied` -> transient 502 error state!
+  await waitFor(
+    () => fetchAttempts >= 2 && host.getStatus().connection === "error" && !host.remoteConnected,
+    5_000,
+    "refreshForPermissionDenied transient 502 transitions connection to error",
+  );
+
+  // `connectInternal(false)` must have scheduled backoff retry (~2s) that brings Connector back online!
+  await waitFor(
+    () =>
+      fetchAttempts >= 3 &&
+      host.remoteConnected === true &&
+      host.getStatus().connection === "online" &&
+      trackedSucceeded >= 1,
+    10_000,
+    "scheduled backoff retry brings Connector back online and syncs tracked sessions",
+  );
+  assert.ok(trackedRpcCalls >= 2, "expected initial denied call plus post-recovery tracked sync");
 });

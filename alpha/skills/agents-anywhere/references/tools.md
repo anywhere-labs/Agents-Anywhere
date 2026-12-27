@@ -2,7 +2,7 @@
 
 ## 1. Connecting with Orches CLI (Recommended)
 
-`orches` (native Go CLI shipped with Agents Anywhere Desktop, with Node fallback via `anywhere-cli orches`) is a fast CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `anywhere-cli`), eliminating incompatible MCP client & OAuth setup across different coding agents.
+`orches` (TypeScript CLI bundled with a shared Node runtime inside Agents Anywhere Desktop, or installed standalone via `anywhere-cli`) is a fast CLI proxy over Agents Anywhere MCP. It reuses your existing Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`, shared with Agents Anywhere Desktop and `anywhere-cli`), eliminating incompatible MCP client & OAuth setup across different coding agents.
 
 By default, `orches` outputs **compact Natural Language** designed for both coding agents and humans (exact inline IDs/paths, explicit read-only/approval constraints, and CLI-native `Next:` hints). Pass `--json` whenever you want strict machine-readable JSON.
 
@@ -108,7 +108,7 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 - **CLI**: `orches group ls [--archived|--include-archived] [--json]`
 - **Inputs**: `include_archived?` (boolean, default `false`).
 - **Returns**: `{ rooms: [{ room, handle?, unread_count, last_event_seq, last_event_preview?, last_event_at?, participant_count, active_agent_count, pending_interaction_count, read_cursor }] }`.
-- **Short addressing**: `orches` caches stable handles (`g1`, `g2`, …) and `last_group` in `<dataDir>/orches-cache.json`.
+- **Short addressing**: `orches` caches stable handles (`g1`, `g2`, …) and `last_group` in `<dataDir>/orches-groups-cache.json`.
 
 ### `get_group_status` (`sessions:read`, read-only, Cloud MCP)
 - **CLI**: `orches group status [group] [--json]`
@@ -127,7 +127,7 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 
 ### `post_group_message` (`sessions:write`, Cloud MCP)
 - **CLI**: `orches group post [group] [text | -] [--text T | --stdin | --prompt-file F] [--as <handle>] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--client-msg-id KEY] [--json]`
-- **Inputs**: `room_id`, `content`, `as_handle?` (omit to post as authenticated human; falls back to `AA_GROUP_HANDLE` in CLI), `mentions?`, `delivery?` (`"queue" | "defer" | "interrupt"`; omit / `--delivery auto` for room default), `client_msg_id?`, `reply_to_seq?`.
+- **Inputs**: `room_id`, `content`, `as_handle?` (omit to post as authenticated human; falls back to `AA_GROUP_HANDLE` in CLI — pass `--as ""`, `--as human`, or `--as self` to override), `mentions?`, `delivery?` (`"queue" | "defer" | "interrupt"`; omit / `--delivery auto` for room default), `client_msg_id?`, `reply_to_seq?`.
 - **Returns**: `{ event, deliveries, deduplicated }`.
 
 ### `list_files` (`devices:read`, read-only)

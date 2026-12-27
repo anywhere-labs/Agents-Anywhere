@@ -106,34 +106,35 @@ def _require_device(ctx: RpcContext) -> DevicePrincipal:
 
 
 def _translate_chat_error(exc: ControlError) -> Exception:
+    details = {"source": "server", "reason": exc.code}
     # Preserve namespaced `aa.chat.v1.*` domain error codes verbatim (never tripping circuit breakers).
     if exc.code.startswith("aa.chat.v1."):
         return MeshCallError(
             exc.code,
             exc.message,
             retryable=(exc.code == ERR_DEVICE_OFFLINE),
-            details={"reason": exc.code},
+            details=details,
         )
     if isinstance(exc, DeviceOfflineError):
         return MeshCallError(
             ERR_DEVICE_OFFLINE,
             exc.message,
             retryable=True,
-            details={"reason": ERR_DEVICE_OFFLINE},
+            details={"source": "server", "reason": ERR_DEVICE_OFFLINE},
         )
     if isinstance(exc, UnauthenticatedError):
-        return MeshUnauthenticatedError(exc.message)
+        return MeshUnauthenticatedError(exc.message, details=details)
     if isinstance(exc, ForbiddenError):
-        return MeshPermissionDeniedError(exc.message)
+        return MeshPermissionDeniedError(exc.message, details=details)
     if isinstance(exc, ValidationError):
-        return MeshInvalidArgumentError(exc.message)
+        return MeshInvalidArgumentError(exc.message, details=details)
     if isinstance(exc, RateLimitError):
-        return MeshResourceExhaustedError(exc.message)
+        return MeshResourceExhaustedError(exc.message, details=details)
     if isinstance(exc, UpstreamUnavailableError):
-        return MeshUnavailableError(exc.message, retryable=True)
+        return MeshUnavailableError(exc.message, retryable=True, details=details)
     if isinstance(exc, NotFoundError):
-        return MeshInvalidArgumentError(exc.message)
-    return MeshCallError(exc.code, exc.message)
+        return MeshInvalidArgumentError(exc.message, details=details)
+    return MeshCallError(exc.code, exc.message, details=details)
 
 
 @service(CHAT_SERVICE_NAME)
