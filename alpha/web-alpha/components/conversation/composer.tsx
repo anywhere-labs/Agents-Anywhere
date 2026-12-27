@@ -63,9 +63,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useIsMobile } from "@/hooks/use-mobile"
 import { findMatchingCommand } from "@/lib/aap/parts"
 import type { SelectionValue } from "@/lib/aap/web-client"
-import { useSessionGroupMembership } from "@/lib/chat/chat-context"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
-import { toComposerGroupContext } from "@/lib/workbench/group-mentions"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -390,14 +388,6 @@ export const Composer = memo(function Composer({
   const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (token !== null || menuForced)))
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
 
-  const sessionGroupMembership = useSessionGroupMembership(
-    mentionContext?.deviceId,
-    mentionContext?.sessionId
-  )
-  const resolvedGroupContext = useMemo(
-    () => mentionContext?.groupContext ?? toComposerGroupContext(sessionGroupMembership),
-    [mentionContext?.groupContext, sessionGroupMembership]
-  )
   const mentionOpen = !disabled && !menuOpen && atTrigger !== null && !mentionDismissed && Boolean(workbench)
   const mentionCandidates = useMentionCandidates({
     open: mentionOpen,
@@ -511,7 +501,6 @@ export const Composer = memo(function Composer({
       const compiled = compileComposerPrompt(segments, {
         currentDeviceId: mentionContext?.deviceId,
         isOrchesAssistant: mentionContext?.isOrchesAssistant,
-        groupContext: resolvedGroupContext,
         locale,
       })
       const raw = onSubmit(compiled, delivery)

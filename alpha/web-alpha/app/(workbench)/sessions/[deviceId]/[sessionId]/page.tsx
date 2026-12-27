@@ -1831,7 +1831,6 @@ export default function SessionWorkspacePage() {
           <ConversationHeader
             title={title}
             deviceId={deviceId}
-            sessionId={sessionId}
             deviceName={device?.name}
             agent={agentId || undefined}
             agentName={agentId ? agentName : undefined}

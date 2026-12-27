@@ -4,7 +4,7 @@
 // Matches the live composer pill (`mention-editor.tsx`) 1:1 in iconography, device color dots,
 // typography, and semantic Anywhere UI tokens so sent messages read seamlessly like the input box.
 import { Fragment, useMemo } from "react"
-import { FileTextIcon, FolderIcon, LockIcon, UsersIcon } from "lucide-react"
+import { FileTextIcon, FolderIcon, LockIcon } from "lucide-react"
 
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
@@ -31,25 +31,6 @@ export function MentionPill({
 
   const icon = (() => {
     switch (mention.kind) {
-      case "group_member":
-        if (mention.memberKind === "agent" && mention.agent) {
-          return (
-            <>
-              <AgentIcon
-                agent={mention.agent}
-                name={mention.agentName}
-                className="size-3.5 shrink-0 text-foreground/85"
-              />
-              <span
-                className={cn(
-                  "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-background dark:ring-secondary",
-                  swatch.dotClass
-                )}
-              />
-            </>
-          )
-        }
-        return <UsersIcon className="size-3.5 shrink-0 text-foreground/80" />
       case "session":
         return (
           <>

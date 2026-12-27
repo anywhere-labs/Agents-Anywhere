@@ -794,9 +794,8 @@ export class MobileBridge {
   }
 
   navOpenRoute(opts: {
-    kind: "device" | "group" | "orches" | "settings" | "help"
+    kind: "device" | "orches" | "settings" | "help"
     deviceId?: string
-    roomId?: string
     tab?: string
     section?: string
     slug?: string
@@ -806,7 +805,6 @@ export class MobileBridge {
       type: "nav.open_route",
       kind: opts.kind,
       ...(opts.deviceId !== undefined ? { device_id: opts.deviceId } : {}),
-      ...(opts.roomId !== undefined ? { room_id: opts.roomId } : {}),
       ...(opts.tab !== undefined ? { tab: opts.tab } : {}),
       ...(opts.section !== undefined ? { section: opts.section } : {}),
       ...(opts.slug !== undefined ? { slug: opts.slug } : {}),

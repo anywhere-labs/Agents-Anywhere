@@ -204,21 +204,13 @@ export class ControlPlaneClient {
   }
 
   private async callUnary<Req, Res>(method: string, req: Req): Promise<Res> {
-    return this.callServiceUnary<Req, Res>(CONTROL_SERVICE, method, req)
-  }
-
-  /**
-   * Call a unary RPC on any service mounted on the shared control-plane Mesh
-   * (e.g. `aa.v3.Control` or `aa.chat.v1.Chat`) with 1-shot token refresh on auth/scope errors.
-   */
-  async callServiceUnary<Req, Res>(service: string, method: string, req: Req): Promise<Res> {
     const mesh = await this.ensureMesh(false)
     try {
-      return await mesh.unary<Req, Res>(service, method, req)
+      return await mesh.unary<Req, Res>(CONTROL_SERVICE, method, req)
     } catch (err) {
       if (this.shouldRefreshOnError(err)) {
         const fresh = await this.ensureMesh(true, mesh)
-        return await fresh.unary<Req, Res>(service, method, req)
+        return await fresh.unary<Req, Res>(CONTROL_SERVICE, method, req)
       }
       throw err
     }
@@ -241,25 +233,6 @@ export class ControlPlaneClient {
       if (yielded || !this.shouldRefreshOnError(err)) throw err
     }
     yield* open(await this.ensureMesh(true, mesh))
-  }
-
-  /**
-   * Open a server stream on any service mounted on the shared control-plane Mesh
-   * (e.g. `aa.chat.v1.Chat/watch_rooms`, `aa.chat.v1.Chat/watch_room`) with 1-shot token refresh.
-   */
-  async *streamService<Req, Res>(
-    service: string,
-    method: string,
-    req: Req,
-    signal?: AbortSignal
-  ): AsyncGenerator<Res, void, void> {
-    const stream = this.streamWithRefresh((mesh) =>
-      mesh.serverStream<Req, Res>(service, method, req, signal ? { signal } : undefined)
-    )
-    for await (const item of stream) {
-      if (signal?.aborted) break
-      yield item
-    }
   }
 
   async close(): Promise<void> {

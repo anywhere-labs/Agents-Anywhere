@@ -147,10 +147,6 @@ const LOCK_PATHS = [
   "M7 11V7a5 5 0 0 1 10 0v4",
   "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z",
 ]
-const USERS_PATHS = [
-  "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
-  "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
-]
 const X_PATHS = ["M18 6 6 18", "m6 6 12 12"]
 
 /** Build an atomic, non-editable inline pill DOM element styled purely with semantic Anywhere UI tokens. */
@@ -174,21 +170,7 @@ function createMentionPillElement(
   iconWrap.className = "relative inline-flex size-3.5 shrink-0 items-center justify-center text-muted-foreground"
   iconWrap.setAttribute("aria-hidden", "true")
 
-  if (mention.kind === "group_member") {
-    if (mention.memberKind === "agent" && mention.agent) {
-      iconWrap.appendChild(
-        createAgentMarkSvg(mention.agent, mention.agentName ?? mention.label, "size-3.5 shrink-0 text-foreground/85")
-      )
-      const dot = document.createElement("span")
-      dot.className = cn(
-        "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-1 ring-secondary",
-        swatch.dotClass
-      )
-      iconWrap.appendChild(dot)
-    } else {
-      iconWrap.appendChild(createLucidePathSvg(USERS_PATHS, "size-3.5 shrink-0 text-foreground/80"))
-    }
-  } else if (mention.kind === "session") {
+  if (mention.kind === "session") {
     iconWrap.appendChild(createAgentMarkSvg(mention.agent, mention.agentName, "size-3.5 shrink-0 text-foreground/85"))
     const dot = document.createElement("span")
     dot.className = cn(
