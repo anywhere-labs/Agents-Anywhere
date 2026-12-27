@@ -21,6 +21,11 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import {
+  canShowAgentSignIn,
+  filterAllowedSignInMethods,
+  useModelCredentialsRestricted,
+} from "@/lib/mobile-embed/policy"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
@@ -90,6 +95,7 @@ export function DeviceAgents({
   onOpenPlugins?: () => void
 }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [unfolded, setUnfolded] = useState<boolean | null>(defaultUnfolded ? true : null)
   const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null)
@@ -360,6 +366,7 @@ export function DeviceAgents({
               updateInfo={updatesSnap.updates[a.id] ?? null}
               updating={Boolean(updatesSnap.updatingAgentIds[a.id])}
               readOnly={readOnly}
+              hideModelCredentials={hideModelCredentials}
               onOpen={() => {
                 if (readOnly) return
                 if (a.entry?.missing) setInstallId(a.id)
@@ -370,8 +377,10 @@ export function DeviceAgents({
                 setSignInTarget({
                   id: a.id,
                   name: a.name,
-                  methods: a.entry?.sign_in ?? [],
-                  supportsCredentials: isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
+                  methods: filterAllowedSignInMethods(a.entry?.sign_in ?? [], hideModelCredentials),
+                  supportsCredentials: hideModelCredentials
+                    ? false
+                    : isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
                   programName: a.entry?.program ?? a.entry?.command ?? null,
                 })
               }}
@@ -535,6 +544,7 @@ function UsableAgent({
   updateInfo,
   updating,
   readOnly = false,
+  hideModelCredentials = false,
   onOpen,
   onConfigureAuth,
   onSettings,
@@ -550,6 +560,7 @@ function UsableAgent({
   updateInfo: AgentUpdateInfo | null
   updating: boolean
   readOnly?: boolean
+  hideModelCredentials?: boolean
   onOpen: () => void
   onConfigureAuth: () => void
   onSettings: () => void
@@ -569,10 +580,12 @@ function UsableAgent({
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
   const canOpenAuthConfig = Boolean(
     isUnauthenticated &&
-      (authStatus?.can_sign_in ||
-        isNativeConfigurableAgent(a.id) ||
-        entry?.cc_switch ||
-        (entry?.sign_in?.length ?? 0) > 0)
+      canShowAgentSignIn({
+        signInMethods: entry?.sign_in,
+        canSignInFromAuthStatus: authStatus?.can_sign_in,
+        supportsModelGateway: isNativeConfigurableAgent(a.id) || Boolean(entry?.cc_switch),
+        hideModelCredentials,
+      })
   )
   const shortAuthLabel =
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
@@ -721,7 +734,7 @@ function UsableAgent({
                 onClick={onConfigureAuth}
                 className="h-7 gap-1 rounded-lg px-2 text-xs font-medium text-warning hover:bg-warning/10 hover:text-warning"
               >
-                <span>{t("device.agentAuthConfigureAction")}</span>
+                <span>{t(hideModelCredentials ? "agentSignIn.action" : "device.agentAuthConfigureAction")}</span>
                 <ArrowRightIcon className="size-3" aria-hidden="true" />
               </Button>
             )}

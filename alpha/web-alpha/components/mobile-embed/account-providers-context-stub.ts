@@ -24,6 +24,7 @@ import { runMobileTokensDeviceFlow } from "@/components/mobile-embed/mobile-toke
 import { ControlApiError } from "@/lib/api/control-http"
 import { createHostProvidersClient } from "@/lib/api/host-http-client"
 import { shallowEqual, useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
+import { isModelCredentialsRestricted, useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import {
   computeProviderHash,
   encryptProvider,
@@ -161,6 +162,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     shallowEqual,
   )
   const { accountId, userId } = identity
+  const hideModelCredentials = useModelCredentialsRestricted()
   const providersClient = useMemo(() => createHostProvidersClient(hostHttp), [hostHttp])
 
   const [accountProviders, setAccountProviders] = useState<LocalAccountProvider[]>([])
@@ -184,6 +186,13 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
 
   const loadTokensFromServer = useCallback(
     async (signal?: AbortSignal) => {
+      if (hideModelCredentials || isModelCredentialsRestricted()) {
+        setTokensStatus(null)
+        setTokensBalance(null)
+        setTokensCatalog(null)
+        setTokensLoading(false)
+        return
+      }
       setTokensLoading(true)
       try {
         const status = await providersClient.fetchTokens(signal)
@@ -206,7 +215,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         if (!signal?.aborted) setTokensLoading(false)
       }
     },
-    [providersClient],
+    [hideModelCredentials, providersClient],
   )
 
   const loadFromServer = useCallback(
@@ -244,6 +253,13 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
           // Keep providers working if encryption status endpoint is unavailable.
         }
 
+        if (hideModelCredentials || isModelCredentialsRestricted()) {
+          setAccountProviders([])
+          setLockedCloudProvidersCount(0)
+          setProvidersSyncError(null)
+          return
+        }
+
         const remote = await providersClient.listProviders(signal)
         if (signal?.aborted) return
         const decodeCtx: DecodeProviderCtx = {
@@ -273,7 +289,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
         }
       }
     },
-    [accountId, providersClient, userId],
+    [accountId, hideModelCredentials, providersClient, userId],
   )
 
   useEffect(() => {
@@ -281,12 +297,18 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     queueMicrotask(() => {
       if (controller.signal.aborted) return
       void loadFromServer(undefined, controller.signal)
-      void loadTokensFromServer(controller.signal)
+      if (hideModelCredentials || isModelCredentialsRestricted()) {
+        setTokensStatus(null)
+        setTokensBalance(null)
+        setTokensCatalog(null)
+      } else {
+        void loadTokensFromServer(controller.signal)
+      }
     })
     return () => {
       controller.abort()
     }
-  }, [loadFromServer, loadTokensFromServer])
+  }, [hideModelCredentials, loadFromServer, loadTokensFromServer])
 
   const pushOneProvider = useCallback(
     async (
@@ -490,19 +512,39 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
       setDekBytes(dek)
       if (res.envelope) {
         sessionDekByUser.set(userId, { dekEpoch: res.envelope.dek_epoch, dek })
+        let itemsToReseal = accountProviders
+        if (isModelCredentialsRestricted()) {
+          try {
+            const remote = await providersClient.listProviders()
+            const decodeCtx: DecodeProviderCtx = {
+              accountId,
+              userId,
+              getEncryption: () => ({
+                enabled: false,
+                dek: null,
+                keyVersion: null,
+                dekEpoch: null,
+              }),
+            }
+            itemsToReseal = (await decodeCloudProviders(remote.providers, decodeCtx, false)).providers
+          } catch {
+            itemsToReseal = []
+          }
+        }
         const resealed: LocalAccountProvider[] = []
-        for (const item of accountProviders) {
+        for (const item of itemsToReseal) {
           resealed.push(
             await pushOneProvider({ ...item, updatedAt: Date.now() }, dek, res.envelope, true),
           )
         }
-        if (resealed.length > 0) {
+        if (resealed.length > 0 && !isModelCredentialsRestricted()) {
           setAccountProviders(resealed.sort((a, b) => b.updatedAt - a.updatedAt))
         }
       }
       await loadFromServer(dek)
     },
     [
+      accountId,
       accountProviders,
       envelope?.key_version,
       loadFromServer,
@@ -591,7 +633,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
   )
 
   const refreshTokensBalance = useCallback(async () => {
-    if (!tokensStatus?.connected) {
+    if (hideModelCredentials || isModelCredentialsRestricted() || !tokensStatus?.connected) {
       setTokensBalance(null)
       return
     }
@@ -604,7 +646,7 @@ export function MobileProvidersScope({ children }: { children: ReactNode }) {
     } finally {
       setTokensBalanceLoading(false)
     }
-  }, [providersClient, tokensStatus?.connected])
+  }, [hideModelCredentials, providersClient, tokensStatus?.connected])
 
   const tokensProfile = useMemo<ModelProviderProfile | null>(() => {
     if (!tokensStatus?.connected || !tokensStatus.key) return null

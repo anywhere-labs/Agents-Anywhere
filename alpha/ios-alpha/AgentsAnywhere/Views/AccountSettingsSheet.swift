@@ -147,9 +147,6 @@ struct SettingsRow: View {
 
 enum SettingsSubpageRoute: Hashable {
     case account
-    case providers
-    case providerNewCustom
-    case providerEdit(profileID: String, title: String)
     case drive
     case apps
     case syncPin
@@ -170,8 +167,6 @@ enum SettingsSubpageRoute: Hashable {
     init?(debugName: String) {
         switch debugName {
         case "account": self = .account
-        case "providers": self = .providers
-        case "providerNewCustom": self = .providerNewCustom
         case "drive": self = .drive
         case "apps": self = .apps
         case "syncPin": self = .syncPin
@@ -193,23 +188,22 @@ enum SettingsSubpageRoute: Hashable {
     }
 
     /// Map an `aa://settings/<section>` wire section name into the corresponding native Settings subpage.
-    /// Unsupported sections (or cloud-only sections in LAN-only mode) return `nil` and gracefully land on Settings root.
+    /// Unsupported sections (including Model Gateway routes on iOS, or cloud-only sections in LAN-only mode)
+    /// return `nil` and gracefully land on Settings root.
     static func fromNavSection(_ raw: String?, isSignedIn: Bool) -> SettingsSubpageRoute? {
-        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !clean.isEmpty else {
+        guard let resolved = IOSSettingsNavSection.resolve(raw, isSignedIn: isSignedIn) else {
             return nil
         }
-        switch clean {
-        case "account": return isSignedIn ? .account : nil
-        case "providers", "models": return isSignedIn ? .providers : nil
-        case "cloudservices", "cloud-services", "drive", "previews": return isSignedIn ? .drive : nil
-        case "apps", "mcp": return isSignedIn ? .apps : nil
-        case "syncpin", "sync-pin", "pin": return isSignedIn ? .syncPin : nil
-        case "general", "appearance", "local": return .general
-        case "notifications", "alerts", "push": return .notifications
-        case "advanced", "encryption", "vault": return .encryption
-        case "telemetry", "improvement", "diagnostics": return .telemetry
-        case "about", "releases", "changelog": return .about
-        default: return nil
+        switch resolved {
+        case .account: return .account
+        case .drive: return .drive
+        case .apps: return .apps
+        case .syncPin: return .syncPin
+        case .general: return .general
+        case .notifications: return .notifications
+        case .encryption: return .encryption
+        case .telemetry: return .telemetry
+        case .about: return .about
         }
     }
 }
@@ -308,10 +302,6 @@ private struct AccountSettingsSheetContent: View {
 
                     // Group 1 (when signed in): 账号与云端 — monochrome Lucide outline icons
                     Section("账号与云端") {
-                        NavigationLink(value: SettingsSubpageRoute.providers) {
-                            SettingsRow(title: "模型网关", symbol: "layers")
-                        }
-
                         NavigationLink(value: SettingsSubpageRoute.drive) {
                             SettingsRow(title: "云端服务", symbol: "cloud", value: driveQuotaSummary)
                         }
@@ -470,10 +460,10 @@ private struct AccountSettingsSheetContent: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .background {
                 if workspace.currentUser != nil {
-                    // Pre-warm WebView for `模型网关` / `同步加密（PIN）` as soon as Settings opens.
+                    // Pre-warm WebView directly on `同步加密（PIN）` as soon as Settings opens.
                     SettingsWebPrewarmAnchor(
                         host: webHost,
-                        initialRoute: providersRoute(tab: "providers")
+                        initialRoute: providersRoute(tab: "syncPin")
                     )
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -490,24 +480,6 @@ private struct AccountSettingsSheetContent: View {
                 switch route {
                 case .account:
                     AccountAndQuotaSettingsPage(workspace: workspace, onSignedOut: { dismiss() })
-                case .providers:
-                    EmbeddedProvidersSettingsPage(
-                        host: webHost,
-                        route: providersRoute(tab: "providers"),
-                        fallbackTitle: "模型网关"
-                    )
-                case .providerNewCustom:
-                    EmbeddedProvidersSettingsPage(
-                        host: webHost,
-                        route: providersRoute(tab: "new-custom"),
-                        fallbackTitle: "新建自定义配置"
-                    )
-                case .providerEdit(let profileID, let title):
-                    EmbeddedProvidersSettingsPage(
-                        host: webHost,
-                        route: providersRoute(tab: "edit", path: profileID),
-                        fallbackTitle: title
-                    )
                 case .drive:
                     DriveStorageSettingsPage(workspace: workspace, onOpenDrive: {
                         navigation.destination = .drive(path: "/")
@@ -561,37 +533,11 @@ private struct AccountSettingsSheetContent: View {
             }
             .task {
                 webHost.configureDismiss { dismiss() }
-                webHost.configureNavigation { tab, routePath, slotID in
+                webHost.configureNavigation { tab, _, _ in
                     switch tab {
                     case "syncPin":
                         if path.last != .syncPin {
                             path.append(.syncPin)
-                        }
-                    case "new-custom":
-                        if path.last != .providerNewCustom {
-                            path.append(.providerNewCustom)
-                        }
-                    case "edit":
-                        if let profileID = routePath, !profileID.isEmpty {
-                            let target = SettingsSubpageRoute.providerEdit(
-                                profileID: profileID,
-                                title: (slotID?.isEmpty == false ? slotID! : "编辑配置")
-                            )
-                            if path.last != target {
-                                path.append(target)
-                            }
-                        }
-                    case "replace_edit":
-                        if let profileID = routePath, !profileID.isEmpty {
-                            let target = SettingsSubpageRoute.providerEdit(
-                                profileID: profileID,
-                                title: (slotID?.isEmpty == false ? slotID! : "编辑配置")
-                            )
-                            if path.last == .providerNewCustom {
-                                path[path.count - 1] = target
-                            } else if path.last != target {
-                                path.append(target)
-                            }
                         }
                     case "pop":
                         if !path.isEmpty {
@@ -615,8 +561,6 @@ private struct AccountSettingsSheetContent: View {
                     didApplyDebugSubpage = true
                     if [.appearance, .chatFontSize, .language, .chatDetail, .subagentDetail, .sendWhileRunning, .newSessionComposer].contains(target) {
                         path = [.general, target]
-                    } else if target == .providerNewCustom {
-                        path = [.providers, .providerNewCustom]
                     } else {
                         path = [target]
                     }
@@ -1643,7 +1587,7 @@ private struct NewSessionPlacementPreviewTile: View {
     }
 }
 
-// MARK: - 3. 模型网关 / 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
+// MARK: - 3. 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
 
 private struct EmbeddedProvidersSettingsPage: View {
     let host: PrewarmedSettingsWebHost

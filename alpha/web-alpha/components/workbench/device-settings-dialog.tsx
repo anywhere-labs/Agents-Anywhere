@@ -49,6 +49,7 @@ import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-setti
 import { DevicePluginsSection } from "@/components/workbench/device-plugins-section"
 import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
+import { DeviceWebLinkCard } from "@/components/workbench/device-web-link-card"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
@@ -143,6 +144,7 @@ export function DeviceSettingsDialog({
   onLeftShare,
   onOpenHostLanSettings,
   onPluginsChanged,
+  webOrigin,
   inline = false,
   hideInlineHeader = false,
 }: {
@@ -168,6 +170,7 @@ export function DeviceSettingsDialog({
   onLeftShare?: () => void
   onOpenHostLanSettings?: (hostDeviceId: string) => void
   onPluginsChanged?: () => void
+  webOrigin?: string | null
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
@@ -939,6 +942,14 @@ export function DeviceSettingsDialog({
                   tunnelManager={tunnelManager}
                   device={device}
                   online={online}
+                />
+              )}
+              {!isShared && !isLan && device && (
+                <DeviceWebLinkCard
+                  deviceId={device.id}
+                  isLan={isLan}
+                  isShared={isShared}
+                  webOrigin={webOrigin}
                 />
               )}
               {!isShared && (

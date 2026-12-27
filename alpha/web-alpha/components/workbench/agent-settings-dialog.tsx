@@ -43,6 +43,11 @@ import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import {
+  canShowAgentSignIn,
+  filterAllowedSignInMethods,
+  useModelCredentialsRestricted,
+} from "@/lib/mobile-embed/policy"
 import { openExternalUrl } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
@@ -166,6 +171,7 @@ function AgentSettingsBody({
 }) {
   const { t } = useI18n()
   const { refreshDeviceProjects } = useHostWorkspace()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const online = device?.presence === "online"
   const name = entry?.name ?? agent.name
 
@@ -573,17 +579,24 @@ function AgentSettingsBody({
   }
 
   const signInMethods = entry?.sign_in ?? []
+  const allowedSignInMethods = filterAllowedSignInMethods(signInMethods, hideModelCredentials)
   const supportsModelGateway =
-    Boolean(entry?.capabilities?.supports_config) ||
-    isNativeConfigurableAgent(agent.id) ||
-    Boolean(entry?.cc_switch)
+    !hideModelCredentials &&
+    (Boolean(entry?.capabilities?.supports_config) ||
+      isNativeConfigurableAgent(agent.id) ||
+      Boolean(entry?.cc_switch))
   const hasDeclarativeSettings = Boolean(loadedSettings?.settings_schema && loadedSettings.settings_schema.length > 0)
   const hasDeclarativeAddon =
     loadedSettings?.addon_status !== undefined || Boolean(loadedSettings?.actions && loadedSettings.actions.length > 0)
   const hasDeclarativeFacets = hasDeclarativeSettings || hasDeclarativeAddon
   const schemaHasAutoTitle = Boolean(loadedSettings?.settings_schema?.some((f) => f.key === "auto_title"))
   const devicePlatform = normalizeDevicePlatform(deviceInfoCache.get(tunnelManager, device?.id).status?.platform)
-  const canSignIn = signInMethods.length > 0 || Boolean(authStatus?.can_sign_in) || supportsModelGateway
+  const canSignIn = canShowAgentSignIn({
+    signInMethods,
+    canSignInFromAuthStatus: authStatus?.can_sign_in,
+    supportsModelGateway,
+    hideModelCredentials,
+  })
   const canSignOut = Boolean(authStatus?.can_sign_out && authStatus.status === "authenticated")
   const authHint =
     authError && !authStatus
@@ -595,12 +608,12 @@ function AgentSettingsBody({
         : authStatus?.status === "unauthenticated"
           ? t("agent.authSignedOut")
           : !loadingAuth && !canSignIn
-            ? t("agent.authExternal")
+            ? t(hideModelCredentials ? "agent.authExternalRestricted" : "agent.authExternal")
             : undefined
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(supportsModelGateway || entry?.usage
+    ...(!hideModelCredentials && (supportsModelGateway || entry?.usage)
       ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: LayersIcon }]
       : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
@@ -902,7 +915,7 @@ function AgentSettingsBody({
                               setSignIn({
                                 id: agent.id,
                                 name,
-                                methods: signInMethods,
+                                methods: allowedSignInMethods,
                                 supportsCredentials: supportsModelGateway,
                                 programName: entry?.program ?? entry?.command ?? null,
                               })
@@ -1157,7 +1170,7 @@ function AgentSettingsBody({
             </>
           )}
 
-          {shown === "models" && entry && (
+          {!hideModelCredentials && shown === "models" && entry && (
             <AgentModels
               tunnelManager={tunnelManager}
               device={device}
@@ -1290,7 +1303,9 @@ function AgentSettingsBody({
                         )}
                       </div>
                     )}
-                    <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
+                    {!hideModelCredentials && (
+                      <EnvEditor saved={savedEnvKeys} draft={env} onDraft={setEnv} />
+                    )}
                   </>
                 )}
               </Card>

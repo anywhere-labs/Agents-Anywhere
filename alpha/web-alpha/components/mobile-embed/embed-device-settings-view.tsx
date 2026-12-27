@@ -206,6 +206,7 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
         onOpenHostLanSettings={(hostId) => {
           bridge.navOpenDeviceSettings(hostId, "lan")
         }}
+        webOrigin={route.web_origin}
       />
     </main>
   )

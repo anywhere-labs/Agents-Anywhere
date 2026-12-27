@@ -18,12 +18,14 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
 import { Card } from "@/components/workbench/settings-parts"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { assessPassphraseStrength } from "@/lib/providers/crypto"
 import { useAccountProviders } from "@/lib/state/account-providers-context"
 import { cn } from "@/lib/utils"
 
 export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const {
     encryptionEnabled,
     encryptionUnlocked,
@@ -68,7 +70,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
       <section className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
-            {t("syncPin.desc")}
+            {t(hideModelCredentials ? "syncPin.descRestricted" : "syncPin.desc")}
             <HelpLearnMoreLink href="/help/security#sync-pin" onNavigate={onClose} />
           </p>
           {statusBadge}
@@ -116,7 +118,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
               <ul className="space-y-1.5 pt-0.5 text-xs leading-relaxed text-muted-foreground">
                 <li className="flex items-start gap-2">
                   <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
-                  <span>{t("syncPin.protectedScope")}</span>
+                  <span>{t(hideModelCredentials ? "syncPin.protectedScopeRestricted" : "syncPin.protectedScope")}</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -181,7 +183,9 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
                 }
               }}
             >
-              <p className="text-xs text-warning">{t("syncPin.lockedDesc")}</p>
+              <p className="text-xs text-warning">
+                {t(hideModelCredentials ? "syncPin.lockedDescRestricted" : "syncPin.lockedDesc")}
+              </p>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-48 flex-1">
                   <PasswordInput
@@ -281,7 +285,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
           if (!busy) setResetOpen(next)
         }}
         title={t("syncPin.resetConfirmTitle")}
-        description={t("syncPin.resetConfirmDesc")}
+        description={t(hideModelCredentials ? "syncPin.resetConfirmDescRestricted" : "syncPin.resetConfirmDesc")}
         confirmLabel={t("syncPin.resetConfirmAction")}
         cancelLabel={t("common.cancel")}
         destructive

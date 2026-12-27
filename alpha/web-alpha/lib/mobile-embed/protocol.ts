@@ -103,6 +103,8 @@ export interface BridgeRoute {
   devices?: DeviceRecord[]
   /** Device IDs already paired for E2EE on this native client (used by multi-device routes like `orches`). */
   paired_device_ids?: string[]
+  /** Optional web workbench origin resolved by the native host (e.g. for "Open Device in Browser"). */
+  web_origin?: string
 }
 
 export interface NativeBarAction {
