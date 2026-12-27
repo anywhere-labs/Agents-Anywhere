@@ -194,6 +194,29 @@ export type ChatRpcServiceListEventsRequest = {
   after_seq?: number | null
 }
 
+export type Artifact = {
+  kind: "drive_file" | "github_pr" | "github_issue" | "git_branch" | "link"
+  title?: string | null
+  summary?: string | null
+  drive_file_id?: string | null
+  url?: string | null
+  repo?: string | null
+  number?: number | null
+  state?: string | null
+  branch?: string | null
+  commit_sha?: string | null
+  artifact_id: string
+  room_id: string
+  producer_participant_id: string
+  producer_display_name: string
+  filename?: string | null
+  size_bytes?: number | null
+  mime_type?: string | null
+  source_event_seq?: number | null
+  created_at: string
+  archived_at?: string | null
+}
+
 export type AttachmentPartPayload = {
   name: string
   mime_type?: string | null
@@ -303,6 +326,7 @@ export type MessagePayload = {
   in_reply_to_delivery_ids?: Array<string> | null
   parts?: Array<MessagePart>
   preview_text: string
+  artifact?: Artifact | null
   reply_to_seq?: number | null
 }
 
@@ -399,6 +423,65 @@ export type ChatRpcServiceRemoveParticipantRequest = {
 
 export type ChatRpcServiceLeaveRoomRequest = {
   room_id: string
+}
+
+export type ArtifactInput = {
+  kind: "drive_file" | "github_pr" | "github_issue" | "git_branch" | "link"
+  title?: string | null
+  summary?: string | null
+  drive_file_id?: string | null
+  url?: string | null
+  repo?: string | null
+  number?: number | null
+  state?: string | null
+  branch?: string | null
+  commit_sha?: string | null
+}
+
+export type ChatRpcServicePublishArtifactRequest = {
+  room_id: string
+  artifact: ArtifactInput
+  client_artifact_id: string
+  post_message?: boolean
+  as_handle?: string | null
+}
+
+export type ArtifactResponse = {
+  artifact: Artifact
+  event?: ChatEvent | null
+  deduplicated?: boolean
+}
+
+export type ChatRpcServiceListArtifactsRequest = {
+  room_id: string
+  kind?: "drive_file" | "github_pr" | "github_issue" | "git_branch" | "link" | null
+  cursor?: string | null
+  limit?: number
+}
+
+export type ListArtifactsResponse = {
+  artifacts?: Array<Artifact>
+  next_cursor?: string | null
+  archivable_artifact_ids?: Array<string>
+}
+
+export type ChatRpcServiceArchiveArtifactRequest = {
+  room_id: string
+  artifact_id: string
+}
+
+export type ChatRpcServiceReadArtifactChunkRequest = {
+  room_id: string
+  artifact_id: string
+  offset?: number
+  limit?: number
+}
+
+export type ArtifactChunk = {
+  offset: number
+  data_base64: string
+  size_bytes: number
+  next_offset?: number | null
 }
 
 export type ChatRpcServiceSendMessageRequest = {
@@ -545,6 +628,7 @@ export type RoomSnapshotPayload = {
 
 export type RoomWatchFrame = {
   type: "snapshot" | "room_upsert" | "participant_upsert" | "participant_removed" | "event_upsert" | "delivery_upsert" | "cursor_upsert" | "viewer_capabilities_upsert" | "heartbeat"
+  artifacts_changed?: boolean
   snapshot?: RoomSnapshotPayload | null
   room?: Room | null
   participant?: Participant | null
@@ -585,6 +669,10 @@ export interface ChatCalls {
   add_agent_participant: [ChatRpcServiceAddAgentParticipantRequest, ParticipantResponse]
   remove_participant: [ChatRpcServiceRemoveParticipantRequest, ChatOkResponse]
   leave_room: [ChatRpcServiceLeaveRoomRequest, ChatOkResponse]
+  publish_artifact: [ChatRpcServicePublishArtifactRequest, ArtifactResponse]
+  list_artifacts: [ChatRpcServiceListArtifactsRequest, ListArtifactsResponse]
+  archive_artifact: [ChatRpcServiceArchiveArtifactRequest, ArtifactResponse]
+  read_artifact_chunk: [ChatRpcServiceReadArtifactChunkRequest, ArtifactChunk]
   send_message: [ChatRpcServiceSendMessageRequest, SendMessageResponse]
   retry_delivery: [ChatRpcServiceRetryDeliveryRequest, DeliveryResponse]
   cancel_delivery: [ChatRpcServiceCancelDeliveryRequest, DeliveryResponse]

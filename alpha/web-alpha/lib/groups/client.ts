@@ -1,18 +1,16 @@
 import type { ChatCalls, ChatStreams } from "@/lib/generated/chat"
-import type { ArtifactCalls } from "./artifacts"
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 
 const service = "aa.chat.v1.Chat"
-type Calls = ChatCalls & ArtifactCalls
 type UserCall = Exclude<
-  keyof Calls,
+  keyof ChatCalls,
   "report_agent_activity" | "report_private_chat_activity" | "list_tracked_sessions" | "answer_interaction"
 >
 
 export class ChatPlaneClient {
   constructor(private readonly control: Pick<ControlPlaneClient, "serviceUnary" | "serviceStream">) {}
 
-  call<K extends UserCall>(method: K, request: Calls[K][0]): Promise<Calls[K][1]> {
+  call<K extends UserCall>(method: K, request: ChatCalls[K][0]): Promise<ChatCalls[K][1]> {
     return this.control.serviceUnary(service, method, request, { optionalScope: method === "list_artifacts" })
   }
 

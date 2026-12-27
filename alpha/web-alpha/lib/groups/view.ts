@@ -136,9 +136,7 @@ export function toRoomView(state: RoomState, t: Translate, locale: string, now: 
         else all.set(file.id, file)
       if (!message && !files.length) continue
       const sender = message?.sender_participant_id ?? files[0].participant_id
-      const parts = (
-        files.length && message && "artifact" in message && message.artifact ? [] : (message?.parts ?? [])
-      ).flatMap<Part>((p) => {
+      const parts = (files.length && message?.artifact ? [] : (message?.parts ?? [])).flatMap<Part>((p) => {
         if (p.type === "text" && p.text) return [{ type: "text", text: p.text }]
         if (p.type === "mention" && p.mention)
           return [

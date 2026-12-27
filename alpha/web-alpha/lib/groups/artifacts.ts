@@ -1,9 +1,9 @@
 import { errorCode, type ChatPlaneClient } from "./client"
-import type { ChatEvent } from "@/lib/generated/chat"
+import type { Artifact as ChatArtifact, ChatEvent, ListArtifactsResponse } from "@/lib/generated/chat"
 
 export type Artifact = {
   id: string
-  kind: "drive_file" | "github_pr" | "github_issue" | "git_branch" | "link"
+  kind: ChatArtifact["kind"]
   title: string
   participant_id: string
   created_at: string
@@ -24,7 +24,7 @@ function record(input: unknown): Record<string, unknown> {
   return input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {}
 }
 
-// Optional extension boundary until the artifact RPC joins the generated contract.
+// The canonical message.artifact and optional part payloads share one presentation model.
 // Do not promote attachment paths or arbitrary URLs from the group stream to actions.
 export function readArtifact(value: unknown, event?: ChatEvent): Artifact | null {
   const raw = record(value)
@@ -116,23 +116,13 @@ export function artifactTarget(item: Artifact) {
   return base + (item.kind === "github_pr" ? "/pull/" : "/issues/") + item.number
 }
 
-// Incremental contract from aa-chat-group-artifacts. Keep optional during rolling upgrades.
-type ArtifactPage = { artifacts?: unknown[]; next_cursor?: string | null; archivable_artifact_ids?: string[] }
-type Chunk = { offset: number; size_bytes: number; data_base64: string; next_offset?: number | null }
-type Request = { room_id: string; artifact_id: string }
-export type ArtifactCalls = {
-  list_artifacts: [{ room_id: string; cursor?: string; limit?: number }, ArtifactPage]
-  read_artifact_chunk: [Request & { offset: number; limit?: number }, Chunk]
-  archive_artifact: [Request, { artifact: unknown; event?: ChatEvent | null }]
-}
-
 export async function loadArtifacts(chat: ChatPlaneClient, room_id: string, signal: AbortSignal) {
   const all = new Map<string, Artifact>()
   const seen = new Set<string>()
   let cursor: string | undefined
   do {
     signal.throwIfAborted()
-    let page: ArtifactPage
+    let page: ListArtifactsResponse
     try {
       page = await chat.call("list_artifacts", { room_id, cursor, limit: 100 })
     } catch (error) {

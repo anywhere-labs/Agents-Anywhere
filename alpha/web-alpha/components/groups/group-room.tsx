@@ -54,8 +54,7 @@ function LiveRoom({ room_id, groups }: { room_id: string; groups: Host }) {
         (signal) => client.watch("watch_room", { room_id, max_events: 100 }, signal),
         (frame) => {
           if (frame.snapshot || frame.viewer_capabilities) generation.current++
-          if (frame.snapshot || ("artifacts_changed" in frame && frame.artifacts_changed))
-            refresh((v) => v + 1)
+          if (frame.snapshot || frame.artifacts_changed) refresh((v) => v + 1)
           if (frame.snapshot) {
             setNow(Date.now())
             setArtifacts(undefined)
