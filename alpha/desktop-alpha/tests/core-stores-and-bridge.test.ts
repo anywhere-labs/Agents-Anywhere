@@ -159,6 +159,11 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(deepLinkRoute(`${scheme}://claim?code=K7M2-9P4X`), "/claim?code=K7M2-9P4X");
   assert.equal(deepLinkRoute(`${scheme}://orches`), "/orches");
   assert.equal(deepLinkRoute(`${scheme}://orches/conv-1`), "/orches/conv-1");
+  assert.equal(deepLinkRoute(`${scheme}://groups/rm_arch_9`), "/groups/rm_arch_9");
+  assert.equal(
+    deepLinkRoute(`${scheme}://groups/accept?token=tok_123`),
+    "/groups/accept?token=tok_123",
+  );
   assert.equal(deepLinkRoute(`${scheme}://sessions/dev-1/ses-2`), "/sessions/dev-1/ses-2");
   assert.equal(deepLinkRoute(`${scheme}://devices/dev-1`), "/devices/dev-1");
   assert.equal(deepLinkRoute(`${scheme}://new?device=dev-1&agent=codex`), "/new?device=dev-1&agent=codex");

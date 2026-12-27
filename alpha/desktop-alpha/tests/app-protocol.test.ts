@@ -36,6 +36,9 @@ function makeWebRoot(t: test.TestContext): string {
   write("orches/index.html", "<h1>Orches Home</h1>");
   write("orches/_.html", "<h1>Dynamic Orches</h1>");
   write("orches/new.html", "<h1>New Orches</h1>");
+  write("groups/accept.html", "<h1>Static Group Invite Accept</h1>");
+  write("groups/_.html", "<h1>Dynamic Group</h1>");
+  write("groups/_.txt", "RSC dynamic group");
   write("_next/static/chunks/main.js", "console.log('ok');");
   return dir;
 }
@@ -47,6 +50,7 @@ test("resolveStaticFile prefers real static files over dynamic _ placeholders (s
   assert.equal(resolveStaticFile(root, "/devices/claim")?.file, path.join(root, "devices", "claim.html"));
   assert.equal(resolveStaticFile(root, "/orches")?.file, path.join(root, "orches", "index.html"));
   assert.equal(resolveStaticFile(root, "/orches/new")?.file, path.join(root, "orches", "new.html"));
+  assert.equal(resolveStaticFile(root, "/groups/accept")?.file, path.join(root, "groups", "accept.html"));
   assert.equal(resolveStaticFile(root, "/claim")?.file, path.join(root, "claim.html"));
   assert.equal(resolveStaticFile(root, "/")?.file, path.join(root, "index.html"));
 
@@ -56,9 +60,12 @@ test("resolveStaticFile prefers real static files over dynamic _ placeholders (s
   assert.equal(resolveStaticFile(root, "/sessions/dev-1/ses-2")?.file, path.join(root, "sessions", "_", "_.html"));
   assert.equal(resolveStaticFile(root, "/sessions/dev-1/ses-2.txt")?.file, path.join(root, "sessions", "_", "_.txt"));
   assert.equal(resolveStaticFile(root, "/orches/conv-99")?.file, path.join(root, "orches", "_.html"));
+  assert.equal(resolveStaticFile(root, "/groups/rm_arch_9")?.file, path.join(root, "groups", "_.html"));
+  assert.equal(resolveStaticFile(root, "/groups/rm_arch_9.txt")?.file, path.join(root, "groups", "_.txt"));
 
   // Map helper sanity check.
   assert.deepEqual(mapDynamicSegments("/sessions/d1/s2.txt"), ["sessions", "_", "_.txt"]);
+  assert.deepEqual(mapDynamicSegments("/groups/rm_arch_9.txt"), ["groups", "_.txt"]);
 
   // Unknown paths return 404.html with status 404.
   const miss = resolveStaticFile(root, "/no-such-page");

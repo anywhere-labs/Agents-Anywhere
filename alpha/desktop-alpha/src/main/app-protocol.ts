@@ -46,6 +46,7 @@ const DYNAMIC_ROUTES: ReadonlyArray<{ prefix: string; ids: number }> = [
   { prefix: "devices", ids: 1 },
   { prefix: "sessions", ids: 2 },
   { prefix: "orches", ids: 1 },
+  { prefix: "groups", ids: 1 },
 ];
 const PLACEHOLDER = "_";
 const PAYLOAD_EXT = /\.(txt|html)$/u;
@@ -98,6 +99,7 @@ function decodeSegments(pathname: string): string[] | null {
  *   `/sessions/dev_1/ses_2.txt` -> `["sessions", "_", "_.txt"]`
  *   `/devices/dev_1`            -> `["devices", "_"]`
  *   `/orches/conv_1`            -> `["orches", "_"]`
+ *   `/groups/rm_1`              -> `["groups", "_"]`
  */
 export function mapDynamicSegments(pathname: string): string[] {
   const decoded = decodeSegments(pathname);
