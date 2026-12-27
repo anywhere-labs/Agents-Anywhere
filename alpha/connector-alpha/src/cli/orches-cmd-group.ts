@@ -23,6 +23,7 @@ import {
   stripTrailingNewlines,
   withRetryKeyHint,
 } from "./orches-args.js";
+import { artifactArgs, describeArtifact } from "./orches-artifacts.js";
 import { OrchesClientError } from "./orches-client.js";
 import {
   listFreshCachedGroups,
@@ -49,6 +50,8 @@ export const CLOUD_ONLY_GROUP_MCP_TOOLS: ReadonlySet<string> = new Set([
   "read_group_messages",
   "list_group_members",
   "post_group_message",
+  "publish_group_artifact",
+  "list_group_artifacts",
 ]);
 
 interface ResolvedGroupTarget {
@@ -533,6 +536,7 @@ function formatGroupMessages(
       const replySuffix = msg.reply_to_seq !== undefined && msg.reply_to_seq !== null ? ` [reply #${String(msg.reply_to_seq)}]` : "";
       lines.push(`${paint.dim(`${seq} [${ts}]`, style)} ${paint.bold(who, style)}${replySuffix}:`);
       lines.push(body);
+      if (msg.artifact) lines.push(describeArtifact(msg.artifact));
       const dlvs = dlvByEventId.get(eventId);
       if (dlvs && dlvs.length > 0) {
         const receipts = dlvs
@@ -599,6 +603,41 @@ function formatGroupMessages(
 export async function handleGroupCommand(ctx: OrchesCommandContext,command:string): Promise<number> {
   const { parsed, rest, client, dataDir, env, stdin, stdout, isJson, style, emitJson } = ctx;
   const sub = rest[0] ?? "ls";
+  const senderHandle = () => {
+    const raw = lastVal(parsed, "as") ?? env.AA_GROUP_HANDLE ?? "";
+    const handle = raw.trim().replace(/^@+/u, "");
+    return !handle || /^(human|self)$/iu.test(handle) ? undefined : handle;
+  };
+
+  if (sub === "artifact") {
+    const push = rest[1] === "push";
+    if ((!push && rest[1] !== "list") || !rest[2]?.trim() || rest.length !== 3) {
+      throw new OrchesUsageError(`Usage: ${command} group artifact push|list <group> [options]`);
+    }
+    const args = artifactArgs(parsed, push);
+    const target = await resolveGroupTarget(ctx, command, rest[2]);
+    args.room_id = target.roomId;
+    const asHandle = senderHandle();
+    if (push && asHandle) args.as_handle = asHandle;
+    const tool = push ? "publish_group_artifact" : "list_group_artifacts";
+    const result = await client.callTool(tool, args).catch((error: unknown) => {
+      if (!push) throw error;
+      throw withRetryKeyHint(error, "client-artifact-id", String(args.client_artifact_id));
+    });
+    recordAndEnrichTarget(dataDir, target);
+    const data = asRecord(result.data);
+    if (push) data.client_artifact_id = args.client_artifact_id;
+    if (isJson) emitJson({ mode: result.mode, tool, data });
+    else if (push) {
+      stdout.write(`${data.deduplicated ? "Already published" : "Published"} · ${describeArtifact(data.artifact)}\n`);
+      stdout.write(`client_artifact_id: ${args.client_artifact_id}\n`);
+    } else {
+      const rows = Array.isArray(data.artifacts) ? data.artifacts : [];
+      stdout.write(rows.length ? rows.map(describeArtifact).join("\n") + "\n" : "No artifacts.\n");
+      if (data.next_cursor) stdout.write(`Next page: --cursor ${data.next_cursor}\n`);
+    }
+    return EXIT_OK;
+  }
 
   if (sub === "ls" || sub === "list") {
     const includeArchived = parsed.booleans.has("archived") || parsed.booleans.has("include-archived");
@@ -688,24 +727,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     const deliveryIds = allVals(parsed,"reply-to-delivery-id");
     const replyToSeq = parseIntFlag(lastVal(parsed, "reply-to-seq"), "--reply-to-seq", 1, Number.MAX_SAFE_INTEGER);
     const clientMsgId = resolveIdempotencyKeyFlags(parsed, "grp_");
-    const asFlag = lastVal(parsed, "as");
-    let asHandle: string | undefined;
-    if (asFlag !== undefined) {
-      const trimmed = asFlag.trim();
-      const lowered = trimmed.toLowerCase();
-      if (trimmed === "" || lowered === "human" || lowered === "self") {
-        // Explicit `--as ""`, `--as human`, or `--as self` forces human identity (ignoring AA_GROUP_HANDLE).
-        asHandle = undefined;
-      } else {
-        const cleaned = trimmed.replace(/^@+/u, "");
-        asHandle = cleaned || undefined;
-      }
-    } else {
-      const envAs = env.AA_GROUP_HANDLE?.trim().replace(/^@+/u, "") ?? "";
-      if (envAs) {
-        asHandle = envAs;
-      }
-    }
+    const asHandle = senderHandle();
 
     const textFlag = lastVal(parsed, "text");
     const promptFile = lastVal(parsed, "prompt-file");
@@ -818,7 +840,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     return EXIT_OK;
   }
 
-  const sug = suggestCommand(sub, ["ls", "list", "status", "members", "read", "post"]);
+  const sug = suggestCommand(sub, ["ls", "list", "status", "members", "read", "post", "artifact"]);
   throw new OrchesUsageError(
     `Unknown group subcommand: ${sub}`,
     sug ? `Did you mean '${command} group ${sug}'?` : `Run '${command} group --help'.`,

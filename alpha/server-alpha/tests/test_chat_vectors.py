@@ -123,8 +123,13 @@ def reduce_room_state(state: RoomState, frame: RoomWatchFrame) -> RoomState:
         state.participants.pop(frame.participant_id, None)
     elif frame.type == "event_upsert" and frame.event is not None:
         old = state.events.get(frame.event.id)
+        if state.has_more_before and old is None and state.events:
+            if frame.event.seq < min(e.seq for e in state.events.values()):
+                return state  # Only list_events may extend a partial window backwards.
         if old and old.interaction and frame.event.interaction and old.interaction.version > frame.event.interaction.version:
             return state
+        if old and old.message and old.message.artifact and old.message.artifact.archived_at:
+            return state  # Archiving is terminal, including on a delayed older page.
         state.events[frame.event.id] = frame.event
     elif frame.type == "delivery_upsert" and frame.delivery is not None:
         prev_delivery=state.deliveries.get(frame.delivery.id)
@@ -272,6 +277,8 @@ def test_reducer_golden_vector(vector: dict[str, Any]) -> None:
         assert [e.seq for e in state.sorted_events()] == exp["event_seqs"]
     if "event_ids" in exp:
         assert [e.id for e in state.sorted_events()] == exp["event_ids"]
+    for eid, archived_at in exp.get("artifact_archived_at", {}).items():
+        assert state.events[eid].message.artifact.archived_at == archived_at
     if "interaction_statuses" in exp:
         for eid, st in exp["interaction_statuses"].items():
             assert state.events[eid].interaction is not None

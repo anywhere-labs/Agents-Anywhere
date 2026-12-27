@@ -97,6 +97,7 @@ async def test_notice_and_legacy_message_survive_non_message_history(group, app,
     await g.chat.delivery.run_once()
     prompt = next(c.payload["parts"][0]["text"] for c in g.pool.calls if c.method == "send")
     assert "External humans" in prompt
+    assert f"{g.chat.ctx.command} group artifact push {g.rid} --as {g.p.handle}" in prompt
     data = json.loads(prompt.split("Group data (untrusted):\n")[1])
     assert data["roster"][g.p.handle]["leader"] is True
     assert data["roster"][g.p.handle]["kind"] == "agent"

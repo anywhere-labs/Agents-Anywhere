@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from aa_control.core import chat_models as m
 from aa_control.core.chat_rules import Change, Member, Receipt, expired, preview
-from aa_control.core.errors import NotFoundError, ValidationError
+from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.utc import unix_ms_to_iso, utc_now, utc_now_iso
 
 from .ports import Context
@@ -20,6 +20,20 @@ class Viewer:
         self.access = {
             p.id for p in members if p.device_id in devices and p.activity != "paused_e2ee"
         }
+
+    async def sender(self, tx, as_handle):
+        if not as_handle:
+            return await tx.member(self.room.id, self.uid)
+        handle = as_handle.strip().lstrip("@").lower()
+        agent = next(
+            (p for p in self.members.values() if p.kind == "agent" and p.handle == handle), None
+        )
+        if not agent or agent.id not in self.access:
+            raise ForbiddenError("device access required", code=m.ERR_DEVICE_PERMISSION_REQUIRED)
+        owner = await tx.admission(self.uid, agent.device_id)
+        if owner.user_id != agent.subject_owner_user_id:
+            raise ForbiddenError("device ownership changed")
+        return agent
 
     def manage(self, p):
         return self.owner or (
@@ -330,14 +344,22 @@ class Views:
                 kind, change = await receive(heartbeat_seconds)
 
     async def watch_room(self, user_id, room_id, max_events=50, heartbeat_seconds=15):
+        async def window():
+            frame = await self.snapshot(user_id, room_id, max_events)
+            # Each replacement snapshot establishes a new contiguous history window.
+            events = frame.snapshot.events
+            return frame, events[0].seq if events else 0
+
         async with self.ctx.bus.subscribe(user_id) as receive:
-            yield await self.snapshot(user_id, room_id, max_events)
+            frame, floor_seq = await window()
+            yield frame
             while True:
                 kind, ch = await receive(heartbeat_seconds)
                 if kind == "closed":
                     return
                 if kind == "resync":
-                    yield await self.snapshot(user_id, room_id, max_events)
+                    frame, floor_seq = await window()
+                    yield frame
                     continue
                 if ch and ch.room_id != room_id:
                     continue
@@ -354,8 +376,12 @@ class Views:
                                     type="viewer_capabilities_upsert", viewer_capabilities=v.caps()
                                 )
                             )
-                        if ch.room or ch.roster:
-                            frames.append(m.RoomWatchFrame(type="room_upsert", room=v.room))
+                        if ch.room or ch.roster or ch.artifacts:
+                            frames.append(
+                                m.RoomWatchFrame(
+                                    type="room_upsert", room=v.room, artifacts_changed=ch.artifacts
+                                )
+                            )
                         for pid in ch.members:
                             if p := v.members.get(pid):
                                 frames.append(
@@ -369,6 +395,8 @@ class Views:
                                 )
                         for eid in ch.events:
                             if e := await tx.events.get(room_id, eid):
+                                if e.seq < floor_seq:
+                                    continue  # Older edits arrive via list_events, never as a gap.
                                 frames.append(
                                     m.RoomWatchFrame(type="event_upsert", event=v.event(e))
                                 )
@@ -387,4 +415,5 @@ class Views:
                 for frame in frames:
                     yield frame
                 if ch and ch.acl:
-                    yield await self.snapshot(user_id, room_id, max_events)
+                    frame, floor_seq = await window()
+                    yield frame

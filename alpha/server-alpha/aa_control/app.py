@@ -226,6 +226,7 @@ def create_app(
     chat_service = ChatService(
         Context(
             db=chat_repo,
+            files=store,
             accounts=repo,
             bus=ChatBus(redis_store.client, redis_store.pubsub_hub),
             device=ChatAAP(pool),

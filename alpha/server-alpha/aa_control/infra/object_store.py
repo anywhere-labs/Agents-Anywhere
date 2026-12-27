@@ -10,9 +10,10 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+from aa_control.core.chat_models import ERR_ARTIFACT_NOT_FOUND
 from aa_control.core.config import S3ObjectStoreConfig
 from aa_control.core.drive import presign_s3_url, sign_s3_request_headers
-from aa_control.core.errors import UpstreamUnavailableError
+from aa_control.core.errors import ConflictError, NotFoundError, UpstreamUnavailableError
 from aa_control.core.models import PresignedHttpTarget
 
 
@@ -45,6 +46,8 @@ class ObjectStorePort(Protocol):
     ) -> PresignedHttpTarget: ...
 
     async def head_object(self, object_key: str) -> StoredObjectMeta | None: ...
+
+    async def read_range(self, object_key: str, offset: int, length: int, total: int, etag: str | None) -> bytes: ...
 
     async def delete_object(self, object_key: str) -> bool: ...
 
@@ -216,6 +219,47 @@ class S3ObjectStore:
             etag=etag,
             content_type=resp.headers.get("content-type"),
         )
+
+    async def read_range(
+        self, object_key: str, offset: int, length: int, total: int, etag: str | None
+    ) -> bytes:
+        """Internal signed GET. Refuse a full response when the upstream ignores Range."""
+        end = offset + length - 1
+        extra = {"Range": f"bytes={offset}-{end}"}
+        if etag:
+            clean_etag = etag.strip().removeprefix("W/").strip().strip('"')
+            extra["If-Match"] = f'"{clean_etag}"'
+        url, headers = sign_s3_request_headers(
+            method="GET",
+            endpoint=self._config.endpoint,
+            bucket=self._config.bucket,
+            object_key=object_key,
+            access_key_id=self._config.access_key_id,
+            secret_access_key=self._config.secret_access_key,
+            region=self._config.region,
+            path_style=self._config.path_style,
+            extra_headers=extra,
+        )
+        # Transport negotiation stays outside the SigV4 signed headers.
+        headers["Accept-Encoding"] = "identity"
+        try:
+            async with self._http.stream(
+                "GET", url, headers=headers, follow_redirects=False
+            ) as resp:
+                if resp.status_code == 404:
+                    raise NotFoundError("artifact unavailable", code=ERR_ARTIFACT_NOT_FOUND)
+                if resp.status_code == 412:
+                    raise ConflictError("Drive file changed")
+                if (
+                    resp.status_code != 206
+                    or resp.headers.get("content-range") != f"bytes {offset}-{end}/{total}"
+                    or resp.headers.get("content-length") != str(length)
+                    or resp.headers.get("content-encoding", "identity") != "identity"
+                ):
+                    raise UpstreamUnavailableError("Drive range unavailable")
+                return await resp.aread()
+        except httpx.HTTPError as exc:
+            raise UpstreamUnavailableError("Drive read failed") from exc
 
     async def delete_object(self, object_key: str) -> bool:
         url, headers = sign_s3_request_headers(

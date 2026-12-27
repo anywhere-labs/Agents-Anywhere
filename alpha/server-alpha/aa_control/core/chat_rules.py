@@ -208,6 +208,7 @@ def expired(timestamp: str | None, now: datetime) -> bool:
 class Change(BaseModel):
     room_id: str
     room: bool = False
+    artifacts: bool = False
     roster: bool = False
     acl: bool = False
     cursor: bool = False
@@ -219,6 +220,7 @@ class Change(BaseModel):
     def dirty(self):
         return (
             self.room
+            or self.artifacts
             or self.roster
             or self.acl
             or self.cursor

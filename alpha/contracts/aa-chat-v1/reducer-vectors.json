@@ -774,6 +774,308 @@
           "dlv_1": "posted"
         }
       }
+    },
+    {
+      "id": "archived_artifact_cannot_be_revived_by_replay",
+      "description": "Keep the archived card under the original message ID even if an old page arrives late.",
+      "initial_state": {
+        "room": {
+          "id": "rm_01",
+          "owner_user_id": "u_alice",
+          "title": "群聊",
+          "created_at": "2026-12-28T03:04:00Z",
+          "updated_at": "2026-12-28T03:04:00Z",
+          "next_seq": 6
+        }
+      },
+      "frames": [
+        {
+          "type": "event_upsert",
+          "event": {
+            "kind": "message",
+            "id": "ev_file",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 5,
+            "created_at": "2026-12-28T03:04:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "sender_display_name": "Alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "报告"
+                  }
+                }
+              ],
+              "preview_text": "报告",
+              "artifact": {
+                "kind": "drive_file",
+                "artifact_id": "art_01",
+                "room_id": "rm_01",
+                "producer_participant_id": "pt_alice",
+                "producer_display_name": "Alice",
+                "title": "报告",
+                "drive_file_id": "drv_report",
+                "filename": "report.pdf",
+                "size_bytes": 123,
+                "mime_type": "application/pdf",
+                "source_event_seq": 5,
+                "created_at": "2026-12-28T03:04:00Z"
+              }
+            }
+          }
+        },
+        {
+          "type": "room_upsert",
+          "room": {
+            "id": "rm_01",
+            "owner_user_id": "u_alice",
+            "title": "群聊",
+            "created_at": "2026-12-28T03:04:00Z",
+            "updated_at": "2026-12-28T03:04:00Z",
+            "next_seq": 6
+          },
+          "artifacts_changed": true
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "kind": "message",
+            "id": "ev_file",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 5,
+            "created_at": "2026-12-28T03:04:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "sender_display_name": "Alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "报告"
+                  }
+                }
+              ],
+              "preview_text": "报告",
+              "artifact": {
+                "kind": "drive_file",
+                "artifact_id": "art_01",
+                "room_id": "rm_01",
+                "producer_participant_id": "pt_alice",
+                "producer_display_name": "Alice",
+                "title": "报告",
+                "drive_file_id": "drv_report",
+                "filename": "report.pdf",
+                "size_bytes": 123,
+                "mime_type": "application/pdf",
+                "source_event_seq": 5,
+                "created_at": "2026-12-28T03:04:00Z",
+                "archived_at": "2026-12-28T03:06:00Z"
+              }
+            }
+          }
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "kind": "message",
+            "id": "ev_file",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 5,
+            "created_at": "2026-12-28T03:04:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "sender_display_name": "Alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "报告"
+                  }
+                }
+              ],
+              "preview_text": "报告",
+              "artifact": {
+                "kind": "drive_file",
+                "artifact_id": "art_01",
+                "room_id": "rm_01",
+                "producer_participant_id": "pt_alice",
+                "producer_display_name": "Alice",
+                "title": "报告",
+                "drive_file_id": "drv_report",
+                "filename": "report.pdf",
+                "size_bytes": 123,
+                "mime_type": "application/pdf",
+                "source_event_seq": 5,
+                "created_at": "2026-12-28T03:04:00Z"
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "event_ids": [
+          "ev_file"
+        ],
+        "event_seqs": [
+          5
+        ],
+        "artifact_archived_at": {
+          "ev_file": "2026-12-28T03:06:00Z"
+        }
+      }
+    },
+    {
+      "id": "ignore_archive_before_loaded_window",
+      "description": "The first loaded seq stays 151 when an old card at seq 5 is archived. Only explicit history pagination may extend the window backwards.",
+      "initial_state": {
+        "room": {
+          "id": "rm_01",
+          "owner_user_id": "u_alice",
+          "title": "群聊",
+          "created_at": "2026-12-28T03:04:00Z",
+          "updated_at": "2026-12-28T03:04:00Z",
+          "next_seq": 153
+        },
+        "events": [
+          {
+            "kind": "message",
+            "id": "ev_151",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 151,
+            "created_at": "2026-12-28T04:00:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "151"
+                  }
+                }
+              ],
+              "preview_text": "151"
+            }
+          },
+          {
+            "kind": "message",
+            "id": "ev_152",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 152,
+            "created_at": "2026-12-28T04:00:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "152"
+                  }
+                }
+              ],
+              "preview_text": "152"
+            }
+          }
+        ],
+        "has_more_before": true
+      },
+      "frames": [
+        {
+          "type": "room_upsert",
+          "room": {
+            "id": "rm_01",
+            "owner_user_id": "u_alice",
+            "title": "群聊",
+            "created_at": "2026-12-28T03:04:00Z",
+            "updated_at": "2026-12-28T03:04:00Z",
+            "next_seq": 153
+          },
+          "artifacts_changed": true
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "kind": "message",
+            "id": "ev_file",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 5,
+            "created_at": "2026-12-28T03:04:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "sender_display_name": "Alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "报告"
+                  }
+                }
+              ],
+              "preview_text": "报告",
+              "artifact": {
+                "kind": "drive_file",
+                "artifact_id": "art_01",
+                "room_id": "rm_01",
+                "producer_participant_id": "pt_alice",
+                "producer_display_name": "Alice",
+                "title": "报告",
+                "drive_file_id": "drv_report",
+                "filename": "report.pdf",
+                "size_bytes": 123,
+                "mime_type": "application/pdf",
+                "source_event_seq": 5,
+                "created_at": "2026-12-28T03:04:00Z",
+                "archived_at": "2026-12-28T03:06:00Z"
+              }
+            }
+          }
+        },
+        {
+          "type": "event_upsert",
+          "event": {
+            "kind": "message",
+            "id": "ev_153",
+            "room_id": "rm_01",
+            "epoch": 1,
+            "seq": 153,
+            "created_at": "2026-12-28T04:00:00Z",
+            "message": {
+              "sender_kind": "human",
+              "sender_participant_id": "pt_alice",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": {
+                    "text": "153"
+                  }
+                }
+              ],
+              "preview_text": "153"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "event_seqs": [
+          151,
+          152,
+          153
+        ],
+        "has_more_before": true
+      }
     }
   ]
 }

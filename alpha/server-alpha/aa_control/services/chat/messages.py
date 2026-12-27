@@ -53,23 +53,9 @@ class Messages:
             if v.room.archived_at:
                 raise ConflictError("room archived")
             members = list(v.members.values())
-            sender = await tx.member(room_id, user_id)
-            if as_handle:
-                sender = next(
-                    (
-                        p
-                        for p in members
-                        if p.kind == "agent" and p.handle == as_handle.strip().lstrip("@").lower()
-                    ),
-                    None,
-                )
-                if not sender or sender.id not in v.access:
-                    raise ForbiddenError(
-                        "device access required", code=m.ERR_DEVICE_PERMISSION_REQUIRED
-                    )
-                await tx.admission(user_id, sender.device_id)
-                if busy_policy_override == "interrupt" or source_delivery_id:
-                    raise ForbiddenError("human only", code=m.ERR_INTERRUPT_HUMAN_ONLY)
+            sender = await v.sender(tx, as_handle)
+            if as_handle and (busy_policy_override == "interrupt" or source_delivery_id):
+                raise ForbiddenError("human only", code=m.ERR_INTERRUPT_HUMAN_ONLY)
             key = "msg:" + fingerprint(sender.id, cid)
             digest = fingerprint(
                 [p.model_dump() for p in parts],

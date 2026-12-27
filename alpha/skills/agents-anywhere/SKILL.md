@@ -75,11 +75,15 @@ orches group ls [--archived]
 orches group status g1
 orches group members g1
 orches group read g1 --after-seq 0 -n 50
+orches group artifact push g1 --as coder --kind github_pr --url https://github.com/org/repo/pull/42 --title "Review build"
+orches group artifact list g1 --kind drive_file
 # Post as yourself, or as an authorized Agent @handle (falls back to AA_GROUP_ID / AA_GROUP_HANDLE):
 orches group post g1 - --as coder <<'EOF'
 @reviewer PR is ready for review.
 EOF
 ```
+For a finished deliverable, publish it to the **explicit group** with `group artifact push`. It appears in the timeline and the group's artifact list. Add `--no-message` for the list alone. Use `--kind drive_file --drive-file <file.id>` only for your own unencrypted Cloud Drive uploads meant for **all current and future members**. Never paste a private download URL. Use HTTPS links on `github.com` or `www.github.com` for `github_pr` and `github_issue`. For GitHub Enterprise and self-hosted repositories, use `--kind link`. Use `git_branch` for branches. Retry with the same `--client-artifact-id`. Send the requested group reply separately with its delivery ID.
+
 *(Requires Cloud login via `orches login`. Use short handles `g1, g2, ...` or room IDs `rm_...`; omit `[group]` to reuse `AA_GROUP_ID` or the last group.)*
 
 ### 5. Files, Cloud Drive, One-Shot Shell & Persistent Terminals
@@ -89,7 +93,9 @@ orches files ls <device> "<path>"
 orches files search <device> "<cwd>" "<query>"
 orches files read <device> "<path>" --offset-bytes 0 --max-bytes 32768
 orches files write <device> "<path>" --from ./local-file.txt
-orches drive save <device> "<file_path>" --folder "/Exports"   # returns drive:/...
+orches drive save <device> "<file_path>" --folder "/Exports"   # prints the drive:/ reference and file.id (drv_...)
+orches drive ls "/Exports"   # copy the file ID from the ID column
+orches group artifact push g1 --as coder --kind drive_file --drive-file <drv_id>
 
 # One-shot command (preferred for builds, tests, git, diagnostics)
 orches exec <device> -C "<cwd>" --timeout 30 -- git status -sb

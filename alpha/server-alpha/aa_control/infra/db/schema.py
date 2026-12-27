@@ -725,3 +725,33 @@ chat_wake_states = Table(
     Column("updated_at", Text, nullable=False),
     PrimaryKeyConstraint("room_id", "participant_id"),
 )
+
+
+chat_artifacts = Table(
+    "chat_artifacts",
+    metadata,
+    Column("artifact_id", Text, primary_key=True),
+    Column("room_id", Text, ForeignKey("chat_rooms.id", ondelete="CASCADE"), nullable=False),
+    Column("producer_participant_id", Text, nullable=False),
+    Column("published_by_user_id", Text, nullable=False),
+    Column("client_artifact_id", Text, nullable=False),
+    Column("request_hash", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("title", Text, nullable=False),
+    Column("summary", Text),
+    Column("drive_file_id", Text),
+    Column("payload_json", Text, nullable=False),
+    Column("source_event_seq", BigInteger),
+    Column("created_at", Text, nullable=False),
+    Column("archived_at", Text),
+    Index(
+        "uq_chat_artifacts_request",
+        "room_id",
+        "published_by_user_id",
+        "producer_participant_id",
+        "client_artifact_id",
+        unique=True,
+    ),
+    Index("idx_chat_artifacts_room", "room_id", "archived_at", "created_at", "artifact_id"),
+    Index("idx_chat_artifacts_kind", "room_id", "archived_at", "kind", "created_at", "artifact_id"),
+)

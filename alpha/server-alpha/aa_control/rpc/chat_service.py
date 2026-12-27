@@ -54,12 +54,17 @@ from aa_control.core.chat_models import (
     ActivityInteraction,
     ActivityPhase,
     AgentSessionRef,
+    ArtifactChunk,
+    ArtifactInput,
+    ArtifactKind,
+    ArtifactResponse,
     BusyDeliveryPolicy,
     ChatOkResponse,
     CreateRoomInviteResponse,
     DeliveryResponse,
     Eligibility,
     EventResponse,
+    ListArtifactsResponse,
     ListEventsResponse,
     ListRoomInvitesResponse,
     ListRoomsResponse,
@@ -486,6 +491,69 @@ class ChatRpcService:
         return ChatOkResponse(
             ok=await self._call(
                 self._chat.rooms.leave_room(_require_client(ctx).user_id, room_id=room_id)
+            )
+        )
+
+    @mutates(idempotent=True)
+    async def publish_artifact(
+        self,
+        room_id: str,
+        artifact: ArtifactInput,
+        client_artifact_id: str,
+        ctx: RpcContext,
+        post_message: bool = True,
+        as_handle: str | None = None,
+    ) -> ArtifactResponse:
+        """Publish a room deliverable, optionally appending its message in the same transaction."""
+        return await self._call(
+            self._chat.artifacts.publish(
+                _require_client(ctx).user_id,
+                room_id,
+                artifact,
+                client_artifact_id,
+                post_message,
+                as_handle,
+            )
+        )
+
+    @query
+    async def list_artifacts(
+        self,
+        room_id: str,
+        ctx: RpcContext,
+        kind: ArtifactKind | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> ListArtifactsResponse:
+        """Page active deliverables newest first. Pass next_cursor unchanged with the same filter."""
+        return await self._call(
+            self._chat.artifacts.list_artifacts(
+                _require_client(ctx).user_id, room_id, kind, cursor, limit
+            )
+        )
+
+    @mutates(idempotent=True)
+    async def archive_artifact(
+        self, room_id: str, artifact_id: str, ctx: RpcContext
+    ) -> ArtifactResponse:
+        """Archive as the publisher or room owner and revoke group file reads."""
+        return await self._call(
+            self._chat.artifacts.archive(_require_client(ctx).user_id, room_id, artifact_id)
+        )
+
+    @query
+    async def read_artifact_chunk(
+        self,
+        room_id: str,
+        artifact_id: str,
+        ctx: RpcContext,
+        offset: int = 0,
+        limit: int = 524288,
+    ) -> ArtifactChunk:
+        """Read up to 1 MiB of a published Drive file with live membership checks. Null next_offset means EOF."""
+        return await self._call(
+            self._chat.artifacts.read_chunk(
+                _require_client(ctx).user_id, room_id, artifact_id, offset, limit
             )
         )
 

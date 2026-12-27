@@ -1,6 +1,7 @@
 """Cloud MCP tool definitions & handlers for ``aa.chat.v1`` group collaboration.
 
 Shared by ``orches group`` CLI and external Cloud MCP clients via the same ``ChatService`` domain layer:
+- ``publish_group_artifact`` (``sessions:write``) and ``list_group_artifacts`` (``sessions:read``)
 - ``list_groups`` (``sessions:read``)
 - ``get_group_status`` (``sessions:read``)
 - ``read_group_messages`` (``sessions:read`` — returns uncollapsed atomic event stream)
@@ -13,7 +14,12 @@ from __future__ import annotations
 import secrets
 from typing import Any, Protocol
 
+from pydantic import BaseModel, ConfigDict
+from pydantic import ValidationError as ModelError
+
 from aa_control.core.chat_models import (
+    ArtifactInput,
+    ArtifactKind,
     BusyDeliveryPolicy,
     MentionPartPayload,
     MessagePart,
@@ -43,10 +49,43 @@ MCP_GROUP_TOOL_NAMES = frozenset(
         "read_group_messages",
         "list_group_members",
         "post_group_message",
+        "publish_group_artifact",
+        "list_group_artifacts",
     }
 )
 
+
+class _Publish(ArtifactInput):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    room_id: str
+    client_artifact_id: str
+    as_handle: str | None = None
+    post_message: bool = True
+
+
+class _List(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    room_id: str
+    kind: ArtifactKind | None = None
+    cursor: str | None = None
+    limit: int = 50
+
+
 MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
+    {
+        "name": "publish_group_artifact",
+        "description": "Publish a group deliverable. Only publish your own unencrypted Drive transfers intended for all group members. Reuse client_artifact_id on retry.",
+        "required_scope": "sessions:write",
+        "annotations": {"readOnlyHint": False, "idempotentHint": True},
+        "inputSchema": _Publish.model_json_schema(),
+    },
+    {
+        "name": "list_group_artifacts",
+        "description": "List unarchived group deliverables, newest first. Optionally filter by kind and resume with next_cursor.",
+        "required_scope": "sessions:read",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": _List.model_json_schema(),
+    },
     {
         "name": "list_groups",
         "description": "List human+AI collaboration groups that the authenticated account belongs to, including unread counts, paused state, and active/waiting agent counts.",
@@ -200,6 +239,40 @@ async def execute_mcp_group_tool(
     room_id = str(arguments.get("room_id") or "").strip()
     if not room_id:
         raise ValidationError("room_id is required")
+
+    if tool_name in {"publish_group_artifact", "list_group_artifacts"}:
+        model = _Publish if tool_name == "publish_group_artifact" else _List
+        try:
+            req = model.model_validate(arguments)
+        except ModelError as exc:
+            error = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+            # Extra field names can be caller-controlled secrets, too.
+            field = next((key for key in error["loc"] if key in model.model_fields), "arguments")
+            raise ValidationError(f"Invalid {field}. {error['msg']}") from None
+        if isinstance(req, _Publish):
+            data = ArtifactInput.model_validate(
+                req.model_dump(include=set(ArtifactInput.model_fields))
+            )
+            result = await chat_service.artifacts.publish(
+                grant.user_id,
+                room_id,
+                data,
+                req.client_artifact_id,
+                req.post_message,
+                req.as_handle,
+                grant=allowed_ids,
+            )
+        else:
+            result = await chat_service.artifacts.list_artifacts(
+                grant.user_id, room_id, req.kind, req.cursor, req.limit
+            )
+        await repo.record_audit(
+            user_id=grant.user_id,
+            actor=actor,
+            action=f"mcp.{tool_name}",
+            metadata={"room_id": room_id},
+        )
+        return result.model_dump()
 
     if tool_name == "get_group_status":
         detail = await chat_service.views.get_room(

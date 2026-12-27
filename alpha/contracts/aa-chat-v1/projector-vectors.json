@@ -454,6 +454,57 @@
           "group_position": "single"
         }
       ]
+    },
+    {
+      "id": "drive_artifact_one_bubble",
+      "description": "Render one message bubble for the structured artifact and its text fallback.",
+      "viewer_user_id": "u_bob",
+      "events": [
+        {
+          "kind": "message",
+          "id": "ev_file",
+          "room_id": "rm_01",
+          "epoch": 1,
+          "seq": 5,
+          "created_at": "2026-12-28T03:04:00Z",
+          "message": {
+            "sender_kind": "human",
+            "sender_participant_id": "pt_alice",
+            "sender_display_name": "Alice",
+            "parts": [
+              {
+                "type": "text",
+                "text": {
+                  "text": "报告"
+                }
+              }
+            ],
+            "preview_text": "报告",
+            "artifact": {
+              "kind": "drive_file",
+              "artifact_id": "art_01",
+              "room_id": "rm_01",
+              "producer_participant_id": "pt_alice",
+              "producer_display_name": "Alice",
+              "title": "报告",
+              "drive_file_id": "drv_report",
+              "filename": "report.pdf",
+              "size_bytes": 123,
+              "mime_type": "application/pdf",
+              "source_event_seq": 5,
+              "created_at": "2026-12-28T03:04:00Z"
+            }
+          }
+        }
+      ],
+      "expected_rows": [
+        {
+          "kind": "message",
+          "event_id": "ev_file",
+          "seq": 5,
+          "group_position": "single"
+        }
+      ]
     }
   ]
 }

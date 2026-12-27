@@ -2236,6 +2236,220 @@
             "qualname": "ListEventsResponse",
             "schema": {
               "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
                 "AttachmentPartPayload": {
                   "description": "Cloud Drive or path attachment metadata.",
                   "properties": {
@@ -3133,6 +3347,17 @@
                     "preview_text": {
                       "title": "Preview Text",
                       "type": "string"
+                    },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
                     },
                     "reply_to_seq": {
                       "anyOf": [
@@ -5603,6 +5828,2843 @@
           "duplex_reason": null
         },
         {
+          "name": "publish_artifact",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServicePublishArtifactRequest",
+            "schema": {
+              "$defs": {
+                "ArtifactInput": {
+                  "description": "Only kind-specific references are accepted. Drive metadata is server-controlled.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "title": "ArtifactInput",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "artifact": {
+                  "$ref": "#/$defs/ArtifactInput"
+                },
+                "client_artifact_id": {
+                  "title": "Client Artifact Id",
+                  "type": "string"
+                },
+                "post_message": {
+                  "default": true,
+                  "title": "Post Message",
+                  "type": "boolean"
+                },
+                "as_handle": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "As Handle"
+                }
+              },
+              "required": [
+                "room_id",
+                "artifact",
+                "client_artifact_id"
+              ],
+              "title": "ChatRpcServicePublishArtifactRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "artifact",
+            "client_artifact_id",
+            "post_message",
+            "as_handle"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ArtifactResponse",
+            "schema": {
+              "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
+                "AttachmentPartPayload": {
+                  "description": "Cloud Drive or path attachment metadata.",
+                  "properties": {
+                    "name": {
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "drive_uri": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive Uri"
+                    },
+                    "path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Path"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "title": "AttachmentPartPayload",
+                  "type": "object"
+                },
+                "ChatEvent": {
+                  "description": "Monotonic event with an access-filtered payload on every read.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "epoch": {
+                      "title": "Epoch",
+                      "type": "integer"
+                    },
+                    "seq": {
+                      "title": "Seq",
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "enum": [
+                        "message",
+                        "notice",
+                        "interaction",
+                        "system"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "client_msg_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Client Msg Id"
+                    },
+                    "message": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/MessagePayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "notice": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/NoticePayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "interaction": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/InteractionPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "system": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/SystemPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "room_id",
+                    "epoch",
+                    "seq",
+                    "kind",
+                    "created_at"
+                  ],
+                  "title": "ChatEvent",
+                  "type": "object"
+                },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
+                  "type": "object"
+                },
+                "InteractionButtonOption": {
+                  "description": "Single actionable button for inline approval or question cards.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "style": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "primary",
+                            "default",
+                            "danger"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "title": "InteractionButtonOption",
+                  "type": "object"
+                },
+                "InteractionPayload": {
+                  "description": "Lightweight timeline projection of an AAP blocking approval or question.",
+                  "properties": {
+                    "source_participant_id": {
+                      "title": "Source Participant Id",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "default": "",
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "session_id": {
+                      "default": "",
+                      "title": "Session Id",
+                      "type": "string"
+                    },
+                    "interaction_id": {
+                      "default": "",
+                      "title": "Interaction Id",
+                      "type": "string"
+                    },
+                    "role": {
+                      "enum": [
+                        "approval",
+                        "question"
+                      ],
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "blocking": {
+                      "default": true,
+                      "title": "Blocking",
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "can_answer_inline": {
+                      "default": false,
+                      "title": "Can Answer Inline",
+                      "type": "boolean"
+                    },
+                    "options": {
+                      "items": {
+                        "$ref": "#/$defs/InteractionButtonOption"
+                      },
+                      "title": "Options",
+                      "type": "array"
+                    },
+                    "status": {
+                      "default": "pending",
+                      "enum": [
+                        "pending",
+                        "resolved",
+                        "expired",
+                        "dismissed"
+                      ],
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "resolved_by_user_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved By User Id"
+                    },
+                    "resolved_by_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved By Display Name"
+                    },
+                    "resolved_option_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved Option Label"
+                    },
+                    "resolved_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    }
+                  },
+                  "required": [
+                    "source_participant_id",
+                    "role",
+                    "title"
+                  ],
+                  "title": "InteractionPayload",
+                  "type": "object"
+                },
+                "MentionPartPayload": {
+                  "description": "Structured @mention targeting a room participant.",
+                  "properties": {
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "handle": {
+                      "default": "",
+                      "title": "Handle",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "default": "",
+                      "title": "Display Name",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Kind"
+                    }
+                  },
+                  "required": [
+                    "participant_id"
+                  ],
+                  "title": "MentionPartPayload",
+                  "type": "object"
+                },
+                "MessagePart": {
+                  "description": "Tagged Envelope for one structured message segment.",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "text",
+                        "mention",
+                        "resource_ref",
+                        "attachment"
+                      ],
+                      "title": "Type",
+                      "type": "string"
+                    },
+                    "text": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/TextPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "mention": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/MentionPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "resource_ref": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ResourceRefPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "attachment": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/AttachmentPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "title": "MessagePart",
+                  "type": "object"
+                },
+                "MessagePayload": {
+                  "description": "Structured chat message payload.",
+                  "properties": {
+                    "sender_participant_id": {
+                      "title": "Sender Participant Id",
+                      "type": "string"
+                    },
+                    "sender_kind": {
+                      "enum": [
+                        "human",
+                        "agent"
+                      ],
+                      "title": "Sender Kind",
+                      "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
+                    },
+                    "parts": {
+                      "items": {
+                        "$ref": "#/$defs/MessagePart"
+                      },
+                      "title": "Parts",
+                      "type": "array"
+                    },
+                    "preview_text": {
+                      "title": "Preview Text",
+                      "type": "string"
+                    },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "reply_to_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply To Seq"
+                    }
+                  },
+                  "required": [
+                    "sender_participant_id",
+                    "sender_kind",
+                    "preview_text"
+                  ],
+                  "title": "MessagePayload",
+                  "type": "object"
+                },
+                "NoticePayload": {
+                  "description": "Atomic non-content activity notice (e.g. human 1v1 private chat activity).",
+                  "properties": {
+                    "notice_type": {
+                      "const": "private_chat",
+                      "default": "private_chat",
+                      "title": "Notice Type",
+                      "type": "string"
+                    },
+                    "actor_user_id": {
+                      "title": "Actor User Id",
+                      "type": "string"
+                    },
+                    "actor_display_name": {
+                      "title": "Actor Display Name",
+                      "type": "string"
+                    },
+                    "actor_participant_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Actor Participant Id"
+                    },
+                    "target_participant_id": {
+                      "title": "Target Participant Id",
+                      "type": "string"
+                    },
+                    "target_handle": {
+                      "title": "Target Handle",
+                      "type": "string"
+                    },
+                    "target_display_name": {
+                      "title": "Target Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "actor_user_id",
+                    "actor_display_name",
+                    "target_participant_id",
+                    "target_handle",
+                    "target_display_name"
+                  ],
+                  "title": "NoticePayload",
+                  "type": "object"
+                },
+                "ResourceRefPartPayload": {
+                  "description": "Read-only resource capsule reference (session, project, agent, device, or file).",
+                  "properties": {
+                    "ref_kind": {
+                      "enum": [
+                        "session",
+                        "project",
+                        "agent",
+                        "device",
+                        "file"
+                      ],
+                      "title": "Ref Kind",
+                      "type": "string"
+                    },
+                    "key": {
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "device_name": {
+                      "title": "Device Name",
+                      "type": "string"
+                    },
+                    "path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Path"
+                    },
+                    "session_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Session Id"
+                    },
+                    "cwd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Cwd"
+                    }
+                  },
+                  "required": [
+                    "ref_kind",
+                    "key",
+                    "label",
+                    "device_id",
+                    "device_name"
+                  ],
+                  "title": "ResourceRefPartPayload",
+                  "type": "object"
+                },
+                "SystemPayload": {
+                  "description": "Room lifecycle or orchestration system marker event.",
+                  "properties": {
+                    "system_type": {
+                      "enum": [
+                        "room_created",
+                        "participant_joined",
+                        "participant_left",
+                        "leader_changed",
+                        "orchestration_paused",
+                        "orchestration_resumed",
+                        "auto_hop_limit_reached",
+                        "member_paused_e2ee"
+                      ],
+                      "title": "System Type",
+                      "type": "string"
+                    },
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    },
+                    "meta": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Meta"
+                    }
+                  },
+                  "required": [
+                    "system_type",
+                    "text"
+                  ],
+                  "title": "SystemPayload",
+                  "type": "object"
+                },
+                "TextPartPayload": {
+                  "description": "Plain or Markdown text segment in a structured message.",
+                  "properties": {
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "title": "TextPartPayload",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "artifact": {
+                  "$ref": "#/$defs/Artifact"
+                },
+                "event": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ChatEvent"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "deduplicated": {
+                  "default": false,
+                  "title": "Deduplicated",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "artifact"
+              ],
+              "title": "ArtifactResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Publish a room deliverable, optionally appending its message in the same transaction.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "list_artifacts",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceListArtifactsRequest",
+            "schema": {
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Kind"
+                },
+                "cursor": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Cursor"
+                },
+                "limit": {
+                  "default": 50,
+                  "title": "Limit",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "room_id"
+              ],
+              "title": "ChatRpcServiceListArtifactsRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "kind",
+            "cursor",
+            "limit"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ListArtifactsResponse",
+            "schema": {
+              "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "artifacts": {
+                  "items": {
+                    "$ref": "#/$defs/Artifact"
+                  },
+                  "title": "Artifacts",
+                  "type": "array"
+                },
+                "next_cursor": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Next Cursor"
+                },
+                "archivable_artifact_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "title": "Archivable Artifact Ids",
+                  "type": "array"
+                }
+              },
+              "title": "ListArtifactsResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Page active deliverables newest first. Pass next_cursor unchanged with the same filter.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "archive_artifact",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceArchiveArtifactRequest",
+            "schema": {
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "artifact_id": {
+                  "title": "Artifact Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "room_id",
+                "artifact_id"
+              ],
+              "title": "ChatRpcServiceArchiveArtifactRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "artifact_id"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ArtifactResponse",
+            "schema": {
+              "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
+                "AttachmentPartPayload": {
+                  "description": "Cloud Drive or path attachment metadata.",
+                  "properties": {
+                    "name": {
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "drive_uri": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive Uri"
+                    },
+                    "path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Path"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "title": "AttachmentPartPayload",
+                  "type": "object"
+                },
+                "ChatEvent": {
+                  "description": "Monotonic event with an access-filtered payload on every read.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "epoch": {
+                      "title": "Epoch",
+                      "type": "integer"
+                    },
+                    "seq": {
+                      "title": "Seq",
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "enum": [
+                        "message",
+                        "notice",
+                        "interaction",
+                        "system"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "client_msg_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Client Msg Id"
+                    },
+                    "message": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/MessagePayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "notice": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/NoticePayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "interaction": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/InteractionPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "system": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/SystemPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "room_id",
+                    "epoch",
+                    "seq",
+                    "kind",
+                    "created_at"
+                  ],
+                  "title": "ChatEvent",
+                  "type": "object"
+                },
+                "ForwardedFrom": {
+                  "properties": {
+                    "source_delivery_id": {
+                      "title": "Source Delivery Id",
+                      "type": "string"
+                    },
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "source_delivery_id",
+                    "participant_id",
+                    "display_name"
+                  ],
+                  "title": "ForwardedFrom",
+                  "type": "object"
+                },
+                "InteractionButtonOption": {
+                  "description": "Single actionable button for inline approval or question cards.",
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "style": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "primary",
+                            "default",
+                            "danger"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Style"
+                    },
+                    "tone": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "accent",
+                            "warning",
+                            "danger",
+                            "success"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tone"
+                    },
+                    "confirm": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Confirm"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "title": "InteractionButtonOption",
+                  "type": "object"
+                },
+                "InteractionPayload": {
+                  "description": "Lightweight timeline projection of an AAP blocking approval or question.",
+                  "properties": {
+                    "source_participant_id": {
+                      "title": "Source Participant Id",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "default": "",
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "session_id": {
+                      "default": "",
+                      "title": "Session Id",
+                      "type": "string"
+                    },
+                    "interaction_id": {
+                      "default": "",
+                      "title": "Interaction Id",
+                      "type": "string"
+                    },
+                    "role": {
+                      "enum": [
+                        "approval",
+                        "question"
+                      ],
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "blocking": {
+                      "default": true,
+                      "title": "Blocking",
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "can_answer_inline": {
+                      "default": false,
+                      "title": "Can Answer Inline",
+                      "type": "boolean"
+                    },
+                    "options": {
+                      "items": {
+                        "$ref": "#/$defs/InteractionButtonOption"
+                      },
+                      "title": "Options",
+                      "type": "array"
+                    },
+                    "status": {
+                      "default": "pending",
+                      "enum": [
+                        "pending",
+                        "resolved",
+                        "expired",
+                        "dismissed"
+                      ],
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "resolved_by_user_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved By User Id"
+                    },
+                    "resolved_by_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved By Display Name"
+                    },
+                    "resolved_option_label": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved Option Label"
+                    },
+                    "resolved_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Resolved At"
+                    },
+                    "delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Delivery Id"
+                    },
+                    "can_answer": {
+                      "default": false,
+                      "title": "Can Answer",
+                      "type": "boolean"
+                    },
+                    "can_open_interaction": {
+                      "default": false,
+                      "title": "Can Open Interaction",
+                      "type": "boolean"
+                    },
+                    "result_code": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Result Code"
+                    },
+                    "version": {
+                      "default": 1,
+                      "title": "Version",
+                      "type": "integer"
+                    },
+                    "expires_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expires At"
+                    }
+                  },
+                  "required": [
+                    "source_participant_id",
+                    "role",
+                    "title"
+                  ],
+                  "title": "InteractionPayload",
+                  "type": "object"
+                },
+                "MentionPartPayload": {
+                  "description": "Structured @mention targeting a room participant.",
+                  "properties": {
+                    "participant_id": {
+                      "title": "Participant Id",
+                      "type": "string"
+                    },
+                    "handle": {
+                      "default": "",
+                      "title": "Handle",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "default": "",
+                      "title": "Display Name",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "human",
+                            "agent",
+                            "system"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Kind"
+                    }
+                  },
+                  "required": [
+                    "participant_id"
+                  ],
+                  "title": "MentionPartPayload",
+                  "type": "object"
+                },
+                "MessagePart": {
+                  "description": "Tagged Envelope for one structured message segment.",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "text",
+                        "mention",
+                        "resource_ref",
+                        "attachment"
+                      ],
+                      "title": "Type",
+                      "type": "string"
+                    },
+                    "text": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/TextPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "mention": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/MentionPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "resource_ref": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ResourceRefPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "attachment": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/AttachmentPartPayload"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "title": "MessagePart",
+                  "type": "object"
+                },
+                "MessagePayload": {
+                  "description": "Structured chat message payload.",
+                  "properties": {
+                    "sender_participant_id": {
+                      "title": "Sender Participant Id",
+                      "type": "string"
+                    },
+                    "sender_kind": {
+                      "enum": [
+                        "human",
+                        "agent"
+                      ],
+                      "title": "Sender Kind",
+                      "type": "string"
+                    },
+                    "sender_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Sender Display Name"
+                    },
+                    "forwarded_from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ForwardedFrom"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "source_delivery_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Delivery Id"
+                    },
+                    "in_reply_to_delivery_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "In Reply To Delivery Ids"
+                    },
+                    "parts": {
+                      "items": {
+                        "$ref": "#/$defs/MessagePart"
+                      },
+                      "title": "Parts",
+                      "type": "array"
+                    },
+                    "preview_text": {
+                      "title": "Preview Text",
+                      "type": "string"
+                    },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "reply_to_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply To Seq"
+                    }
+                  },
+                  "required": [
+                    "sender_participant_id",
+                    "sender_kind",
+                    "preview_text"
+                  ],
+                  "title": "MessagePayload",
+                  "type": "object"
+                },
+                "NoticePayload": {
+                  "description": "Atomic non-content activity notice (e.g. human 1v1 private chat activity).",
+                  "properties": {
+                    "notice_type": {
+                      "const": "private_chat",
+                      "default": "private_chat",
+                      "title": "Notice Type",
+                      "type": "string"
+                    },
+                    "actor_user_id": {
+                      "title": "Actor User Id",
+                      "type": "string"
+                    },
+                    "actor_display_name": {
+                      "title": "Actor Display Name",
+                      "type": "string"
+                    },
+                    "actor_participant_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Actor Participant Id"
+                    },
+                    "target_participant_id": {
+                      "title": "Target Participant Id",
+                      "type": "string"
+                    },
+                    "target_handle": {
+                      "title": "Target Handle",
+                      "type": "string"
+                    },
+                    "target_display_name": {
+                      "title": "Target Display Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "actor_user_id",
+                    "actor_display_name",
+                    "target_participant_id",
+                    "target_handle",
+                    "target_display_name"
+                  ],
+                  "title": "NoticePayload",
+                  "type": "object"
+                },
+                "ResourceRefPartPayload": {
+                  "description": "Read-only resource capsule reference (session, project, agent, device, or file).",
+                  "properties": {
+                    "ref_kind": {
+                      "enum": [
+                        "session",
+                        "project",
+                        "agent",
+                        "device",
+                        "file"
+                      ],
+                      "title": "Ref Kind",
+                      "type": "string"
+                    },
+                    "key": {
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "device_id": {
+                      "title": "Device Id",
+                      "type": "string"
+                    },
+                    "device_name": {
+                      "title": "Device Name",
+                      "type": "string"
+                    },
+                    "path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Path"
+                    },
+                    "session_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Session Id"
+                    },
+                    "cwd": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Cwd"
+                    }
+                  },
+                  "required": [
+                    "ref_kind",
+                    "key",
+                    "label",
+                    "device_id",
+                    "device_name"
+                  ],
+                  "title": "ResourceRefPartPayload",
+                  "type": "object"
+                },
+                "SystemPayload": {
+                  "description": "Room lifecycle or orchestration system marker event.",
+                  "properties": {
+                    "system_type": {
+                      "enum": [
+                        "room_created",
+                        "participant_joined",
+                        "participant_left",
+                        "leader_changed",
+                        "orchestration_paused",
+                        "orchestration_resumed",
+                        "auto_hop_limit_reached",
+                        "member_paused_e2ee"
+                      ],
+                      "title": "System Type",
+                      "type": "string"
+                    },
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    },
+                    "meta": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Meta"
+                    }
+                  },
+                  "required": [
+                    "system_type",
+                    "text"
+                  ],
+                  "title": "SystemPayload",
+                  "type": "object"
+                },
+                "TextPartPayload": {
+                  "description": "Plain or Markdown text segment in a structured message.",
+                  "properties": {
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "title": "TextPartPayload",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "artifact": {
+                  "$ref": "#/$defs/Artifact"
+                },
+                "event": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ChatEvent"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "deduplicated": {
+                  "default": false,
+                  "title": "Deduplicated",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "artifact"
+              ],
+              "title": "ArtifactResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Archive as the publisher or room owner and revoke group file reads.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "read_artifact_chunk",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceReadArtifactChunkRequest",
+            "schema": {
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "artifact_id": {
+                  "title": "Artifact Id",
+                  "type": "string"
+                },
+                "offset": {
+                  "default": 0,
+                  "title": "Offset",
+                  "type": "integer"
+                },
+                "limit": {
+                  "default": 524288,
+                  "title": "Limit",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "room_id",
+                "artifact_id"
+              ],
+              "title": "ChatRpcServiceReadArtifactChunkRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "artifact_id",
+            "offset",
+            "limit"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "ArtifactChunk",
+            "schema": {
+              "properties": {
+                "offset": {
+                  "title": "Offset",
+                  "type": "integer"
+                },
+                "data_base64": {
+                  "title": "Data Base64",
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "title": "Size Bytes",
+                  "type": "integer"
+                },
+                "next_offset": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Next Offset"
+                }
+              },
+              "required": [
+                "offset",
+                "data_base64",
+                "size_bytes"
+              ],
+              "title": "ArtifactChunk",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Read up to 1 MiB of a published Drive file with live membership checks. Null next_offset means EOF.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "send_message",
           "stream": "unary",
           "request": {
@@ -5949,6 +9011,220 @@
             "qualname": "SendMessageResponse",
             "schema": {
               "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
                 "AttachmentPartPayload": {
                   "description": "Cloud Drive or path attachment metadata.",
                   "properties": {
@@ -6846,6 +10122,17 @@
                     "preview_text": {
                       "title": "Preview Text",
                       "type": "string"
+                    },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
                     },
                     "reply_to_seq": {
                       "anyOf": [
@@ -7899,6 +11186,220 @@
             "qualname": "EventResponse",
             "schema": {
               "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
                 "AttachmentPartPayload": {
                   "description": "Cloud Drive or path attachment metadata.",
                   "properties": {
@@ -8514,6 +12015,17 @@
                     "preview_text": {
                       "title": "Preview Text",
                       "type": "string"
+                    },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
                     },
                     "reply_to_seq": {
                       "anyOf": [
@@ -10648,6 +14160,220 @@
                   "title": "ActivityDetail",
                   "type": "object"
                 },
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
                 "AttachmentPartPayload": {
                   "description": "Cloud Drive or path attachment metadata.",
                   "properties": {
@@ -11584,6 +15310,17 @@
                       "title": "Preview Text",
                       "type": "string"
                     },
+                    "artifact": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Artifact"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
                     "reply_to_seq": {
                       "anyOf": [
                         {
@@ -12297,6 +16034,11 @@
                   ],
                   "title": "Type",
                   "type": "string"
+                },
+                "artifacts_changed": {
+                  "default": false,
+                  "title": "Artifacts Changed",
+                  "type": "boolean"
                 },
                 "snapshot": {
                   "anyOf": [
