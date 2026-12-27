@@ -20,6 +20,7 @@ import type {
 } from "@/components/workbench/model-profile-editor"
 import { SettingsSyncPinSection } from "@/components/workbench/settings-sync-pin"
 import { useHostUi } from "@/lib/kernel"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import type { BridgeRoute, NativeBarAction } from "@/lib/mobile-embed/protocol"
 import { MobileProvidersScope } from "@/lib/state/account-providers-context"
 
@@ -32,18 +33,28 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
 
   const activeTab = route.tab ?? "providers"
   const isSyncPin = activeTab === "syncPin"
+  const hideModelCredentials = useModelCredentialsRestricted()
+  const isRestrictedProvidersView = hideModelCredentials && !isSyncPin
 
   const controlledEditorMode = useMemo<ProviderEditorMode>(() => {
+    if (isRestrictedProvidersView) return null
     if (activeTab === "new-custom") return { kind: "new-custom" }
     if (activeTab === "edit" && route.path) return { kind: "edit", profileId: route.path }
     return null
-  }, [activeTab, route.path])
+  }, [activeTab, isRestrictedProvidersView, route.path])
 
   // Publish native nav bar title + actions whenever route or editor bar state updates.
   useEffect(() => {
     if (isSyncPin) {
       bridge.setChromeActions({
         title: t("settings.nav.syncPin"),
+        actions: [],
+      })
+      return
+    }
+    if (isRestrictedProvidersView) {
+      bridge.setChromeActions({
+        title: t("providers.unavailableTitle"),
         actions: [],
       })
       return
@@ -77,7 +88,7 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
       title: t("settings.nav.providers"),
       actions: [],
     })
-  }, [bridge, controlledEditorMode, editorBarState, isSyncPin, t])
+  }, [bridge, controlledEditorMode, editorBarState, isRestrictedProvidersView, isSyncPin, t])
 
   // Forward native toolbar button taps (`保存` / `应用`) directly to `ModelProfileEditor`.
   useEffect(() => {
@@ -109,6 +120,25 @@ export default function EmbedProvidersView({ route }: { route: BridgeRoute }) {
     },
     [hostUi]
   )
+
+  if (isRestrictedProvidersView) {
+    return (
+      <main
+        data-embed-view="providers"
+        data-slot="providers-restricted-notice"
+        className="aa-mobile-embed-settings mx-auto min-h-full w-full max-w-2xl min-w-0 px-4 pt-[calc(var(--aa-inset-top,0px)+0.75rem)] pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))]"
+      >
+        <div className="space-y-1.5 rounded-2xl bg-card px-5 py-6">
+          <h2 className="text-base font-semibold text-foreground">
+            {t("providers.unavailableTitle")}
+          </h2>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {t("providers.unavailableDesc")}
+          </p>
+        </div>
+      </main>
+    )
+  }
 
   return (
     <MobileProvidersScope>

@@ -119,15 +119,17 @@ private func waitForCancellationOrSignal(
 
 @Suite("BridgeTransportDispatcher & Protocol Cancellation")
 struct BridgeTransportDispatcherTests {
-    @Test("1. hello and chrome.theme advertise all 4 defaultHostCapabilities and hello lands in first ready batch")
+    @Test("1. hello and chrome.theme advertise all defaultHostCapabilities (incl. policy.hide_model_credentials) and hello lands in first ready batch")
     func helloAndChromeThemeAdvertiseAllCapabilities() {
         let expected = [
             "nav.open_route",
             "nav.export_context",
             "rpc.unary.cancel",
             "http.cancel",
+            "policy.hide_model_credentials",
         ]
         #expect(NativeBridgeProtocol.defaultHostCapabilities == expected)
+        #expect(NativeBridgeProtocol.defaultHostCapabilities.contains("policy.hide_model_credentials"))
 
         let helloJSON = NativeToWebMessage.hello().toJSONValue()
         #expect(helloJSON["v"]?.intValue == 3)
@@ -148,6 +150,48 @@ struct BridgeTransportDispatcherTests {
         let messages = firstEnvelope?["messages"]?.arrayValue ?? []
         let types = messages.compactMap { $0["type"]?.stringValue }
         #expect(types == ["chrome.theme", "hello"])
+    }
+
+    @Test("1b. BridgeRoute encodes/decodes optional web_origin cleanly with backward compatibility")
+    func bridgeRouteWebOriginRoundTripAndBackwardCompat() throws {
+        let route = BridgeRoute(
+            kind: "device_settings",
+            deviceID: "dev-1",
+            tab: "general",
+            webOrigin: "https://v3.agents-anywhere.com"
+        )
+        let wire = NativeToWebMessage.chromeRoute(route).toJSONValue()
+        #expect(wire["web_origin"]?.stringValue == "https://v3.agents-anywhere.com")
+
+        let encoded = try JSONEncoder().encode(route)
+        let decoded = try JSONDecoder().decode(BridgeRoute.self, from: encoded)
+        #expect(decoded.webOrigin == "https://v3.agents-anywhere.com")
+
+        // Legacy payload without web_origin still decodes cleanly
+        let legacyData = Data(#"{"kind":"device_settings","device_id":"dev-1","tab":"general"}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(BridgeRoute.self, from: legacyData)
+        #expect(legacyDecoded.deviceID == "dev-1")
+        #expect(legacyDecoded.webOrigin == nil)
+    }
+
+    @Test("1c. iOS settings deep-link resolver blocks providers/models while preserving syncPin and other sections")
+    func iosSettingsNavSectionBlocksProvidersAndPreservesSyncPin() {
+        #expect(IOSSettingsNavSection.resolve("providers", isSignedIn: true) == nil)
+        #expect(IOSSettingsNavSection.resolve("models", isSignedIn: true) == nil)
+        #expect(IOSSettingsNavSection.resolve("PROVIDERS", isSignedIn: true) == nil)
+        #expect(IOSSettingsNavSection.resolve("new-custom", isSignedIn: true) == nil)
+        #expect(IOSSettingsNavSection.resolve("edit", isSignedIn: true) == nil)
+
+        #expect(IOSSettingsNavSection.resolve("syncPin", isSignedIn: true) == .syncPin)
+        #expect(IOSSettingsNavSection.resolve("sync-pin", isSignedIn: true) == .syncPin)
+        #expect(IOSSettingsNavSection.resolve("pin", isSignedIn: true) == .syncPin)
+        #expect(IOSSettingsNavSection.resolve("syncPin", isSignedIn: false) == nil)
+
+        #expect(IOSSettingsNavSection.resolve("account", isSignedIn: true) == .account)
+        #expect(IOSSettingsNavSection.resolve("drive", isSignedIn: true) == .drive)
+        #expect(IOSSettingsNavSection.resolve("apps", isSignedIn: true) == .apps)
+        #expect(IOSSettingsNavSection.resolve("general", isSignedIn: false) == .general)
+        #expect(IOSSettingsNavSection.resolve("about", isSignedIn: false) == .about)
     }
 
     @Test("2. rpc.unary.cancel and http.cancel parse id, fallback req_id, and reject missing/blank")

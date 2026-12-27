@@ -43,6 +43,7 @@ import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { openExternalUrl } from "@/lib/platform/desktop"
 import { isImeComposing } from "@/lib/ui/ime"
 import type { AgentSettings as GeneratedAgentSettings } from "@/lib/generated/agents"
@@ -166,6 +167,7 @@ function AgentSettingsBody({
 }) {
   const { t } = useI18n()
   const { refreshDeviceProjects } = useHostWorkspace()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const online = device?.presence === "online"
   const name = entry?.name ?? agent.name
 
@@ -574,9 +576,10 @@ function AgentSettingsBody({
 
   const signInMethods = entry?.sign_in ?? []
   const supportsModelGateway =
-    Boolean(entry?.capabilities?.supports_config) ||
-    isNativeConfigurableAgent(agent.id) ||
-    Boolean(entry?.cc_switch)
+    !hideModelCredentials &&
+    (Boolean(entry?.capabilities?.supports_config) ||
+      isNativeConfigurableAgent(agent.id) ||
+      Boolean(entry?.cc_switch))
   const hasDeclarativeSettings = Boolean(loadedSettings?.settings_schema && loadedSettings.settings_schema.length > 0)
   const hasDeclarativeAddon =
     loadedSettings?.addon_status !== undefined || Boolean(loadedSettings?.actions && loadedSettings.actions.length > 0)
@@ -600,7 +603,7 @@ function AgentSettingsBody({
 
   const sections: SplitSection<AgentSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    ...(supportsModelGateway || entry?.usage
+    ...(!hideModelCredentials && (supportsModelGateway || entry?.usage)
       ? [{ id: "models" as const, label: entry?.usage ? t("agent.models") : t("models.providers"), Icon: LayersIcon }]
       : []),
     ...(managed && entry ? [{ id: "launch" as const, label: t("agent.launch"), Icon: SquareTerminalIcon }] : []),
@@ -1157,7 +1160,7 @@ function AgentSettingsBody({
             </>
           )}
 
-          {shown === "models" && entry && (
+          {!hideModelCredentials && shown === "models" && entry && (
             <AgentModels
               tunnelManager={tunnelManager}
               device={device}

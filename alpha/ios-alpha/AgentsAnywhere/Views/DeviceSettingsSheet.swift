@@ -204,14 +204,21 @@ private struct DeviceSettingsSheetContent: View {
     }
 
     private func route(for section: DeviceSettingsSection) -> BridgeRoute {
-        BridgeRoute(
+        let resolvedWebOrigin: String? = isLan
+            ? nil
+            : HelpURLResolver.resolveWebBaseURL(
+                webOrigin: workspace.serverWebOrigin,
+                serverURL: workspace.serverURLText
+            ).absoluteString
+        return BridgeRoute(
             kind: "device_settings",
             deviceID: request.deviceID,
             tab: section.rawValue,
             encrypted: isEncrypted,
             paired: isEncrypted ? workspace.isDevicePaired(request.deviceID) : nil,
             userID: workspace.currentUser?.id,
-            devices: workspace.devicesJsonForBridge()
+            devices: workspace.devicesJsonForBridge(),
+            webOrigin: resolvedWebOrigin
         )
     }
 

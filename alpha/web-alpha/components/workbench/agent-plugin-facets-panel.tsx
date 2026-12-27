@@ -27,6 +27,7 @@ import type {
   PluginSettingField,
 } from "@/lib/generated/agents"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
@@ -117,6 +118,7 @@ export function AgentPluginFacetsPanel({
   onActionCompleted?: (result: PluginActionResult) => void
 }) {
   const { t, locale } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [textDrafts, setTextDrafts] = useState<Record<string, string>>({})
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({})
   const [savingKey, setSavingKey] = useState<string | null>(null)
@@ -128,10 +130,12 @@ export function AgentPluginFacetsPanel({
   } | null>(null)
   const [pendingActionConfirm, setPendingActionConfirm] = useState<PluginActionDescriptor | null>(null)
 
-  const visibleFields = useMemo(
-    () => filterPluginItemsForPlatform(settingsSchema, platform),
-    [platform, settingsSchema]
-  )
+  const visibleFields = useMemo(() => {
+    const platformFields = filterPluginItemsForPlatform(settingsSchema, platform)
+    return hideModelCredentials
+      ? platformFields.filter((field) => field.type !== "secret")
+      : platformFields
+  }, [hideModelCredentials, platform, settingsSchema])
   const configuredSecrets = useMemo(() => new Set(configuredSecretKeys ?? []), [configuredSecretKeys])
 
   const mergedActions = useMemo(() => {

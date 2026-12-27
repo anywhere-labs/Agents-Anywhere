@@ -110,8 +110,8 @@ struct SettingsAboutPage: View {
                     detail: "只有经你核对批准的设备才能访问电脑，连服务器也无法读取对话与目录。"
                 )
                 aboutHighlight(
-                    title: "模型网关跨端同步",
-                    detail: "统一管理 Tokens Anywhere 与自定义模型密钥，一键配置到各台电脑上的 Agent。"
+                    title: "多端协同与实时通知",
+                    detail: "远程查看终端、文件与审批状态，搭配灵动岛与推送随时掌控电脑上的任务进度。"
                 )
             }
 

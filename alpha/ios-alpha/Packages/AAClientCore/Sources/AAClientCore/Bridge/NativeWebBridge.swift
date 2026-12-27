@@ -17,6 +17,7 @@ public enum NativeBridgeProtocol {
         "nav.export_context",
         "rpc.unary.cancel",
         "http.cancel",
+        "policy.hide_model_credentials",
     ]
 }
 
@@ -82,6 +83,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var sharedOwnerName: String?
     public var devices: JSONValue?
     public var pairedDeviceIDs: [String]?
+    public var webOrigin: String?
 
     enum CodingKeys: String, CodingKey {
         case kind, tab, path, readonly, encrypted, paired, me, devices
@@ -93,6 +95,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         case isShared = "is_shared"
         case sharedOwnerName = "shared_owner_name"
         case pairedDeviceIDs = "paired_device_ids"
+        case webOrigin = "web_origin"
     }
 
     public init(
@@ -111,7 +114,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         isShared: Bool? = nil,
         sharedOwnerName: String? = nil,
         devices: JSONValue? = nil,
-        pairedDeviceIDs: [String]? = nil
+        pairedDeviceIDs: [String]? = nil,
+        webOrigin: String? = nil
     ) {
         self.kind = kind
         self.deviceID = deviceID
@@ -129,6 +133,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.sharedOwnerName = sharedOwnerName
         self.devices = devices
         self.pairedDeviceIDs = pairedDeviceIDs
+        self.webOrigin = webOrigin
     }
 }
 
@@ -249,6 +254,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.sharedOwnerName { obj["shared_owner_name"] = .string(v) }
             if let v = route.devices { obj["devices"] = v }
             if let v = route.pairedDeviceIDs { obj["paired_device_ids"] = .array(v.map { .string($0) }) }
+            if let v = route.webOrigin { obj["web_origin"] = .string(v) }
 
         case .chromeActionTrigger(let actionID):
             obj["type"] = .string("chrome.action_trigger")

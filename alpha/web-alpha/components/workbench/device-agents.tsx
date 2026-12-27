@@ -21,6 +21,7 @@ import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { useModelCredentialsRestricted } from "@/lib/mobile-embed/policy"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
@@ -90,6 +91,7 @@ export function DeviceAgents({
   onOpenPlugins?: () => void
 }) {
   const { t } = useI18n()
+  const hideModelCredentials = useModelCredentialsRestricted()
   const [unfolded, setUnfolded] = useState<boolean | null>(defaultUnfolded ? true : null)
   const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null)
@@ -360,6 +362,7 @@ export function DeviceAgents({
               updateInfo={updatesSnap.updates[a.id] ?? null}
               updating={Boolean(updatesSnap.updatingAgentIds[a.id])}
               readOnly={readOnly}
+              hideModelCredentials={hideModelCredentials}
               onOpen={() => {
                 if (readOnly) return
                 if (a.entry?.missing) setInstallId(a.id)
@@ -371,7 +374,9 @@ export function DeviceAgents({
                   id: a.id,
                   name: a.name,
                   methods: a.entry?.sign_in ?? [],
-                  supportsCredentials: isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
+                  supportsCredentials: hideModelCredentials
+                    ? false
+                    : isNativeConfigurableAgent(a.id) || Boolean(a.entry?.cc_switch),
                   programName: a.entry?.program ?? a.entry?.command ?? null,
                 })
               }}
@@ -535,6 +540,7 @@ function UsableAgent({
   updateInfo,
   updating,
   readOnly = false,
+  hideModelCredentials = false,
   onOpen,
   onConfigureAuth,
   onSettings,
@@ -550,6 +556,7 @@ function UsableAgent({
   updateInfo: AgentUpdateInfo | null
   updating: boolean
   readOnly?: boolean
+  hideModelCredentials?: boolean
   onOpen: () => void
   onConfigureAuth: () => void
   onSettings: () => void
@@ -567,12 +574,14 @@ function UsableAgent({
   const updateManagedHintKey = updateManagedByMessageKey(updateInfo?.update_managed_by)
   const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
+  const hasAllowedSignInMethod = (entry?.sign_in ?? []).some(
+    (m) => !hideModelCredentials || m.authKind !== "api_key"
+  )
   const canOpenAuthConfig = Boolean(
     isUnauthenticated &&
       (authStatus?.can_sign_in ||
-        isNativeConfigurableAgent(a.id) ||
-        entry?.cc_switch ||
-        (entry?.sign_in?.length ?? 0) > 0)
+        (!hideModelCredentials && (isNativeConfigurableAgent(a.id) || entry?.cc_switch)) ||
+        hasAllowedSignInMethod)
   )
   const shortAuthLabel =
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
