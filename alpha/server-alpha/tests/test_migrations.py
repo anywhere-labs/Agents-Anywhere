@@ -307,4 +307,42 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert "push_token_version" in {col["name"] for col in inspect(conn).get_columns("clients")}
 
+        # Incremental v3_16 -> v3_17 -> v3_16 -> head check (aa.chat.v1 tables & partial unique indexes).
+        chat_tables = {
+            "chat_rooms",
+            "chat_participants",
+            "chat_events",
+            "chat_deliveries",
+            "chat_read_cursors",
+            "chat_invites",
+            "chat_wake_states",
+        }
+        command.downgrade(cfg, "v3_16")
+        assert chat_tables.isdisjoint(set(inspect(conn).get_table_names()))
+
+        command.upgrade(cfg, "v3_17")
+        assert chat_tables <= set(inspect(conn).get_table_names())
+        chat_indexes = {
+            row[0]
+            for row in conn.execute(
+                text(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND tbl_name IN ('chat_participants', 'chat_events')"
+                )
+            ).all()
+        }
+        assert {
+            "uq_chat_participants_agent_session_active",
+            "uq_chat_participants_room_handle_active",
+            "uq_chat_participants_room_human_active",
+            "uq_chat_events_room_seq",
+            "uq_chat_events_room_client_msg_id",
+        } <= chat_indexes
+
+        command.downgrade(cfg, "v3_16")
+        assert chat_tables.isdisjoint(set(inspect(conn).get_table_names()))
+
+        command.upgrade(cfg, "head")
+        assert chat_tables <= set(inspect(conn).get_table_names())
+
     sync_engine.dispose()

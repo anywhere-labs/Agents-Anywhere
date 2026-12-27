@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -36,6 +36,7 @@ from meshcall import (
 )
 from pydantic import BaseModel
 
+from aa_control.core.chat_models import CHAT_SERVICE_NAME, CLIENT_CHAT_METHODS, DEVICE_CHAT_METHODS
 from aa_control.core.config import RouterEndpoint
 from aa_control.core.errors import DeviceOfflineError, UpstreamUnavailableError
 from aa_control.core.models import (
@@ -335,18 +336,24 @@ class MeshCallRouterPool:
     def router_ids(self) -> tuple[str, ...]:
         return tuple(ep.id for ep in self._endpoints)
 
-    async def start(self, control_service: Any | None = None) -> None:
+    async def start(
+        self,
+        control_service: Any | None = None,
+        *,
+        extra_services: Sequence[Any] = (),
+    ) -> None:
+        hosted_services = [svc for svc in (control_service, *extra_services) if svc is not None]
         for ep in self._endpoints:
             creds = RouterCredentials.basic(ep.username, ep.password)
             router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
             mesh = Mesh(router, credentials=creds, timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS)
             await mesh.__aenter__()
             self._meshes[ep.id] = mesh
-            if control_service is not None:
+            if hosted_services:
                 self._serving_ready[ep.id] = False
                 ready_event = asyncio.Event()
                 task = asyncio.create_task(
-                    self._serve_on_router(ep, creds, control_service, ready_event),
+                    self._serve_on_router(ep, creds, hosted_services, ready_event),
                     name=f"aa-control-serve-{ep.id}",
                 )
                 self._server_tasks[ep.id] = task
@@ -358,14 +365,15 @@ class MeshCallRouterPool:
         self,
         ep: RouterEndpoint,
         creds: RouterCredentials,
-        control_service: Any,
+        hosted_services: Sequence[Any],
         ready_event: asyncio.Event | None = None,
     ) -> None:
         backoff = 1.0
         while True:
             host_router = Router(list(ep.bootstrap_urls) if len(ep.bootstrap_urls) > 1 else ep.url)
             host_mesh = Mesh(host_router, credentials=creds, timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS)
-            host_mesh.mount(control_service, strict=True)
+            for svc in hosted_services:
+                host_mesh.mount(svc, strict=True)
             try:
                 async with host_mesh.serve(
                     access_log=False,
@@ -623,7 +631,10 @@ class MeshCallRouterPool:
     ) -> list[RouterTokenEntry]:
         if not self._endpoints:
             raise UpstreamUnavailableError("no MeshCall router configured")
-        scopes = [RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"])]
+        scopes = [
+            RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"]),
+            RouterScope(service=CHAT_SERVICE_NAME, methods=list(CLIENT_CHAT_METHODS)),
+        ]
         scopes_digest = _hash_router_scopes(scopes)
 
         groups = self._endpoint_cluster_groups()
@@ -672,6 +683,7 @@ class MeshCallRouterPool:
             ),
             RouterScope(service=DEVICE_ADMIN_SERVICE_NAME, register=True, instance_ids=[device_id]),
             RouterScope(service=CONTROL_SERVICE_NAME, methods=["presence", "notify_push"]),
+            RouterScope(service=CHAT_SERVICE_NAME, methods=list(DEVICE_CHAT_METHODS)),
         ]
         scopes_digest = _hash_router_scopes(scopes)
 
@@ -1171,8 +1183,9 @@ class MeshCallRouterPool:
             "aa-on-behalf-of": on_behalf_of,
             "aa-via": via,
         }
-        if via == "mcp":
-            # connector-v3 DeviceGate checks `metadata["aa-caller"] === "mcp"` to enforce `allowMcp`.
+        if via in ("mcp", "chat"):
+            # connector-v3 DeviceGate checks `metadata["aa-caller"] === "mcp"` to allow active session
+            # routing / MCP methods and wake idle-sleeping agents.
             meta["aa-caller"] = "mcp"
         if mcp_client:
             meta["aa-mcp-client"] = mcp_client

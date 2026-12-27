@@ -156,10 +156,15 @@ class DeviceService:
         repo: ControlRepository,
         redis_store: RedisControlStore,
         router_pool: RouterPoolPort,
+        chat_router: Any | None = None,
     ) -> None:
         self._repo = repo
         self._redis = redis_store
         self._routers = router_pool
+        self._chat_router = chat_router
+
+    def set_chat_router(self, chat_router: Any | None) -> None:
+        self._chat_router = chat_router
 
     async def register_device(
         self,
@@ -240,6 +245,11 @@ class DeviceService:
         # Hard privacy invariant: immediately purge cached digest & summary when switching to encrypted.
         if next_mode == "encrypted":
             await self._redis.clear_normal_device_digest(user_id=user_id, device_id=row.id)
+            if self._chat_router is not None:
+                try:
+                    await self._chat_router.on_device_mode_changed(row.id, mode_hint="encrypted")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("chat E2EE pause hook failed device={} err={}", row.id, exc)
 
         presence = await self._redis.get_presence(row.id)
         if presence is not None:
@@ -352,6 +362,11 @@ class DeviceService:
             )
 
         record = await self._publish_device_upsert_to_all(row, snapshot)
+        if self._chat_router is not None:
+            try:
+                await self._chat_router.on_device_online(row.id, mode_hint=report.mode_hint)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat online hook failed device={} err={}", row.id, exc)
         return record
 
     async def mark_device_offline(
@@ -367,6 +382,11 @@ class DeviceService:
         if row is None:
             return
         await self._publish_device_upsert_to_all(row, None)
+        if self._chat_router is not None:
+            try:
+                await self._chat_router.on_device_offline(row.id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("chat offline hook failed device={} err={}", row.id, exc)
 
     async def watch_devices(self, user_id: str) -> AsyncIterator[WatchDevicesEvent]:
         devices = await self.list_devices(user_id)

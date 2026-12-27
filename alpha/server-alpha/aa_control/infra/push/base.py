@@ -35,6 +35,8 @@ class PushDeliveryEnvelope:
     detail: str | None = None
     user_id: str | None = None
     push_token_version: str | None = None
+    room_id: str | None = None
+    deep_link: str | None = None
 
 
 class PushProvider(Protocol):

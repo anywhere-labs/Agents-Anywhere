@@ -61,6 +61,8 @@ class PushNotice:
     user_id: str | None = None
     client_id: str | None = None
     subscription_version: str | None = None
+    room_id: str | None = None
+    deep_link: str | None = None
 
 
 def _short_hash(value: str) -> str:
@@ -132,14 +134,21 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
     todo_done = envelope.todo_done
     todo_total = envelope.todo_total
     detail = (envelope.detail or "").strip() or None
+    room_id = (envelope.room_id or "").strip() or None
+    deep_link = (envelope.deep_link or "").strip() or None
 
     collapse_key: str | None = None
     if event_id is not None:
         collapse_key = f"aa-ev-{_short_hash(event_id)}"
     elif event_type == "activity":
         # Progress/completion updates for the same session replace each other; approvals and errors stack.
-        collapse_key = f"aa-activity-{_short_hash(session_id or envelope.device_id)}"
-    thread_id = f"session:{session_id}" if session_id else f"device:{envelope.device_id}"
+        collapse_key = f"aa-activity-{_short_hash(room_id or session_id or envelope.device_id)}"
+    if room_id is not None:
+        thread_id = f"room:{room_id}"
+    elif session_id:
+        thread_id = f"session:{session_id}"
+    else:
+        thread_id = f"device:{envelope.device_id}"
     return PushNotice(
         title=title,
         body=body,
@@ -164,6 +173,8 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
         user_id=user_id,
         client_id=client_id,
         subscription_version=subscription_version,
+        room_id=room_id,
+        deep_link=deep_link,
     )
 
 
@@ -171,9 +182,14 @@ def _custom_data(notice: PushNotice) -> dict[str, Any]:
     data: dict[str, Any] = {
         "v": PUSH_PAYLOAD_VERSION,
         "event_type": notice.event_type,
-        "device_id": notice.device_id,
         "encrypted": notice.encrypted_device,
     }
+    if notice.device_id or notice.room_id is None:
+        data["device_id"] = notice.device_id
+    if not notice.encrypted_device and notice.room_id is not None:
+        data["room_id"] = notice.room_id
+    if not notice.encrypted_device and notice.deep_link is not None:
+        data["deep_link"] = notice.deep_link
     if notice.session_id is not None:
         data["session_id"] = notice.session_id
     if not notice.encrypted_device and notice.agent_id is not None:
@@ -583,6 +599,9 @@ def build_jpush_payload(
 
 
 def _web_push_url(notice: PushNotice) -> str:
+    if not notice.encrypted_device and notice.room_id is not None:
+        room_segment = quote(notice.room_id, safe="")
+        return f"/groups/{room_segment}"
     device_segment = quote(notice.device_id, safe="")
     if not notice.encrypted_device and notice.session_id is not None:
         session_segment = quote(notice.session_id, safe="")
@@ -601,11 +620,16 @@ def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
         "v": PUSH_PAYLOAD_VERSION,
         "title": notice.title,
         "event_type": notice.event_type,
-        "device_id": notice.device_id,
         "encrypted": notice.encrypted_device,
         "tag": tag,
         "url": _web_push_url(notice),
     }
+    if notice.device_id or notice.room_id is None:
+        payload["device_id"] = notice.device_id
+    if not notice.encrypted_device and notice.room_id is not None:
+        payload["room_id"] = notice.room_id
+    if not notice.encrypted_device and notice.deep_link is not None:
+        payload["deep_link"] = notice.deep_link
     if notice.event_id is not None:
         payload["event_id"] = notice.event_id
     if notice.silent:
