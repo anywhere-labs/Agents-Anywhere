@@ -50,6 +50,7 @@ public enum NotificationContentDecorator {
         style: NotificationDecorationStyle = .automatic
     ) -> UNNotificationContent {
         guard spec.isRenderable else { return content }
+        DynamicAgentMarkDiskStore.shared.loadIfNeeded(into: .shared)
 
         let shouldTryCommunication: Bool = {
             switch style {

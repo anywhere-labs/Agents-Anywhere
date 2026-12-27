@@ -107,6 +107,7 @@ class AAJPushMessageReceiver : JPushMessageReceiver() {
                 deviceId = dest.deviceId,
                 deviceColor = dest.deviceColor,
             ),
+            context = context,
         )
 
         val priority = when {

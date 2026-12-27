@@ -1,3 +1,4 @@
+import AAAppleNotificationSupport
 import AAClientCore
 import SwiftUI
 
@@ -9,6 +10,7 @@ struct AgentsAnywhereApp: App {
 
     init() {
         AppFontRegistry.registerBundledFonts()
+        DynamicAgentMarkDiskStore.shared.bootstrapSharedRegistry()
     }
 
     var body: some Scene {

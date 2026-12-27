@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.serializer
 
 @Serializable
@@ -54,6 +55,8 @@ public data class AgentsListResponseAgentInfo(
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
+    @SerialName("icon_hash") val iconHash: String? = null,
+    val capabilities: AgentCapabilitiesSummary? = null,
 )
 
 @Serializable
@@ -79,8 +82,24 @@ public data class AgentInstallJob(
 )
 
 @Serializable
+public data class AgentCapabilitiesSummary(
+    @SerialName("supports_config") val supportsConfig: Boolean? = null,
+    @SerialName("supports_settings") val supportsSettings: Boolean? = null,
+    @SerialName("supports_actions") val supportsActions: Boolean? = null,
+    @SerialName("supports_usage") val supportsUsage: Boolean? = null,
+)
+
+@Serializable
+public data class PluginHostStatus(
+    val state: String,
+    @SerialName("safe_mode") val safeMode: Boolean,
+    @SerialName("last_error") val lastError: String?,
+)
+
+@Serializable
 public data class AgentsListResponse(
     val agents: List<AgentsListResponseAgentInfo>,
+    @SerialName("plugin_host") val pluginHost: PluginHostStatus? = null,
 )
 
 @Serializable
@@ -120,6 +139,52 @@ public data class ProxySettings(
 )
 
 @Serializable
+public data class PluginSettingField(
+    val key: String,
+    val type: String,
+    val label: LocalizedString,
+    val description: LocalizedString? = null,
+    val defaultValue: JsonElement? = null,
+    val options: List<PluginSettingOption>? = null,
+    val confirmPrompt: LocalizedString? = null,
+    val restartRequired: Boolean? = null,
+    val platforms: List<String>? = null,
+)
+
+public typealias LocalizedString = JsonElement
+
+@Serializable
+public data class PluginSettingOption(
+    val value: String,
+    val label: LocalizedString,
+)
+
+@Serializable
+public data class PluginActionDescriptor(
+    val id: String,
+    val label: LocalizedString,
+    val description: LocalizedString? = null,
+    val destructive: Boolean? = null,
+    val confirmPrompt: LocalizedString? = null,
+    val platforms: List<String>? = null,
+)
+
+@Serializable
+public data class PluginAddonStatus(
+    val summary: LocalizedString? = null,
+    val rows: List<PluginStatusRow>,
+    val actions: List<PluginActionDescriptor>? = null,
+)
+
+@Serializable
+public data class PluginStatusRow(
+    val key: String,
+    val label: LocalizedString,
+    val value: LocalizedString,
+    val tone: String? = null,
+)
+
+@Serializable
 public data class AgentSettings(
     @SerialName("agent_id") val agentId: String,
     val kind: String,
@@ -138,6 +203,11 @@ public data class AgentSettings(
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
+    @SerialName("settings_schema") val settingsSchema: List<PluginSettingField>? = null,
+    @SerialName("settings_values") val settingsValues: Map<String, JsonElement>? = null,
+    @SerialName("configured_secret_keys") val configuredSecretKeys: List<String>? = null,
+    val actions: List<PluginActionDescriptor>? = null,
+    @SerialName("addon_status") val addonStatus: PluginAddonStatus? = null,
     @SerialName("updated_at") val updatedAt: String?,
 )
 
@@ -164,6 +234,7 @@ public data class AgentsServiceUpdateSettingsRequest(
     @SerialName("validate_command") val validateCommand: Boolean? = null,
     @SerialName("agy_transport") val agyTransport: String? = null,
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
+    val settings: Map<String, JsonElement>? = null,
 )
 
 @Serializable
@@ -185,6 +256,11 @@ public data class AgentSettingsResultAgentSettings(
     @SerialName("codex_desktop_bridge") val codexDesktopBridge: Boolean? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettings? = null,
+    @SerialName("settings_schema") val settingsSchema: List<PluginSettingField>? = null,
+    @SerialName("settings_values") val settingsValues: Map<String, JsonElement>? = null,
+    @SerialName("configured_secret_keys") val configuredSecretKeys: List<String>? = null,
+    val actions: List<PluginActionDescriptor>? = null,
+    @SerialName("addon_status") val addonStatus: PluginAddonStatus? = null,
     @SerialName("updated_at") val updatedAt: String?,
 )
 
@@ -240,6 +316,8 @@ public data class AgentInfo(
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     @SerialName("usage_supported") val usageSupported: Boolean,
     @SerialName("cc_switch_supported") val ccSwitchSupported: Boolean,
+    @SerialName("icon_hash") val iconHash: String? = null,
+    val capabilities: AgentCapabilitiesSummary? = null,
 )
 
 @Serializable
@@ -912,6 +990,110 @@ public data class RestoreCodexDesktopConfigResult(
     val status: CodexDesktopBridgeStatus,
 )
 
+@Serializable
+public data class AgentsServiceGetAgentIconsRequest(
+    @SerialName("agent_ids") val agentIds: List<String>,
+)
+
+@Serializable
+public data class AgentIconEntry(
+    @SerialName("icon_hash") val iconHash: String,
+    val mark: AgentMark,
+)
+
+@Serializable
+public data class AgentMark(
+    val viewBox: String,
+    val shapes: List<JsonElement>,
+)
+
+@Serializable
+public data class GetAgentIconsResponse(
+    val icons: Map<String, AgentIconEntry>,
+)
+
+@Serializable
+public data class AgentsServiceInvokeAgentActionRequest(
+    @SerialName("agent_id") val agentId: String,
+    @SerialName("action_id") val actionId: String,
+    val input: Map<String, JsonElement>? = null,
+)
+
+@Serializable
+public data class PluginActionResult(
+    val ok: Boolean,
+    val message: LocalizedString? = null,
+    val status: PluginAddonStatus? = null,
+    @SerialName("restart_required") val restartRequired: Boolean? = null,
+    val data: Map<String, JsonElement>? = null,
+)
+
+@Serializable
+public class AgentsServiceListPluginsRequest()
+
+@Serializable
+public data class AgentPluginSummary(
+    val id: String,
+    val name: String,
+    val version: String,
+    val source: String,
+    val enabled: Boolean,
+    val status: String,
+    val error: String? = null,
+)
+
+@Serializable
+public data class ListPluginsResponse(
+    val plugins: List<AgentPluginSummary>,
+    @SerialName("plugin_host") val pluginHost: PluginHostStatus,
+)
+
+@Serializable
+public data class AgentsServiceInstallPluginRequest(
+    @SerialName("source_path") val sourcePath: String? = null,
+    @SerialName("archive_base64") val archiveBase64: String? = null,
+    val filename: String? = null,
+    val overwrite: Boolean? = null,
+)
+
+@Serializable
+public data class PluginMutationResponse(
+    val plugin: AgentPluginSummary,
+)
+
+@Serializable
+public data class AgentsServiceUninstallPluginRequest(
+    @SerialName("plugin_id") val pluginId: String,
+)
+
+@Serializable
+public data class UninstallPluginResponse(
+    val removed: Boolean,
+)
+
+@Serializable
+public data class AgentsServiceEnablePluginRequest(
+    @SerialName("plugin_id") val pluginId: String,
+)
+
+@Serializable
+public data class AgentsServiceDisablePluginRequest(
+    @SerialName("plugin_id") val pluginId: String,
+)
+
+@Serializable
+public data class AgentsServiceReloadPluginRequest(
+    @SerialName("plugin_id") val pluginId: String,
+)
+
+@Serializable
+public class AgentsServiceExitSafeModeRequest()
+
+@Serializable
+public data class ExitSafeModeResponse(
+    @SerialName("plugin_host") val pluginHost: PluginHostStatus,
+)
+
 /** Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys. */
 public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
     /** A view of this client with [options] applied to every call. */
@@ -953,7 +1135,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun refreshSessionsAsync(agentId: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RefreshSessionsResponse> =
         rpc.future { refreshSessions(agentId, options) }
 
-    /** Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported. */
+    /** Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, declarative plugin settings (write-only secrets omitted), actions, and addon status. */
     public suspend fun getSettings(agentId: String, options: CallOptions = CallOptions.DEFAULT): AgentSettings =
         rpc.unary(SERVICE_NAME, "get_settings", AgentsServiceGetSettingsRequest(agentId = agentId), serializer<AgentsServiceGetSettingsRequest>(), serializer<AgentSettings>(), options.withInstance(boundInstance).withIdempotent(true))
 
@@ -962,14 +1144,14 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun getSettingsAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettings> =
         rpc.future { getSettings(agentId, options) }
 
-    /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
-    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
-        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand, agyTransport = agyTransport, codexDesktopBridge = codexDesktopBridge), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Change an agent's local settings including declarative plugin settings (secret fields are write-only; null clears). Launch-affecting changes mark restart_required or restart when restart_if_running is true. */
+    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, settings: Map<String, JsonElement>? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
+        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand, agyTransport = agyTransport, codexDesktopBridge = codexDesktopBridge, settings = settings), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
-        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, agyTransport, codexDesktopBridge, options) }
+    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, agyTransport: String? = null, codexDesktopBridge: Boolean? = null, settings: Map<String, JsonElement>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
+        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, agyTransport, codexDesktopBridge, settings, options) }
 
     /** Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true. */
     public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =
@@ -1249,6 +1431,87 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun restoreCodexDesktopConfigAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<RestoreCodexDesktopConfigResult> =
         rpc.future { restoreCodexDesktopConfig(options) }
+
+    /** Fetch compiled monochrome vector icons (AgentMark JSON) for up to 64 agents on demand. */
+    public suspend fun getAgentIcons(agentIds: List<String>, options: CallOptions = CallOptions.DEFAULT): GetAgentIconsResponse =
+        rpc.unary(SERVICE_NAME, "get_agent_icons", AgentsServiceGetAgentIconsRequest(agentIds = agentIds), serializer<AgentsServiceGetAgentIconsRequest>(), serializer<GetAgentIconsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [getAgentIcons] for Java. */
+    @JvmOverloads
+    public fun getAgentIconsAsync(agentIds: List<String>, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<GetAgentIconsResponse> =
+        rpc.future { getAgentIcons(agentIds, options) }
+
+    /** Invoke a declared plugin maintenance or integration action for an agent (owner-only). */
+    public suspend fun invokeAgentAction(agentId: String, actionId: String, input: Map<String, JsonElement>? = null, options: CallOptions = CallOptions.DEFAULT): PluginActionResult =
+        rpc.unary(SERVICE_NAME, "invoke_agent_action", AgentsServiceInvokeAgentActionRequest(agentId = agentId, actionId = actionId, input = input), serializer<AgentsServiceInvokeAgentActionRequest>(), serializer<PluginActionResult>(), options.withInstance(boundInstance))
+
+    /** [invokeAgentAction] for Java. */
+    @JvmOverloads
+    public fun invokeAgentActionAsync(agentId: String, actionId: String, input: Map<String, JsonElement>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PluginActionResult> =
+        rpc.future { invokeAgentAction(agentId, actionId, input, options) }
+
+    /** List all built-in and third-party Agent plugins together with Plugin Host health and Safe Mode state (owner-only). */
+    public suspend fun listPlugins(options: CallOptions = CallOptions.DEFAULT): ListPluginsResponse =
+        rpc.unary(SERVICE_NAME, "list_plugins", AgentsServiceListPluginsRequest(), serializer<AgentsServiceListPluginsRequest>(), serializer<ListPluginsResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [listPlugins] for Java. */
+    @JvmOverloads
+    public fun listPluginsAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ListPluginsResponse> =
+        rpc.future { listPlugins(options) }
+
+    /** Install a validated third-party Agent plugin from a local directory/archive path or base64 .tgz upload (owner-only). */
+    public suspend fun installPlugin(sourcePath: String? = null, archiveBase64: String? = null, filename: String? = null, overwrite: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): PluginMutationResponse =
+        rpc.unary(SERVICE_NAME, "install_plugin", AgentsServiceInstallPluginRequest(sourcePath = sourcePath, archiveBase64 = archiveBase64, filename = filename, overwrite = overwrite), serializer<AgentsServiceInstallPluginRequest>(), serializer<PluginMutationResponse>(), options.withInstance(boundInstance))
+
+    /** [installPlugin] for Java. */
+    @JvmOverloads
+    public fun installPluginAsync(sourcePath: String? = null, archiveBase64: String? = null, filename: String? = null, overwrite: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PluginMutationResponse> =
+        rpc.future { installPlugin(sourcePath, archiveBase64, filename, overwrite, options) }
+
+    /** Uninstall a third-party Agent plugin and stop its agents (refuses built-in plugins; owner-only). */
+    public suspend fun uninstallPlugin(pluginId: String, options: CallOptions = CallOptions.DEFAULT): UninstallPluginResponse =
+        rpc.unary(SERVICE_NAME, "uninstall_plugin", AgentsServiceUninstallPluginRequest(pluginId = pluginId), serializer<AgentsServiceUninstallPluginRequest>(), serializer<UninstallPluginResponse>(), options.withInstance(boundInstance))
+
+    /** [uninstallPlugin] for Java. */
+    @JvmOverloads
+    public fun uninstallPluginAsync(pluginId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<UninstallPluginResponse> =
+        rpc.future { uninstallPlugin(pluginId, options) }
+
+    /** Enable a plugin and persist its enabled state across Plugin Host restarts (owner-only). */
+    public suspend fun enablePlugin(pluginId: String, options: CallOptions = CallOptions.DEFAULT): PluginMutationResponse =
+        rpc.unary(SERVICE_NAME, "enable_plugin", AgentsServiceEnablePluginRequest(pluginId = pluginId), serializer<AgentsServiceEnablePluginRequest>(), serializer<PluginMutationResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [enablePlugin] for Java. */
+    @JvmOverloads
+    public fun enablePluginAsync(pluginId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PluginMutationResponse> =
+        rpc.future { enablePlugin(pluginId, options) }
+
+    /** Disable a plugin, stop its agents, and persist its disabled state across Plugin Host restarts (owner-only). */
+    public suspend fun disablePlugin(pluginId: String, options: CallOptions = CallOptions.DEFAULT): PluginMutationResponse =
+        rpc.unary(SERVICE_NAME, "disable_plugin", AgentsServiceDisablePluginRequest(pluginId = pluginId), serializer<AgentsServiceDisablePluginRequest>(), serializer<PluginMutationResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [disablePlugin] for Java. */
+    @JvmOverloads
+    public fun disablePluginAsync(pluginId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PluginMutationResponse> =
+        rpc.future { disablePlugin(pluginId, options) }
+
+    /** Hot-reload a plugin and refresh the dynamic Agent catalog (owner-only). */
+    public suspend fun reloadPlugin(pluginId: String, options: CallOptions = CallOptions.DEFAULT): PluginMutationResponse =
+        rpc.unary(SERVICE_NAME, "reload_plugin", AgentsServiceReloadPluginRequest(pluginId = pluginId), serializer<AgentsServiceReloadPluginRequest>(), serializer<PluginMutationResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [reloadPlugin] for Java. */
+    @JvmOverloads
+    public fun reloadPluginAsync(pluginId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<PluginMutationResponse> =
+        rpc.future { reloadPlugin(pluginId, options) }
+
+    /** Reset Plugin Host crash counters, exit Safe Mode, and reload user plugins (owner-only). */
+    public suspend fun exitSafeMode(options: CallOptions = CallOptions.DEFAULT): ExitSafeModeResponse =
+        rpc.unary(SERVICE_NAME, "exit_safe_mode", AgentsServiceExitSafeModeRequest(), serializer<AgentsServiceExitSafeModeRequest>(), serializer<ExitSafeModeResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [exitSafeMode] for Java. */
+    @JvmOverloads
+    public fun exitSafeModeAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<ExitSafeModeResponse> =
+        rpc.future { exitSafeMode(options) }
 
     public companion object {
         /** The service these calls address. */

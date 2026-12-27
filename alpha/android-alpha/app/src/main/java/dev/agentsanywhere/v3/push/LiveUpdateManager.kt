@@ -518,6 +518,7 @@ class LiveUpdateManager(private val context: Context) {
                     deviceId = deviceId,
                     deviceColor = deviceColor,
                 ),
+                context = context,
             )
 
             val priority = when {
@@ -801,6 +802,7 @@ class LiveUpdateManager(private val context: Context) {
                 deviceId = entry.deviceId,
                 deviceColor = entry.deviceColor,
             ),
+            context = context,
         )
 
     companion object {

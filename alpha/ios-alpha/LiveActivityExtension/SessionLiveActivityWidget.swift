@@ -775,8 +775,14 @@ private struct LiveActivityBadgeView: View {
 
     @ViewBuilder
     private var glyphView: some View {
-        if !encrypted, let mark = NotificationAgentMarks.resolve(for: agentID) {
-            AgentVectorMarkView(mark: mark)
+        if !encrypted, let staticMark = NotificationAgentMarks.resolveStatic(for: agentID) {
+            AgentVectorMarkView(mark: staticMark)
+                .foregroundStyle(.white)
+        } else if !encrypted, let dynamicMark = {
+            LiveActivityDynamicMarkHydrator.shared.hydrateIfNeeded()
+            return NotificationAgentMarks.resolve(for: agentID, deviceID: deviceID)
+        }() {
+            AgentVectorMarkView(mark: dynamicMark)
                 .foregroundStyle(.white)
         } else {
             MinimalTerminalPromptShape()
@@ -808,6 +814,47 @@ private nonisolated struct MinimalTerminalPromptShape: Shape {
         path.move(to: CGPoint(x: ox + s * 0.44, y: oy + s * 0.72))
         path.addLine(to: CGPoint(x: ox + s * 0.74, y: oy + s * 0.72))
         return path
+    }
+}
+
+private final class LiveActivityDynamicMarkHydrator: @unchecked Sendable {
+    static let shared = LiveActivityDynamicMarkHydrator()
+
+    private let lock = NSLock()
+    private var lastModDate: Date?
+    private var lastFileSize: Int?
+
+    func hydrateIfNeeded() {
+        let fm = FileManager.default
+        let appGroupID = AppChannelConfig.current.appGroupIdentifier
+        guard let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
+            return
+        }
+        let fileURL = DynamicAgentMarkRegistry.storageRelativePathComponents.reduce(groupURL) { partial, part in
+            partial.appendingPathComponent(part)
+        }
+        guard fm.fileExists(atPath: fileURL.path) else { return }
+        let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+        let modDate = attrs?[.modificationDate] as? Date
+        let fileSize = (attrs?[.size] as? NSNumber)?.intValue
+        if let fileSize, fileSize > DynamicAgentMarkRegistry.maxSnapshotBytes { return }
+
+        let unchanged: Bool = lock.withLock {
+            guard let prevDate = lastModDate, let prevSize = lastFileSize else { return false }
+            return prevDate == modDate && prevSize == fileSize
+        }
+        if unchanged { return }
+
+        guard let data = try? Data(contentsOf: fileURL),
+              data.count <= DynamicAgentMarkRegistry.maxSnapshotBytes
+        else {
+            return
+        }
+        _ = DynamicAgentMarkRegistry.shared.importSnapshotData(data, overwriteMappings: true)
+        lock.withLock {
+            lastModDate = modDate
+            lastFileSize = data.count
+        }
     }
 }
 

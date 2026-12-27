@@ -37,8 +37,10 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
+    public var iconHash: String?
+    public var capabilities: AgentCapabilitiesSummary?
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool, iconHash: String? = nil, capabilities: AgentCapabilitiesSummary? = nil) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -70,6 +72,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
+        self.iconHash = iconHash
+        self.capabilities = capabilities
     }
 
     enum CodingKeys: String, CodingKey {
@@ -104,6 +108,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
+        case iconHash = "icon_hash"
+        case capabilities
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -139,6 +145,8 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
+        try container.encodeIfPresent(iconHash, forKey: .iconHash)
+        try container.encodeIfPresent(capabilities, forKey: .capabilities)
     }
 }
 
@@ -210,11 +218,64 @@ public struct AgentInstallJob: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentCapabilitiesSummary: Codable, Sendable, Hashable {
+    public var supportsConfig: Bool?
+    public var supportsSettings: Bool?
+    public var supportsActions: Bool?
+    public var supportsUsage: Bool?
+
+    public init(supportsConfig: Bool? = nil, supportsSettings: Bool? = nil, supportsActions: Bool? = nil, supportsUsage: Bool? = nil) {
+        self.supportsConfig = supportsConfig
+        self.supportsSettings = supportsSettings
+        self.supportsActions = supportsActions
+        self.supportsUsage = supportsUsage
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case supportsConfig = "supports_config"
+        case supportsSettings = "supports_settings"
+        case supportsActions = "supports_actions"
+        case supportsUsage = "supports_usage"
+    }
+}
+
+public struct PluginHostStatus: Codable, Sendable, Hashable {
+    public var state: String
+    public var safeMode: Bool
+    public var lastError: String?
+
+    public init(state: String, safeMode: Bool, lastError: String? = nil) {
+        self.state = state
+        self.safeMode = safeMode
+        self.lastError = lastError
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state
+        case safeMode = "safe_mode"
+        case lastError = "last_error"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(state, forKey: .state)
+        try container.encode(safeMode, forKey: .safeMode)
+        try container.encode(lastError, forKey: .lastError)
+    }
+}
+
 public struct AgentsListResponse: Codable, Sendable, Hashable {
     public var agents: [AgentsListResponseAgentInfo]
+    public var pluginHost: PluginHostStatus?
 
-    public init(agents: [AgentsListResponseAgentInfo]) {
+    public init(agents: [AgentsListResponseAgentInfo], pluginHost: PluginHostStatus? = nil) {
         self.agents = agents
+        self.pluginHost = pluginHost
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agents
+        case pluginHost = "plugin_host"
     }
 }
 
@@ -297,6 +358,86 @@ public struct ProxySettings: Codable, Sendable, Hashable {
     }
 }
 
+public struct PluginSettingField: Codable, Sendable, Hashable {
+    public var key: String
+    public var type: String
+    public var label: LocalizedString
+    public var description: LocalizedString?
+    public var defaultValue: JSONValue?
+    public var options: [PluginSettingOption]?
+    public var confirmPrompt: LocalizedString?
+    public var restartRequired: Bool?
+    public var platforms: [String]?
+
+    public init(key: String, type: String, label: LocalizedString, description: LocalizedString? = nil, defaultValue: JSONValue? = nil, options: [PluginSettingOption]? = nil, confirmPrompt: LocalizedString? = nil, restartRequired: Bool? = nil, platforms: [String]? = nil) {
+        self.key = key
+        self.type = type
+        self.label = label
+        self.description = description
+        self.defaultValue = defaultValue
+        self.options = options
+        self.confirmPrompt = confirmPrompt
+        self.restartRequired = restartRequired
+        self.platforms = platforms
+    }
+}
+
+public typealias LocalizedString = JSONValue
+
+public struct PluginSettingOption: Codable, Sendable, Hashable {
+    public var value: String
+    public var label: LocalizedString
+
+    public init(value: String, label: LocalizedString) {
+        self.value = value
+        self.label = label
+    }
+}
+
+public struct PluginActionDescriptor: Codable, Sendable, Hashable {
+    public var id: String
+    public var label: LocalizedString
+    public var description: LocalizedString?
+    public var destructive: Bool?
+    public var confirmPrompt: LocalizedString?
+    public var platforms: [String]?
+
+    public init(id: String, label: LocalizedString, description: LocalizedString? = nil, destructive: Bool? = nil, confirmPrompt: LocalizedString? = nil, platforms: [String]? = nil) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.destructive = destructive
+        self.confirmPrompt = confirmPrompt
+        self.platforms = platforms
+    }
+}
+
+public struct PluginAddonStatus: Codable, Sendable, Hashable {
+    public var summary: LocalizedString?
+    public var rows: [PluginStatusRow]
+    public var actions: [PluginActionDescriptor]?
+
+    public init(summary: LocalizedString? = nil, rows: [PluginStatusRow], actions: [PluginActionDescriptor]? = nil) {
+        self.summary = summary
+        self.rows = rows
+        self.actions = actions
+    }
+}
+
+public struct PluginStatusRow: Codable, Sendable, Hashable {
+    public var key: String
+    public var label: LocalizedString
+    public var value: LocalizedString
+    public var tone: String?
+
+    public init(key: String, label: LocalizedString, value: LocalizedString, tone: String? = nil) {
+        self.key = key
+        self.label = label
+        self.value = value
+        self.tone = tone
+    }
+}
+
 public struct AgentSettings: Codable, Sendable, Hashable {
     public var agentID: String
     public var kind: String
@@ -315,9 +456,14 @@ public struct AgentSettings: Codable, Sendable, Hashable {
     public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var proxy: ProxySettings?
+    public var settingsSchema: [PluginSettingField]?
+    public var settingsValues: [String: JSONValue]?
+    public var configuredSecretKeys: [String]?
+    public var actions: [PluginActionDescriptor]?
+    public var addonStatus: PluginAddonStatus?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -335,6 +481,11 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.proxy = proxy
+        self.settingsSchema = settingsSchema
+        self.settingsValues = settingsValues
+        self.configuredSecretKeys = configuredSecretKeys
+        self.actions = actions
+        self.addonStatus = addonStatus
         self.updatedAt = updatedAt
     }
 
@@ -356,6 +507,11 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case proxy
+        case settingsSchema = "settings_schema"
+        case settingsValues = "settings_values"
+        case configuredSecretKeys = "configured_secret_keys"
+        case actions
+        case addonStatus = "addon_status"
         case updatedAt = "updated_at"
     }
 
@@ -378,6 +534,11 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encodeIfPresent(proxy, forKey: .proxy)
+        try container.encodeIfPresent(settingsSchema, forKey: .settingsSchema)
+        try container.encodeIfPresent(settingsValues, forKey: .settingsValues)
+        try container.encodeIfPresent(configuredSecretKeys, forKey: .configuredSecretKeys)
+        try container.encodeIfPresent(actions, forKey: .actions)
+        try container.encodeIfPresent(addonStatus, forKey: .addonStatus)
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
@@ -415,8 +576,9 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var validateCommand: Bool?
     public var agyTransport: String?
     public var codexDesktopBridge: Bool?
+    public var settings: [String: JSONValue]?
 
-    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil) {
+    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, settings: [String: JSONValue]? = nil) {
         self.agentID = agentID
         self.name = name
         self.command = command
@@ -431,6 +593,7 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         self.validateCommand = validateCommand
         self.agyTransport = agyTransport
         self.codexDesktopBridge = codexDesktopBridge
+        self.settings = settings
     }
 
     enum CodingKeys: String, CodingKey {
@@ -448,6 +611,7 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case validateCommand = "validate_command"
         case agyTransport = "agy_transport"
         case codexDesktopBridge = "codex_desktop_bridge"
+        case settings
     }
 }
 
@@ -469,9 +633,14 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
     public var codexDesktopBridge: Bool?
     public var autoTitle: Bool?
     public var proxy: ProxySettings?
+    public var settingsSchema: [PluginSettingField]?
+    public var settingsValues: [String: JSONValue]?
+    public var configuredSecretKeys: [String]?
+    public var actions: [PluginActionDescriptor]?
+    public var addonStatus: PluginAddonStatus?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -489,6 +658,11 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         self.codexDesktopBridge = codexDesktopBridge
         self.autoTitle = autoTitle
         self.proxy = proxy
+        self.settingsSchema = settingsSchema
+        self.settingsValues = settingsValues
+        self.configuredSecretKeys = configuredSecretKeys
+        self.actions = actions
+        self.addonStatus = addonStatus
         self.updatedAt = updatedAt
     }
 
@@ -510,6 +684,11 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         case codexDesktopBridge = "codex_desktop_bridge"
         case autoTitle = "auto_title"
         case proxy
+        case settingsSchema = "settings_schema"
+        case settingsValues = "settings_values"
+        case configuredSecretKeys = "configured_secret_keys"
+        case actions
+        case addonStatus = "addon_status"
         case updatedAt = "updated_at"
     }
 
@@ -532,6 +711,11 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         try container.encodeIfPresent(codexDesktopBridge, forKey: .codexDesktopBridge)
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encodeIfPresent(proxy, forKey: .proxy)
+        try container.encodeIfPresent(settingsSchema, forKey: .settingsSchema)
+        try container.encodeIfPresent(settingsValues, forKey: .settingsValues)
+        try container.encodeIfPresent(configuredSecretKeys, forKey: .configuredSecretKeys)
+        try container.encodeIfPresent(actions, forKey: .actions)
+        try container.encodeIfPresent(addonStatus, forKey: .addonStatus)
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
@@ -619,8 +803,10 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var autoTitle: Bool?
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
+    public var iconHash: String?
+    public var capabilities: AgentCapabilitiesSummary?
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool, iconHash: String? = nil, capabilities: AgentCapabilitiesSummary? = nil) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -652,6 +838,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         self.autoTitle = autoTitle
         self.usageSupported = usageSupported
         self.ccSwitchSupported = ccSwitchSupported
+        self.iconHash = iconHash
+        self.capabilities = capabilities
     }
 
     enum CodingKeys: String, CodingKey {
@@ -686,6 +874,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         case autoTitle = "auto_title"
         case usageSupported = "usage_supported"
         case ccSwitchSupported = "cc_switch_supported"
+        case iconHash = "icon_hash"
+        case capabilities
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -721,6 +911,8 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(autoTitle, forKey: .autoTitle)
         try container.encode(usageSupported, forKey: .usageSupported)
         try container.encode(ccSwitchSupported, forKey: .ccSwitchSupported)
+        try container.encodeIfPresent(iconHash, forKey: .iconHash)
+        try container.encodeIfPresent(capabilities, forKey: .capabilities)
     }
 }
 
@@ -2749,6 +2941,233 @@ public struct RestoreCodexDesktopConfigResult: Codable, Sendable, Hashable {
     }
 }
 
+public struct AgentsServiceGetAgentIconsRequest: Codable, Sendable, Hashable {
+    public var agentIds: [String]
+
+    public init(agentIds: [String]) {
+        self.agentIds = agentIds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentIds = "agent_ids"
+    }
+}
+
+public struct AgentIconEntry: Codable, Sendable, Hashable {
+    public var iconHash: String
+    public var mark: AgentMark
+
+    public init(iconHash: String, mark: AgentMark) {
+        self.iconHash = iconHash
+        self.mark = mark
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case iconHash = "icon_hash"
+        case mark
+    }
+}
+
+public struct AgentMark: Codable, Sendable, Hashable {
+    public var viewBox: String
+    public var shapes: [JSONValue]
+
+    public init(viewBox: String, shapes: [JSONValue]) {
+        self.viewBox = viewBox
+        self.shapes = shapes
+    }
+}
+
+public struct GetAgentIconsResponse: Codable, Sendable, Hashable {
+    public var icons: [String: AgentIconEntry]
+
+    public init(icons: [String: AgentIconEntry]) {
+        self.icons = icons
+    }
+}
+
+public struct AgentsServiceInvokeAgentActionRequest: Codable, Sendable, Hashable {
+    public var agentID: String
+    public var actionID: String
+    public var input: [String: JSONValue]?
+
+    public init(agentID: String, actionID: String, input: [String: JSONValue]? = nil) {
+        self.agentID = agentID
+        self.actionID = actionID
+        self.input = input
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case agentID = "agent_id"
+        case actionID = "action_id"
+        case input
+    }
+}
+
+public struct PluginActionResult: Codable, Sendable, Hashable {
+    public var ok: Bool
+    public var message: LocalizedString?
+    public var status: PluginAddonStatus?
+    public var restartRequired: Bool?
+    public var data: [String: JSONValue]?
+
+    public init(ok: Bool, message: LocalizedString? = nil, status: PluginAddonStatus? = nil, restartRequired: Bool? = nil, data: [String: JSONValue]? = nil) {
+        self.ok = ok
+        self.message = message
+        self.status = status
+        self.restartRequired = restartRequired
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case message
+        case status
+        case restartRequired = "restart_required"
+        case data
+    }
+}
+
+public struct AgentsServiceListPluginsRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct AgentPluginSummary: Codable, Sendable, Hashable {
+    public var id: String
+    public var name: String
+    public var version: String
+    public var source: String
+    public var enabled: Bool
+    public var status: String
+    public var error: String?
+
+    public init(id: String, name: String, version: String, source: String, enabled: Bool, status: String, error: String? = nil) {
+        self.id = id
+        self.name = name
+        self.version = version
+        self.source = source
+        self.enabled = enabled
+        self.status = status
+        self.error = error
+    }
+}
+
+public struct ListPluginsResponse: Codable, Sendable, Hashable {
+    public var plugins: [AgentPluginSummary]
+    public var pluginHost: PluginHostStatus
+
+    public init(plugins: [AgentPluginSummary], pluginHost: PluginHostStatus) {
+        self.plugins = plugins
+        self.pluginHost = pluginHost
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case plugins
+        case pluginHost = "plugin_host"
+    }
+}
+
+public struct AgentsServiceInstallPluginRequest: Codable, Sendable, Hashable {
+    public var sourcePath: String?
+    public var archiveBase64: String?
+    public var filename: String?
+    public var overwrite: Bool?
+
+    public init(sourcePath: String? = nil, archiveBase64: String? = nil, filename: String? = nil, overwrite: Bool? = nil) {
+        self.sourcePath = sourcePath
+        self.archiveBase64 = archiveBase64
+        self.filename = filename
+        self.overwrite = overwrite
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sourcePath = "source_path"
+        case archiveBase64 = "archive_base64"
+        case filename
+        case overwrite
+    }
+}
+
+public struct PluginMutationResponse: Codable, Sendable, Hashable {
+    public var plugin: AgentPluginSummary
+
+    public init(plugin: AgentPluginSummary) {
+        self.plugin = plugin
+    }
+}
+
+public struct AgentsServiceUninstallPluginRequest: Codable, Sendable, Hashable {
+    public var pluginID: String
+
+    public init(pluginID: String) {
+        self.pluginID = pluginID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pluginID = "plugin_id"
+    }
+}
+
+public struct UninstallPluginResponse: Codable, Sendable, Hashable {
+    public var removed: Bool
+
+    public init(removed: Bool) {
+        self.removed = removed
+    }
+}
+
+public struct AgentsServiceEnablePluginRequest: Codable, Sendable, Hashable {
+    public var pluginID: String
+
+    public init(pluginID: String) {
+        self.pluginID = pluginID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pluginID = "plugin_id"
+    }
+}
+
+public struct AgentsServiceDisablePluginRequest: Codable, Sendable, Hashable {
+    public var pluginID: String
+
+    public init(pluginID: String) {
+        self.pluginID = pluginID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pluginID = "plugin_id"
+    }
+}
+
+public struct AgentsServiceReloadPluginRequest: Codable, Sendable, Hashable {
+    public var pluginID: String
+
+    public init(pluginID: String) {
+        self.pluginID = pluginID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pluginID = "plugin_id"
+    }
+}
+
+public struct AgentsServiceExitSafeModeRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct ExitSafeModeResponse: Codable, Sendable, Hashable {
+    public var pluginHost: PluginHostStatus
+
+    public init(pluginHost: PluginHostStatus) {
+        self.pluginHost = pluginHost
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pluginHost = "plugin_host"
+    }
+}
+
 /// Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
 public struct AgentsClient: Sendable {
     /// The service these calls address.
@@ -2796,18 +3215,18 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "refresh_sessions", AgentsServiceRefreshSessionsRequest(agentID: agentID), as: RefreshSessionsResponse.self, options: options)
     }
 
-    /// Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
+    /// Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, declarative plugin settings (write-only secrets omitted), actions, and addon status.
     public func getSettings(agentID: String, options: CallOptions = CallOptions()) async throws -> AgentSettings {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "get_settings", AgentsServiceGetSettingsRequest(agentID: agentID), as: AgentSettings.self, options: options)
     }
 
-    /// Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
-    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
+    /// Change an agent's local settings including declarative plugin settings (secret fields are write-only; null clears). Launch-affecting changes mark restart_required or restart when restart_if_running is true.
+    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, settings: [String: JSONValue]? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy, validateCommand: validateCommand, agyTransport: agyTransport, codexDesktopBridge: codexDesktopBridge), as: AgentSettingsResult.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy, validateCommand: validateCommand, agyTransport: agyTransport, codexDesktopBridge: codexDesktopBridge, settings: settings), as: AgentSettingsResult.self, options: options)
     }
 
     /// Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true.
@@ -3025,5 +3444,68 @@ public struct AgentsClient: Sendable {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "restore_codex_desktop_config", AgentsServiceRestoreCodexDesktopConfigRequest(), as: RestoreCodexDesktopConfigResult.self, options: options)
+    }
+
+    /// Fetch compiled monochrome vector icons (AgentMark JSON) for up to 64 agents on demand.
+    public func getAgentIcons(agentIds: [String], options: CallOptions = CallOptions()) async throws -> GetAgentIconsResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "get_agent_icons", AgentsServiceGetAgentIconsRequest(agentIds: agentIds), as: GetAgentIconsResponse.self, options: options)
+    }
+
+    /// Invoke a declared plugin maintenance or integration action for an agent (owner-only).
+    public func invokeAgentAction(agentID: String, actionID: String, input: [String: JSONValue]? = nil, options: CallOptions = CallOptions()) async throws -> PluginActionResult {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "invoke_agent_action", AgentsServiceInvokeAgentActionRequest(agentID: agentID, actionID: actionID, input: input), as: PluginActionResult.self, options: options)
+    }
+
+    /// List all built-in and third-party Agent plugins together with Plugin Host health and Safe Mode state (owner-only).
+    public func listPlugins(options: CallOptions = CallOptions()) async throws -> ListPluginsResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "list_plugins", AgentsServiceListPluginsRequest(), as: ListPluginsResponse.self, options: options)
+    }
+
+    /// Install a validated third-party Agent plugin from a local directory/archive path or base64 .tgz upload (owner-only).
+    public func installPlugin(sourcePath: String? = nil, archiveBase64: String? = nil, filename: String? = nil, overwrite: Bool? = nil, options: CallOptions = CallOptions()) async throws -> PluginMutationResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_plugin", AgentsServiceInstallPluginRequest(sourcePath: sourcePath, archiveBase64: archiveBase64, filename: filename, overwrite: overwrite), as: PluginMutationResponse.self, options: options)
+    }
+
+    /// Uninstall a third-party Agent plugin and stop its agents (refuses built-in plugins; owner-only).
+    public func uninstallPlugin(pluginID: String, options: CallOptions = CallOptions()) async throws -> UninstallPluginResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "uninstall_plugin", AgentsServiceUninstallPluginRequest(pluginID: pluginID), as: UninstallPluginResponse.self, options: options)
+    }
+
+    /// Enable a plugin and persist its enabled state across Plugin Host restarts (owner-only).
+    public func enablePlugin(pluginID: String, options: CallOptions = CallOptions()) async throws -> PluginMutationResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "enable_plugin", AgentsServiceEnablePluginRequest(pluginID: pluginID), as: PluginMutationResponse.self, options: options)
+    }
+
+    /// Disable a plugin, stop its agents, and persist its disabled state across Plugin Host restarts (owner-only).
+    public func disablePlugin(pluginID: String, options: CallOptions = CallOptions()) async throws -> PluginMutationResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "disable_plugin", AgentsServiceDisablePluginRequest(pluginID: pluginID), as: PluginMutationResponse.self, options: options)
+    }
+
+    /// Hot-reload a plugin and refresh the dynamic Agent catalog (owner-only).
+    public func reloadPlugin(pluginID: String, options: CallOptions = CallOptions()) async throws -> PluginMutationResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "reload_plugin", AgentsServiceReloadPluginRequest(pluginID: pluginID), as: PluginMutationResponse.self, options: options)
+    }
+
+    /// Reset Plugin Host crash counters, exit Safe Mode, and reload user plugins (owner-only).
+    public func exitSafeMode(options: CallOptions = CallOptions()) async throws -> ExitSafeModeResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "exit_safe_mode", AgentsServiceExitSafeModeRequest(), as: ExitSafeModeResponse.self, options: options)
     }
 }
