@@ -11,6 +11,13 @@ import { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
 
+const defaults = {
+  greeting_prefix: "Hello",
+  verbose_mode: false,
+  session_title: "New Session",
+  channel_tier: "stable",
+};
+
 const cap = (supported, reason) => ({
   supported,
   available: supported,
@@ -248,7 +255,7 @@ function createStarterHandler(state) {
       const title =
         typeof params.title === "string" && params.title.trim()
           ? params.title.trim()
-          : `${state.prefix}: New Session`;
+          : `${state.prefix}: ${state.sessionTitle}`;
       const cwd =
         typeof params.cwd === "string" && params.cwd.trim()
           ? params.cwd.trim()
@@ -430,18 +437,29 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
         {
           key: "greeting_prefix",
           type: "text",
-          defaultValue: "Hello",
+          defaultValue: defaults.greeting_prefix,
           restartRequired: false,
           label: { default: "Greeting Prefix", i18n: { "zh-CN": "问候前缀" } },
           description: {
-            default: "Prefix prepended to new Starter Echo session titles.",
-            i18n: { "zh-CN": "新建 Starter Echo 会话标题时附加的前缀。" },
+            default: "Start replies and new session titles with this text.",
+            i18n: { "zh-CN": "在回复和新会话标题前加上这段文字。" },
+          },
+        },
+        {
+          key: "session_title",
+          type: "text",
+          defaultValue: defaults.session_title,
+          restartRequired: false,
+          label: { default: "Default Session Title", i18n: { "zh-CN": "默认会话标题" } },
+          description: {
+            default: "Use this title for new sessions without a name.",
+            i18n: { "zh-CN": "仅用于未命名的新会话。" },
           },
         },
         {
           key: "verbose_mode",
           type: "boolean",
-          defaultValue: false,
+          defaultValue: defaults.verbose_mode,
           restartRequired: false,
           label: { default: "Verbose Logging", i18n: { "zh-CN": "详细日志" } },
           description: {
@@ -452,7 +470,7 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
         {
           key: "channel_tier",
           type: "select",
-          defaultValue: "stable",
+          defaultValue: defaults.channel_tier,
           restartRequired: true,
           label: { default: "Channel Tier", i18n: { "zh-CN": "通道层级" } },
           options: [
@@ -500,8 +518,10 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
       }),
       createRuntime: async (launchCtx) => {
         const state = {
-          prefix: typeof launchCtx.settings.greeting_prefix === "string" ? launchCtx.settings.greeting_prefix : "Hello",
-          verbose: launchCtx.settings.verbose_mode === true,
+          prefix: launchCtx.settings.greeting_prefix ?? defaults.greeting_prefix,
+          verbose: launchCtx.settings.verbose_mode ?? defaults.verbose_mode,
+          sessionTitle: launchCtx.settings.session_title ?? defaults.session_title,
+          channel: launchCtx.settings.channel_tier ?? defaults.channel_tier,
           defaultCwd: launchCtx.defaultCwd,
         };
         const exitListeners = new Set();
@@ -556,13 +576,26 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
       onSettingsChanged: async (handle, patch) => {
         // A missing key means "leave it alone". null restores the declared default.
         const state = handle._starterState;
-        if ("greeting_prefix" in patch) state.prefix = patch.greeting_prefix ?? "Hello";
-        if ("verbose_mode" in patch) state.verbose = patch.verbose_mode ?? false;
         // A uniform update can simply return "applied". This batch can mix hot and cold keys.
         const activationByKey = {};
-        for (const key of Object.keys(patch)) {
-          activationByKey[key] = key === "channel_tier" ? "restart" : "applied";
+        if ("greeting_prefix" in patch) {
+          state.prefix = patch.greeting_prefix ?? defaults.greeting_prefix;
+          activationByKey.greeting_prefix = "applied";
         }
+        if ("verbose_mode" in patch) {
+          state.verbose = patch.verbose_mode ?? defaults.verbose_mode;
+          activationByKey.verbose_mode = "applied";
+        }
+        if ("session_title" in patch) {
+          state.sessionTitle = patch.session_title ?? defaults.session_title;
+          activationByKey.session_title = "next-session";
+        }
+        if ("channel_tier" in patch) {
+          const desired = patch.channel_tier ?? defaults.channel_tier;
+          activationByKey.channel_tier = desired === state.channel ? "unchanged" : "restart";
+        }
+        // Only the settings panel reads the configured flag. Echo never needs a copy of the key.
+        if ("api_secret" in patch) activationByKey.api_secret = "unchanged";
         return { activationByKey };
       },
     },

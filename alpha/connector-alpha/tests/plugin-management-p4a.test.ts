@@ -463,7 +463,8 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
 
   // 4. Declarative get_settings + strict schema validation + write-only secret redline
   const initialSettings = await agents.get_settings("starter-echo");
-  assert.ok(initialSettings.settings_schema && initialSettings.settings_schema.length === 4);
+  assert.ok(initialSettings.settings_schema?.some(field => field.key === "session_title"));
+  assert.equal(initialSettings.settings_values?.session_title, "New Session");
   assert.equal(initialSettings.settings_values?.greeting_prefix, "Hello");
   assert.equal(initialSettings.settings_values?.verbose_mode, false);
   assert.equal(initialSettings.settings_values?.channel_tier, "stable");
@@ -590,9 +591,25 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
     "starter-echo", undefined, undefined, undefined, undefined, undefined, false,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch,
   );
-  assert.equal((await changeEcho({ channel_tier: null, greeting_prefix: null })).restart_required, false);
-  assert.equal((await changeEcho({ channel_tier: "canary", verbose_mode: null })).restart_required, true);
+  const updates = t.mock.method(host.hub.pluginBridge, "updateAgentRuntime");
+  const reset = await changeEcho({ channel_tier: null, greeting_prefix: null, session_title: "Planning" });
+  assert.equal(reset.restart_required, false);
+  const mixed = await updates.mock.calls.find(call => call.arguments[0].settings?.session_title)?.result;
+  assert.deepEqual(mixed?.activationByKey, {
+    channel_tier: "unchanged", greeting_prefix: "applied", session_title: "next-session",
+  });
+  const createUntitled = () => host.hub.createSession({ agent: "starter-echo", cwd: dataDir }, {});
+  const planning = await createUntitled();
+  assert.equal(planning.session.title, "Hello: Planning");
+  assert.equal((await changeEcho({ channel_tier: "canary", verbose_mode: null, session_title: null })).restart_required, true);
+  const cold = await updates.mock.calls.find(call => call.arguments[0].settings?.channel_tier === "canary")?.result;
+  assert.deepEqual(cold?.activationByKey, {
+    channel_tier: "restart", verbose_mode: "applied", session_title: "next-session",
+  });
+  updates.mock.restore();
   assert.equal((await changeEcho({ channel_tier: null })).restart_required, false);
+  assert.equal((await createUntitled()).session.title, "Hello: New Session");
+  assert.equal((await host.hub.getSession({ session_id: planning.session.id }, {})).session.title, "Hello: Planning");
   await host.hub.send({
     session_id: starterSid, client_msg_id: "msg-starter-reset", parts: [{ type: "text", text: "again" }],
   }, {});
