@@ -3,15 +3,19 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import path from "node:path";
 import test from "node:test";
 import { AapSessionEngine, cap } from "@anywhere-labs/aap";
+import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
+import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
+import { PiAgentAdapter } from "@anywhere-labs/aap-adapter-pi";
 import { Mesh, Router } from "meshcall";
 import { AgentsClient } from "../generated/clients/agents.js";
 import { ConnectorHost } from "../src/index.js";
+import { createInProcessPluginBridge } from "../src/plugin-host/bridge.js";
 import { createRestartCheck } from "../src/runtime/agents/drivers/restart-check.js";
 import { AgentsProviderController } from "../src/services/agents/agents-provider-controller.js";
 import { AgentServiceHubAccessor } from "../src/services/agents/hub-accessor.js";
 import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
-test("ACP and Codex restart checks only revisit a known blocker until it clears", (t) => {
+test("native plugins share the in-memory restart check and only revisit a known blocker until it clears", async (t) => {
   const engine = new AapSessionEngine();
   const now = new Date().toISOString();
   const no = cap(false, false);
@@ -37,6 +41,21 @@ test("ACP and Codex restart checks only revisit a known blocker until it clears"
   assert.equal(canRestart(), false, "a different session is queued");
   engine.setQueued("one", []);
   assert.equal(canRestart(), true);
+
+  const dataDir = makeTempDir(t, "aa-native-restart-");
+  const bridge = createInProcessPluginBridge({ dataDir, env: { HOME: dataDir, USERPROFILE: dataDir } });
+  t.after(() => bridge.dispose());
+  for (const [agentId, adapter] of [["claude", ClaudeAgentAdapter], ["pi", PiAgentAdapter], ["antigravity", AgyAgentAdapter]] as const) {
+    t.mock.method(adapter, "connect", async () => ({ engine, async close() {} }));
+    const started = await bridge.startAgent({ agentId, title: agentId, command: process.execPath, defaultCwd: dataDir });
+    const check = () => bridge.canRestartAgent(agentId, started.runtimeEpoch);
+    assert.equal(await check(), true, agentId);
+    engine.setQueued("one", [{ id: "pending", parts: [], created_at: now }]);
+    assert.equal(await check(), false, agentId);
+    engine.setQueued("one", []);
+    assert.equal(await check(), true, agentId);
+    await bridge.stopAgent(agentId);
+  }
 });
 
 async function startHost(t: test.TestContext, dataDir: string) {
@@ -164,6 +183,24 @@ async function localPlugin(t: test.TestContext) {
   const count = (name: string) => existsSync(file(name)) ? readFileSync(file(name)).length : 0;
   return { host, agents, dir, file, count };
 }
+
+test("a later launch edit can permit a safe restart without overriding other manual changes", async (t) => {
+  const { host, agents, count } = await localPlugin(t);
+  await host.hub.enableAgent("local");
+  await host.hub.ensureStarted("local");
+  const save = (value: string, auto: boolean) =>
+    agents.update_settings("local", undefined, undefined, undefined, { TEST_ENV: value }, undefined, auto);
+  assert.equal((await save("one", false)).restart_required, true);
+  assert.equal(count("closed"), 0);
+  assert.equal((await save("two", true)).restarted, true);
+  assert.equal(count("closed"), 1);
+  await agents.invoke_agent_action("local", "change");
+  await save("three", false);
+  const manual = await save("four", true);
+  assert.equal(manual.restarted, false);
+  assert.equal(manual.restart_required, true);
+  assert.equal(count("closed"), 1);
+});
 
 test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart during send or background work",
   { timeout: 30000 }, async (t) => {

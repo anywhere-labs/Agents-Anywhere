@@ -21,6 +21,7 @@ import {
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
 import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
+import { createRestartCheck } from "../../runtime/agents/drivers/restart-check.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
 import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
@@ -146,6 +147,7 @@ export function createBuiltinPiPlugin(): BuiltinPluginPackage {
           }
           return {
             handler: adapter,
+            canRestart: createRestartCheck(adapter.engine),
             protocolVersion: null,
             close: () => adapter.close(),
             onExit: exit.onExit,

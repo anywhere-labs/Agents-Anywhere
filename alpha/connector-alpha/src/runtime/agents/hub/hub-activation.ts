@@ -81,7 +81,7 @@ export class RuntimeActivation {
 
   launch(changed: boolean, auto: boolean) {
     if (!changed) this.pending.delete("launch");
-    else if (!this.pending.has("launch")) this.pending.set("launch", auto);
+    else this.pending.set("launch", auto);
   }
 }
 

@@ -20,6 +20,7 @@ import {
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
 import { resolveClaudeExecutableForSpec } from "../../runtime/agents/drivers/registry.js";
+import { createRestartCheck } from "../../runtime/agents/drivers/restart-check.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
 import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
@@ -138,6 +139,7 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           }
           return {
             handler: adapter,
+            canRestart: createRestartCheck(adapter.engine),
             protocolVersion: null,
             close: () => adapter.close(),
             onExit: () => () => undefined,
