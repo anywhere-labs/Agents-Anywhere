@@ -7,6 +7,15 @@
 // - Renders virtualized, syntax-guarded code with line numbers, `#L123` jump, `Cmd/Ctrl+F` search, word wrap and
 //   chunked "load more" pagination; Markdown (with relative device images), SVG (rendered/source), raster images
 //   (zoom/fit/checkerboard/dimensions), PDF (with new-tab fallback), audio, video, CSV/TSV tables, and JSON trees.
+import { KeyedSlot } from "@/lib/kernel"
+import type { PageInfo } from "@/components/conversation/panel-feature"
+import { isImeComposing } from "@/lib/ui/ime"
+import { PanelFileTree, useTreeStatus } from "./panel-file-tree"
+import { fileKey, shortPath, type EditSummary } from "@/lib/workbench/panel-files"
+import { FileTypeIcon, FileLocation, PreviewModes, type ViewMode } from "./panel-file-header"
+import { PanelAction, PanelMore, usePanelFind, type MenuAction } from "./panel-controls"
+import { LocalPagePreview } from "./local-page-preview"
+import { MonitorIcon, SmartphoneIcon } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
@@ -21,20 +30,13 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
-  FileArchiveIcon,
-  FileAudioIcon,
   FileCodeIcon,
-  FileIcon,
   FileJsonIcon,
-  FileSpreadsheetIcon,
   FileTextIcon,
-  FileVideoIcon,
   FolderIcon,
   FolderOpenIcon,
   FolderXIcon,
-  GlobeIcon,
   HardDriveIcon,
-  ImageIcon,
   LoaderCircleIcon,
   Maximize2Icon,
   PencilIcon,
@@ -70,6 +72,7 @@ import {
   ImageFileViewer,
   JsonTreeViewer,
   PdfFileViewer,
+  PdfOpenAction,
   VideoFileViewer,
 } from "@/components/workbench/media-file-viewers"
 import { ResizableSplitPane } from "@/components/workbench/resizable-split-pane"
@@ -85,6 +88,8 @@ import {
   isUsableLocalPath,
   openLocalPathContextMenu,
   runOpenLocalPath,
+  runShowLocalInFolder,
+  fileManagerRevealLabel,
 } from "@/lib/platform/local-file-actions"
 import {
   isNativeExternalDocumentPath,
@@ -184,45 +189,7 @@ type PreviewPayload =
   | { kind: "binary_meta"; size: number; mtime: string; reason: "binary" | "too_large"; limit?: number }
   | { kind: "directory" }
 
-/** File-type specific icon used in FilePreview header, FileBrowser tree, and SidePanel tabs. */
-export function FileTypeIcon({
-  path,
-  className = "size-4 shrink-0 text-muted-foreground",
-}: {
-  path: string
-  className?: string
-}) {
-  const kind = classifyPreviewFile(path)
-  switch (kind) {
-    case "image":
-    case "svg":
-      return <ImageIcon className={className} aria-hidden />
-    case "audio":
-      return <FileAudioIcon className={className} aria-hidden />
-    case "video":
-      return <FileVideoIcon className={className} aria-hidden />
-    case "csv":
-      return <FileSpreadsheetIcon className={className} aria-hidden />
-    case "json":
-      return <FileJsonIcon className={className} aria-hidden />
-    case "html":
-      return <GlobeIcon className={className} aria-hidden />
-    case "binary":
-      return /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i.test(path) ? (
-        <FileArchiveIcon className={className} aria-hidden />
-      ) : (
-        <FileIcon className={className} aria-hidden />
-      )
-    case "code":
-      return languageForPath(path) !== "text" ? (
-        <FileCodeIcon className={className} aria-hidden />
-      ) : (
-        <FileTextIcon className={className} aria-hidden />
-      )
-    default:
-      return <FileTextIcon className={className} aria-hidden />
-  }
-}
+export { FileTypeIcon } from "./panel-file-header"
 
 function relativeParentLabel(filePath: string, cwd?: string): string | null {
   const dir = devicePathDirName(filePath)
@@ -290,6 +257,7 @@ export interface FileFallbackActionCardProps {
   path: string
   name: string
   size: number | null
+  mtime?: string | null
   reason: "binary" | "too_large" | "truncated"
   previewLimit?: number
   loadedBytes?: number
@@ -312,6 +280,7 @@ export function FileFallbackActionCard({
   name,
   size,
   reason,
+  mtime,
   previewLimit,
   loadedBytes,
   driveEnabled,
@@ -322,7 +291,7 @@ export function FileFallbackActionCard({
   onDownload,
   onSaveToDrive,
 }: FileFallbackActionCardProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const tooLargeForDirect = exceedsDirectDownload(size)
   const canOpenLocally = isLocalDesktop && isUsableLocalPath(path)
 
@@ -340,63 +309,70 @@ export function FileFallbackActionCard({
         ? t("panel.truncated", { size: formatSize(loadedBytes) })
         : t("panel.binary")
 
+  const metadata = [
+    name.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toUpperCase(),
+    size !== null && formatSize(size),
+    mtime &&
+      Number.isFinite(Date.parse(mtime)) &&
+      new Date(mtime).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }),
+  ]
+    .filter(Boolean)
+    .join(" · ")
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-2xl bg-background p-8 text-center">
-      <FileTypeIcon path={path} className="size-8 stroke-[1.5] text-muted-foreground" />
-      <div className="space-y-1">
-        <p className="break-all text-sm font-medium text-foreground">{name}</p>
-        <p className="max-w-sm text-balance text-xs leading-relaxed text-muted-foreground">{description}</p>
-      </div>
-
-      {canOpenLocally && (
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void runOpenLocalPath(path, t)}>
-            <ExternalLinkIcon className="size-3.5" />
-            {t("localFile.openDefault")}
-          </Button>
-          <LocalFileOpenButton path={path} variant="outline" />
-        </div>
-      )}
-
-      {tooLargeForDirect ? (
-        driveEnabled && onSaveToDrive ? (
-          <div className="flex flex-col items-center gap-2">
-            <Button variant="outline" size="sm" disabled={savingToDrive} onClick={onSaveToDrive}>
-              {savingToDrive ? (
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
-              ) : (
-                <CloudUploadIcon className="size-3.5" />
-              )}
-              {savingToDrive ? t("preview.savingToDrive") : t("preview.saveToDrive")}
-            </Button>
-            {driveLimitHint && (
-              <p className="max-w-sm text-[11px] leading-relaxed text-muted-foreground">{driveLimitHint}</p>
-            )}
-          </div>
-        ) : null
-      ) : (
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <Button variant="outline" size="sm" disabled={downloading} onClick={onDownload}>
-            {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-            {t("attach.download")}
-          </Button>
-          {driveEnabled && onSaveToDrive && (
-            <Button variant="ghost" size="sm" disabled={savingToDrive} onClick={onSaveToDrive}>
-              {savingToDrive ? (
-                <LoaderCircleIcon className="size-3.5 animate-spin" />
-              ) : (
-                <CloudUploadIcon className="size-3.5" />
-              )}
-              {savingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
-            </Button>
+    <div className="flex min-h-0 flex-1 overflow-auto bg-background p-5 text-center">
+      <div className="m-auto flex min-w-0 max-w-sm flex-col items-center gap-4">
+        <FileTypeIcon path={path} className="size-10 shrink-0 stroke-[1.4] text-muted-foreground" />
+        <div className="w-full space-y-1">
+          <p className="break-all text-base font-medium">{name}</p>
+          {metadata && (
+            <p className="truncate text-xs text-muted-foreground" title={metadata}>
+              {metadata}
+            </p>
           )}
         </div>
-      )}
+        <p className="text-balance text-sm leading-6 text-muted-foreground">{description}</p>
+        {canOpenLocally && (
+          <Button onClick={() => void runOpenLocalPath(path, t)}>
+            <ExternalLinkIcon />
+            {t("localFile.openDefault")}
+          </Button>
+        )}
+        {!tooLargeForDirect && (
+          <Button variant={canOpenLocally ? "ghost" : "default"} disabled={downloading} onClick={onDownload}>
+            {downloading ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}
+            {t("attach.download")}
+          </Button>
+        )}
+        {driveEnabled && onSaveToDrive && (
+          <Button
+            variant={tooLargeForDirect && !canOpenLocally ? "default" : "ghost"}
+            disabled={savingToDrive}
+            onClick={onSaveToDrive}
+          >
+            {savingToDrive ? <LoaderCircleIcon className="animate-spin" /> : <CloudUploadIcon />}
+            {t(
+              savingToDrive
+                ? "preview.savingToDrive"
+                : tooLargeForDirect
+                  ? "preview.saveToDrive"
+                  : "drive.uploadToDrive"
+            )}
+          </Button>
+        )}
+        {canOpenLocally && (
+          <div className="flex flex-wrap items-center justify-center gap-1">
+            <LocalFileOpenButton path={path} variant="ghost" />
+            <Button variant="ghost" size="xs" onClick={() => void runShowLocalInFolder(path, t)}>
+              <FolderOpenIcon />
+              {fileManagerRevealLabel(t)}
+            </Button>
+          </div>
+        )}
+        {driveLimitHint && <p className="text-xs text-muted-foreground">{driveLimitHint}</p>}
+      </div>
     </div>
   )
 }
-
-type ViewMode = "rendered" | "source" | "table" | "tree" | "formatted"
 
 function defaultViewModeFor(kind: PreviewFileKind): ViewMode {
   if (kind === "markdown" || kind === "svg" || kind === "html") return "rendered"
@@ -407,6 +383,7 @@ function defaultViewModeFor(kind: PreviewFileKind): ViewMode {
 
 /** One file's preview, stat-validated, cached, and read on demand. */
 export function FilePreview({
+  onPageInfo, onFolder,
   tunnelManager,
   device,
   path,
@@ -429,6 +406,8 @@ export function FilePreview({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
+  onPageInfo?: (path:string, info:PageInfo) => void
+  onFolder?: (path:string) => void
   /** Optional project/session root for compact relative parent breadcrumbs & relative-path resolution. */
   cwd?: string
   /** True while session `cwd` is still hydrating; defers RPC for relative `path` tabs until `cwd` settles. */
@@ -479,7 +458,7 @@ export function FilePreview({
     key: viewKey,
     mode: defaultViewMode,
   }))
-  const [wrap, setWrap] = useState(false)
+  const [wrap, setWrap] = useState(Boolean(onFolder))
   const [searchOpen, setSearchOpen] = useState(false)
   const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -916,6 +895,34 @@ export function FilePreview({
     return plan.ok ? null : driveUploadRejection(plan, name, t)
   }, [displaySize, driveEnabled, drivePendingBytes, driveQuota, isSavingToDrive, name, t])
 
+
+  const [phone, setPhone] = useState(false)
+  const [scripts, setScripts] = useState(true)
+  const [stage, setStage] = useState<HTMLDivElement | null>(null)
+  const expandPreview = useCallback(() => {
+    void stage?.requestFullscreen().catch(() => undefined)
+  }, [stage])
+  const panel = Boolean(onFolder)
+  const localPage = fileKind === "html" && panel && isTextReady && Boolean(device && tunnelManager)
+  const openSearch = () => {
+    if (!showingCode) setViewMode("source")
+    setSearchOpen(true)
+  }
+  usePanelFind(active && panel && isTextReady && !editing && !searchOpen && showingCode, openSearch)
+  useEffect(() => {
+    if (!active || !panel || !isTextReady || editing) return
+    function handleFind(e: KeyboardEvent) {
+      if (e.defaultPrevented || isImeComposing(e) || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f")
+        return
+      if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable=true]")) return
+      e.preventDefault()
+      if (!showingCode) setViewMode("source")
+      setSearchOpen(true)
+    }
+    window.addEventListener("keydown", handleFind)
+    return () => window.removeEventListener("keydown", handleFind)
+  }, [active, panel, isTextReady, editing, showingCode, setViewMode])
+
   if (payload?.kind === "directory") {
     return (
       <FileBrowser
@@ -932,222 +939,322 @@ export function FilePreview({
     )
   }
 
+  const primary = defaultViewModeFor(fileKind)
+  const modes = isTextReady && primary !== "source" && (fileKind !== "json" || Boolean(parsedJson))
+  const edit = () => setEditState({ path: effectivePath, draft: result?.content ?? "" })
+  const prominentDownload = fileKind === "image" || fileKind === "svg" || fileKind === "pdf"
+  const menu: MenuAction[] = []
+  if (showingCode) menu.push([WrapTextIcon, t("preview.wordWrap"), () => setWrap((v) => !v)])
+  if (parsedJson) menu.push([FileJsonIcon, t("preview.viewFormatted"), () => setViewMode("formatted")])
+  if (canEdit && modes) menu.push([PencilIcon, t("panel.editFile"), edit])
+  if (localPage && !showingCode) {
+    if (typeof document !== "undefined" && document.fullscreenEnabled)
+      menu.push([Maximize2Icon, t("preview.htmlFullscreen"), expandPreview])
+    menu.push([
+      FileCodeIcon,
+      scripts ? t("preview.htmlScriptsOn") : t("preview.htmlScriptsOff"),
+      () => setScripts((v) => !v),
+    ])
+  }
+  if (isTextReady && result) menu.push([CopyIcon, t("preview.copyContent"), () => copyVal(result.content)])
+  menu.push([CopyIcon, t("panel.copyPath"), () => copyVal(effectivePath)])
+  if (cwd && shortPath(effectivePath, cwd) !== effectivePath)
+    menu.push([CopyIcon, t("panel.copyRelative"), () => copyVal(shortPath(effectivePath, cwd))])
+  if (onOpenInNewTab) menu.push([ExternalLinkIcon, t("panel.openInTab"), onOpenInNewTab])
+  if (payload && device && driveEnabled)
+    menu.push([
+      CloudUploadIcon,
+      isSavingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive"),
+      saveCurrentFileToDrive,
+      isSavingToDrive,
+    ])
+  if (payload && !tooLargeForDirectDownload && !prominentDownload)
+    menu.push([DownloadIcon, t("attach.download"), download, downloading])
+  if (tooLargeForDirectDownload && !driveEnabled)
+    menu.push([
+      DownloadIcon,
+      t("preview.tooLargeForDirectDownloadNoDrive", {
+        size: formatSize(displaySize!),
+        limit: formatSize(DOWNLOAD_MAX_BYTES),
+      }),
+      download,
+      true,
+    ])
+  if (panel) menu.push([RefreshCwIcon, t("common.refresh"), triggerRefresh, loadingFile])
+
+  const body = editing ? (
+    <textarea
+      aria-label={name}
+      value={draft}
+      disabled={saving}
+      onChange={(e) => setEditState({ path: effectivePath, draft: e.target.value })}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault()
+          if (!saving) void saveEdit()
+        }
+      }}
+      spellCheck={false}
+      className={cn(
+        "h-full min-h-64 w-full flex-1 resize-none bg-background font-mono text-xs leading-relaxed text-foreground outline-none",
+        flush
+          ? "rounded-none border-0 px-3.5 py-3"
+          : "rounded-2xl border border-border p-4 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+      )}
+    />
+  ) : error && !payload ? (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
+      <FileTypeIcon path={effectivePath} className="size-7 stroke-[1.5] text-muted-foreground" />
+      <p className="text-xs font-medium text-foreground">{t("preview.fileLoadFailed")}</p>
+      {!hasStatusScope && <p className="max-w-sm break-words text-xs text-muted-foreground">{error}</p>}
+      <Button type="button" variant="outline" size="sm" onClick={triggerRefresh}>
+        <RefreshCwIcon className={cn("size-3.5", loadingFile && "animate-spin")} />
+        {t("wb.retry")}
+      </Button>
+    </div>
+  ) : !payload ? (
+    <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+      <LoaderCircleIcon className="size-3.5 animate-spin" />
+      {t("common.loading")}
+    </div>
+  ) : payload.kind === "binary_meta" ? (
+    <FileFallbackActionCard
+      path={effectivePath}
+      name={name}
+      size={payload.size}
+      reason={payload.reason}
+      mtime={payload.mtime}
+      previewLimit={payload.limit}
+      driveEnabled={driveEnabled}
+      driveLimitHint={driveLimitHint}
+      downloading={downloading}
+      savingToDrive={isSavingToDrive}
+      isLocalDesktop={isLocalDesktop}
+      onDownload={() => void download()}
+      onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
+    />
+  ) : (fileKind === "image" || (fileKind === "svg" && viewMode === "rendered")) && blobUrl ? (
+    <ImageFileViewer panel={panel} blobUrl={blobUrl} name={name} path={effectivePath} />
+  ) : fileKind === "audio" && blobUrl ? (
+    <AudioFileViewer blobUrl={blobUrl} name={name} size={payload.result.size} />
+  ) : fileKind === "video" && blobUrl ? (
+    <VideoFileViewer blobUrl={blobUrl} name={name} size={payload.result.size} />
+  ) : fileKind === "pdf" && blobUrl ? (
+    <PdfFileViewer blobUrl={blobUrl} name={name} />
+  ) : payload.result.encoding === "base64" ? (
+    <FileFallbackActionCard
+      path={effectivePath}
+      name={name}
+      size={payload.result.size}
+      mtime={payload.result.mtime}
+      reason={isMediaKind(fileKind) ? "truncated" : "binary"}
+      loadedBytes={payload.result.bytes_read}
+      driveEnabled={driveEnabled}
+      driveLimitHint={driveLimitHint}
+      downloading={downloading}
+      savingToDrive={isSavingToDrive}
+      isLocalDesktop={isLocalDesktop}
+      onDownload={() => void download()}
+      onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
+    />
+  ) : fileKind === "markdown" && viewMode === "rendered" ? (
+    <DeviceMarkdownPreview
+      content={payload.result.content}
+      path={effectivePath}
+      cwd={cwd}
+      tunnelManager={tunnelManager}
+      device={device}
+      refreshNonce={activeRefreshNonce}
+      onOpenPath={onOpenPath}
+      threadEnv={threadEnv}
+    />
+  ) : fileKind === "html" && viewMode === "rendered" ? (
+    localPage ? null : (
+      <HtmlFileViewer
+        content={payload.result.content}
+        name={name}
+        localPath={effectivePath}
+        isLocalDesktop={isLocalDesktop}
+        externalReloadNonce={activeRefreshNonce}
+        eof={payload.result.eof}
+        loadedBytes={payload.result.bytes_read}
+        totalBytes={payload.result.size}
+        loadingMore={loadingMore}
+        onLoadMore={() => void loadMoreText()}
+      />
+    )
+  ) : fileKind === "csv" && viewMode === "table" ? (
+    <CsvTableViewer text={payload.result.content} path={effectivePath} />
+  ) : fileKind === "json" && viewMode === "tree" && parsedJson ? (
+    <JsonTreeViewer
+      className={
+        panel
+          ? "rounded-none [&>div:first-child]:border-0 [&>div:first-child]:bg-transparent [&>div:first-child]:px-5 [&>div:first-child]:py-2 [&>div:first-child]:justify-start [&>div:last-child]:px-5"
+          : undefined
+      }
+      value={parsedJson.value}
+    />
+  ) : fileKind === "json" && viewMode === "formatted" && parsedJson ? (
+    <CodeFileViewer
+      text={parsedJson.formatted}
+      path={effectivePath}
+      languageOverride="json"
+      wrap={wrap}
+      searchOpen={searchOpen}
+      onSearchOpenChange={setSearchOpen}
+      eof={payload.result.eof}
+      loadedBytes={payload.result.bytes_read}
+      totalBytes={payload.result.size}
+      loadingMore={loadingMore}
+      onLoadMore={() => void loadMoreText()}
+    />
+  ) : (
+    <CodeFileViewer
+      text={payload.result.content}
+      path={effectivePath}
+      targetLine={targetLine}
+      lineNonce={lineNonce}
+      wrap={wrap}
+      searchOpen={searchOpen}
+      onSearchOpenChange={setSearchOpen}
+      eof={payload.result.eof}
+      loadedBytes={payload.result.bytes_read}
+      totalBytes={payload.result.size}
+      loadingMore={loadingMore}
+      onLoadMore={() => void loadMoreText()}
+    />
+  )
+  const viewer = (
+    <>
+      {localPage && device && tunnelManager && result && (
+        <LocalPagePreview
+          key={effectivePath + ":" + activeRefreshNonce}
+          file={result}
+          path={effectivePath}
+          device={device}
+          manager={tunnelManager}
+          phone={phone}
+          scripts={scripts}
+          active={active}
+          visible={!editing && viewMode === "rendered"}
+          stage={setStage}
+          onPageInfo={onPageInfo}
+          more={loadMoreText}
+          loading={loadingMore}
+        />
+      )}
+      {body}
+    </>
+  )
+
   return (
     <div className={cn("flex min-h-0 flex-col", flush ? "gap-0" : "gap-2.5", className)}>
-      {/* Header row: file icon, name + relative parent path, size, and compact actions */}
-      <div className={cn("flex min-w-0 items-center gap-1.5", flush && "border-b border-border/60 px-3 py-1.5")}>
-        <FileTypeIcon path={effectivePath} className="size-4 shrink-0 text-muted-foreground" />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-w-0 items-baseline gap-1.5">
-            <span className="truncate font-mono text-xs font-medium text-foreground" title={effectivePath}>
-              {name}
-            </span>
-            {displaySize !== null && (
-              <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                {formatSize(displaySize)}
-              </span>
-            )}
-          </div>
-          {parentLabel && (
-            <span className="truncate font-mono text-[10px] leading-tight text-muted-foreground/75" title={effectivePath}>
-              {parentLabel}
-            </span>
-          )}
-        </div>
-
+      <div
+        className={cn(
+          "flex min-w-0 items-center shrink-0 gap-1",
+          flush && "border-b border-border/55 min-h-12 pl-5 pr-3 pb-1.5 text-sm text-muted-foreground"
+        )}
+      >
+        {onFolder ? (
+          <FileLocation path={effectivePath} cwd={cwd} page={fileKind === "html"} open={onFolder} />
+        ) : (
+          <>
+            <FileTypeIcon path={effectivePath} className="size-4 shrink-0 text-muted-foreground" />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="truncate font-mono text-xs font-medium text-foreground" title={effectivePath}>
+                  {name}
+                </span>
+                {displaySize !== null && (
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {formatSize(displaySize)}
+                  </span>
+                )}
+              </div>
+              {parentLabel && (
+                <span
+                  className="truncate font-mono text-xs leading-tight text-muted-foreground/75"
+                  title={effectivePath}
+                >
+                  {parentLabel}
+                </span>
+              )}
+            </div>
+          </>
+        )}
         {editing ? (
           <div className="flex shrink-0 items-center gap-1">
             <Button variant="ghost" size="xs" disabled={saving} onClick={() => setEditState(null)}>
               {t("common.cancel")}
             </Button>
             <Button size="xs" disabled={saving} onClick={() => void saveEdit()}>
-              {saving ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <CheckIcon className="size-3.5" />}
+              {saving ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : (
+                <CheckIcon className="size-3.5" />
+              )}
               {t("common.save")}
             </Button>
           </div>
         ) : (
           <div className="flex shrink-0 items-center gap-0.5">
-            {/* Mode switches for Markdown / SVG / HTML / CSV / JSON */}
-            {(fileKind === "markdown" || fileKind === "svg" || fileKind === "html") && isTextReady && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setViewMode(viewMode === "source" ? "rendered" : "source")}
-              >
-                {viewMode === "source" ? t("panel.rendered") : t("panel.source")}
-              </Button>
+            {modes && (
+              <PreviewModes
+                mode={viewMode}
+                primary={primary}
+                set={(m) => {
+                  setViewMode(m)
+                  setSearchOpen(false)
+                }}
+              />
             )}
-            {fileKind === "csv" && isTextReady && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setViewMode(viewMode === "table" ? "source" : "table")}
-              >
-                {viewMode === "table" ? t("panel.source") : t("preview.viewTable")}
-              </Button>
+            {showingCode && (
+              <PanelAction
+                title={t("preview.findInFile")}
+                icon={SearchIcon}
+                on={searchOpen}
+                onClick={() => setSearchOpen((v) => !v)}
+              />
             )}
-            {fileKind === "json" && parsedJson && (
-              <div className="mr-0.5 inline-flex items-center rounded-lg bg-secondary/60 p-0.5">
-                {(["tree", "formatted", "source"] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setViewMode(m)}
-                    className={cn(
-                      "cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors",
-                      viewMode === m
-                        ? "bg-background text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {m === "tree"
-                      ? t("preview.viewTree")
-                      : m === "formatted"
-                        ? t("preview.viewFormatted")
-                        : t("panel.source")}
-                  </button>
-                ))}
+            {canEdit && !modes && <PanelAction title={t("panel.editFile")} icon={PencilIcon} onClick={edit} />}
+            {localPage && !showingCode && (
+              <div className="pointer-coarse:hidden">
+                <PanelAction
+                  icon={phone ? MonitorIcon : SmartphoneIcon}
+                  title={phone ? t("panel.fitPanel") : t("panel.phoneWidth")}
+                  on={phone}
+                  onClick={() => setPhone((v) => !v)}
+                />
               </div>
             )}
-
-            {/* Code reading controls */}
-            {showingCode && (
-              <>
-                <Button
-                  variant={searchOpen ? "secondary" : "ghost"}
-                  size="icon-xs"
-                  aria-label={t("preview.findInFile")}
-                  aria-pressed={searchOpen}
-                  title={t("preview.findInFile")}
-                  onClick={() => setSearchOpen((v) => !v)}
-                >
-                  <SearchIcon className="size-3.5" />
-                </Button>
-                <Button
-                  variant={wrap ? "secondary" : "ghost"}
-                  size="icon-xs"
-                  aria-label={t("preview.wordWrap")}
-                  aria-pressed={wrap}
-                  title={t("preview.wordWrap")}
-                  onClick={() => setWrap((v) => !v)}
-                >
-                  <WrapTextIcon className="size-3.5" />
-                </Button>
-              </>
+            {fileKind === "pdf" && blobUrl && (
+              <PdfOpenAction
+                blobUrl={blobUrl}
+                blob={previewBlob}
+                name={name}
+                localPath={effectivePath}
+                isLocalDesktop={isLocalDesktop}
+              />
             )}
-
-            {isTextReady && result && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("preview.copyContent")}
-                title={t("preview.copyContent")}
-                onClick={() => copyVal(result.content)}
-              >
-                <CopyIcon className="size-3.5" />
-              </Button>
+            {!panel && (
+              <PanelAction
+                icon={RefreshCwIcon}
+                title={t("common.refresh")}
+                disabled={loadingFile}
+                onClick={triggerRefresh}
+              />
             )}
-
-            {canEdit && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("panel.editFile")}
-                title={t("panel.editFile")}
-                onClick={() => setEditState({ path: effectivePath, draft: result?.content ?? "" })}
-              >
-                <PencilIcon className="size-3.5" />
-              </Button>
+            {prominentDownload && payload && !tooLargeForDirectDownload && (
+              <PanelAction
+                icon={DownloadIcon}
+                title={t("attach.download")}
+                disabled={downloading}
+                onClick={download}
+              />
             )}
-
-            {isLocalDesktop && <LocalFileOpenButton path={effectivePath} variant="icon" />}
-
-            {onOpenInNewTab && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("panel.openInTab")}
-                title={t("panel.openInTab")}
-                onClick={onOpenInNewTab}
-              >
-                <ExternalLinkIcon className="size-3.5" />
-              </Button>
-            )}
-
-            {!tooLargeForDirectDownload && driveEnabled && payload && device && (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={isSavingToDrive}
-                aria-label={isSavingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
-                title={isSavingToDrive ? t("preview.savingToDrive") : t("drive.uploadToDrive")}
-                onClick={saveCurrentFileToDrive}
-              >
-                {isSavingToDrive ? (
-                  <LoaderCircleIcon className="size-3.5 animate-spin" />
-                ) : (
-                  <CloudUploadIcon className="size-3.5" />
-                )}
-              </Button>
-            )}
-
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("common.refresh")}
-              aria-busy={loadingFile}
-              title={t("common.refresh")}
-              onClick={triggerRefresh}
-            >
-              <RefreshCwIcon className={cn("size-3.5", loadingFile && "animate-spin")} />
-            </Button>
-
-            {payload &&
-              (tooLargeForDirectDownload ? (
-                driveEnabled && device ? (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={isSavingToDrive}
-                    title={t("preview.saveToDriveHint", { limit: formatSize(DOWNLOAD_MAX_BYTES) })}
-                    onClick={saveCurrentFileToDrive}
-                  >
-                    {isSavingToDrive ? (
-                      <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    ) : (
-                      <CloudUploadIcon className="size-3.5" />
-                    )}
-                    {isSavingToDrive ? t("preview.savingToDrive") : t("preview.saveToDrive")}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled
-                    aria-label={t("preview.tooLargeForDirectDownloadNoDrive", {
-                      size: formatSize(displaySize!),
-                      limit: formatSize(DOWNLOAD_MAX_BYTES),
-                    })}
-                    title={t("preview.tooLargeForDirectDownloadNoDrive", {
-                      size: formatSize(displaySize!),
-                      limit: formatSize(DOWNLOAD_MAX_BYTES),
-                    })}
-                  >
-                    <DownloadIcon className="size-3.5" />
-                  </Button>
-                )
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("attach.download")}
-                  title={t("attach.download")}
-                  disabled={downloading}
-                  onClick={() => void download()}
-                >
-                  {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
-                </Button>
-              ))}
+            <PanelMore items={menu}>
+              {isLocalDesktop && <LocalFileOpenButton path={effectivePath} variant="ghost" />}
+            </PanelMore>
             {extraHeaderAction}
           </div>
         )}
@@ -1162,12 +1269,7 @@ export function FilePreview({
           )}
         >
           <span className="text-muted-foreground">{t("preview.diskChanged")}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={triggerRefresh}
-          >
+          <Button type="button" variant="outline" size="xs" onClick={triggerRefresh}>
             <RefreshCwIcon className="size-3" />
             {t("preview.reloadFile")}
           </Button>
@@ -1176,144 +1278,24 @@ export function FilePreview({
 
       {/* Main preview surface */}
       <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", flush && "[&>*]:rounded-none")}>
-        {editing ? (
-          <textarea
-            aria-label={name}
-            value={draft}
-            disabled={saving}
-            onChange={(e) => setEditState({ path: effectivePath, draft: e.target.value })}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                e.preventDefault()
-                if (!saving) void saveEdit()
-              }
+        {result && !editing ? (
+          <KeyedSlot
+            name="file.viewer"
+            entryKey={fileKind}
+            props={{
+              path: effectivePath,
+              active,
+              kind: fileKind,
+              mode: viewMode,
+              eof: result.eof,
+              content: isTextReady ? result.content : undefined,
+              blobUrl: blobUrl ?? undefined,
             }}
-            spellCheck={false}
-            className={cn(
-              "h-full min-h-64 w-full flex-1 resize-none bg-background font-mono text-xs leading-relaxed text-foreground outline-none",
-              flush
-                ? "rounded-none border-0 px-3.5 py-3"
-                : "rounded-2xl border border-border p-4 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
-            )}
-          />
-        ) : error && !payload ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
-            <FileTypeIcon path={effectivePath} className="size-7 stroke-[1.5] text-muted-foreground" />
-            <p className="text-xs font-medium text-foreground">{t("preview.fileLoadFailed")}</p>
-            {!hasStatusScope && <p className="max-w-sm break-words text-xs text-muted-foreground">{error}</p>}
-            <Button type="button" variant="outline" size="sm" onClick={triggerRefresh}>
-              <RefreshCwIcon className={cn("size-3.5", loadingFile && "animate-spin")} />
-              {t("wb.retry")}
-            </Button>
-          </div>
-        ) : !payload ? (
-          <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
-            <LoaderCircleIcon className="size-3.5 animate-spin" />
-            {t("common.loading")}
-          </div>
-        ) : payload.kind === "binary_meta" ? (
-          <FileFallbackActionCard
-            path={effectivePath}
-            name={name}
-            size={payload.size}
-            reason={payload.reason}
-            previewLimit={payload.limit}
-            driveEnabled={driveEnabled}
-            driveLimitHint={driveLimitHint}
-            downloading={downloading}
-            savingToDrive={isSavingToDrive}
-            isLocalDesktop={isLocalDesktop}
-            onDownload={() => void download()}
-            onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
-          />
-        ) : (fileKind === "image" || (fileKind === "svg" && viewMode === "rendered")) && blobUrl ? (
-          <ImageFileViewer blobUrl={blobUrl} name={name} path={effectivePath} />
-        ) : fileKind === "audio" && blobUrl ? (
-          <AudioFileViewer blobUrl={blobUrl} name={name} size={payload.result.size} />
-        ) : fileKind === "video" && blobUrl ? (
-          <VideoFileViewer blobUrl={blobUrl} name={name} />
-        ) : fileKind === "pdf" && blobUrl ? (
-          <PdfFileViewer
-            blobUrl={blobUrl}
-            blob={previewBlob}
-            name={name}
-            localPath={effectivePath}
-            isLocalDesktop={isLocalDesktop}
-            downloading={downloading}
-            onDownload={() => void download()}
-          />
-        ) : payload.result.encoding === "base64" ? (
-          <FileFallbackActionCard
-            path={effectivePath}
-            name={name}
-            size={payload.result.size}
-            reason={isMediaKind(fileKind) ? "truncated" : "binary"}
-            loadedBytes={payload.result.bytes_read}
-            driveEnabled={driveEnabled}
-            driveLimitHint={driveLimitHint}
-            downloading={downloading}
-            savingToDrive={isSavingToDrive}
-            isLocalDesktop={isLocalDesktop}
-            onDownload={() => void download()}
-            onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
-          />
-        ) : fileKind === "markdown" && viewMode === "rendered" ? (
-          <DeviceMarkdownPreview
-            content={payload.result.content}
-            path={effectivePath}
-            cwd={cwd}
-            tunnelManager={tunnelManager}
-            device={device}
-            refreshNonce={activeRefreshNonce}
-            onOpenPath={onOpenPath}
-            threadEnv={threadEnv}
-          />
-        ) : fileKind === "html" && viewMode === "rendered" ? (
-          <HtmlFileViewer
-            content={payload.result.content}
-            name={name}
-            localPath={effectivePath}
-            isLocalDesktop={isLocalDesktop}
-            externalReloadNonce={activeRefreshNonce}
-            eof={payload.result.eof}
-            loadedBytes={payload.result.bytes_read}
-            totalBytes={payload.result.size}
-            loadingMore={loadingMore}
-            onLoadMore={() => void loadMoreText()}
-          />
-        ) : fileKind === "csv" && viewMode === "table" ? (
-          <CsvTableViewer text={payload.result.content} path={effectivePath} />
-        ) : fileKind === "json" && viewMode === "tree" && parsedJson ? (
-          <JsonTreeViewer value={parsedJson.value} />
-        ) : fileKind === "json" && viewMode === "formatted" && parsedJson ? (
-          <CodeFileViewer
-            text={parsedJson.formatted}
-            path={effectivePath}
-            languageOverride="json"
-            wrap={wrap}
-            searchOpen={searchOpen}
-            onSearchOpenChange={setSearchOpen}
-            eof={payload.result.eof}
-            loadedBytes={payload.result.bytes_read}
-            totalBytes={payload.result.size}
-            loadingMore={loadingMore}
-            onLoadMore={() => void loadMoreText()}
+            fallback={viewer}
+            errorFallback={viewer}
           />
         ) : (
-          <CodeFileViewer
-            text={payload.result.content}
-            path={effectivePath}
-            targetLine={targetLine}
-            lineNonce={lineNonce}
-            wrap={wrap}
-            searchOpen={searchOpen}
-            onSearchOpenChange={setSearchOpen}
-            eof={payload.result.eof}
-            loadedBytes={payload.result.bytes_read}
-            totalBytes={payload.result.size}
-            loadingMore={loadingMore}
-            onLoadMore={() => void loadMoreText()}
-          />
+          viewer
         )}
       </div>
     </div>
@@ -1322,6 +1304,7 @@ export function FilePreview({
 
 /** A file tree rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
 export function FileBrowser({
+  editSummaries, selectedPath, folderRequest,
   tunnelManager,
   device,
   initialPath,
@@ -1340,6 +1323,9 @@ export function FileBrowser({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   initialPath?: string
+  editSummaries?: readonly EditSummary[]
+  selectedPath?: string
+  folderRequest?: {path:string}
   /** False while hidden in an inactive side-panel tab so its error capsule stays scoped to the active tab. */
   active?: boolean
   /** Incremented by SidePanel tab context menu to reload directory listings and invalidate preview caches. */
@@ -1574,12 +1560,12 @@ export function FileBrowser({
   useEffect(() => {
     let alive = true
     queueMicrotask(() => {
-      if (alive) void load(initialPath)
+      if (alive) void load(folderRequest?.path ?? initialPath)
     })
     return () => {
       alive = false
     }
-  }, [initialPath, load])
+  }, [initialPath, load, folderRequest])
 
   const downloadEntry = useCallback(
     async (entry: DirEntry) => {
@@ -1684,7 +1670,10 @@ export function FileBrowser({
     () => flattenVisibleFileTree(listing?.entries, expanded, children),
     [children, expanded, listing?.entries]
   )
-  const treeRowHeight = typeof window !== "undefined" && window.innerWidth < 768 ? 38 : 30
+  const handset = typeof window !== "undefined" && window.innerWidth < 768
+  const treeRowHeight = editSummaries ? (handset ? 44 : 34) : (handset ? 38 : 30)
+  const git = useTreeStatus(tunnelManager, device, initialPath ?? listing?.path, Boolean(editSummaries && active), listing)
+  const selected = selectedPath ? fileKey(selectedPath, initialPath) : undefined
   const treeWindow = useFixedWindowRange({
     containerRef: treeScrollRef,
     count: flatRows.length,
@@ -1733,7 +1722,8 @@ export function FileBrowser({
       )
     }
     const { entry, depth, open } = row
-    const active = !onOpenFile && file === entry.path
+    const active = onOpenFile ? selected === fileKey(entry.path) : file === entry.path
+    const status = git?.get(fileKey(entry.path))
     const isDownloading = downloadingPath === entry.path
     const isSavingRow = !entry.is_dir && savingPaths.has(entry.path)
     const rowTooLargeForDirect = !entry.is_dir && exceedsDirectDownload(entry.size)
@@ -1749,7 +1739,8 @@ export function FileBrowser({
           data-active={active || undefined}
           className={cn(
             "group/row flex min-w-0 items-center rounded-lg transition-colors hover:bg-surface-hover",
-            active && "bg-surface-raised"
+            editSummaries && "relative rounded-xl hover:bg-card",
+            active && (editSummaries ? "bg-card font-medium" : "bg-surface-raised")
           )}
           onContextMenu={(e) => {
             openLocalPathContextMenu(e, {
@@ -1842,11 +1833,14 @@ export function FileBrowser({
             })
           }}
         >
+          {editSummaries && Array.from({length:depth},(_,i) => (
+            <span key={i} aria-hidden style={{left:14+22*i}} className="absolute inset-y-0 border-l border-border/75 pointer-events-none" />
+          ))}
           <button
             type="button"
             aria-expanded={entry.is_dir ? open : undefined}
             className="flex h-9 min-w-0 flex-1 items-center gap-1.5 pr-1 text-left text-sm md:h-7"
-            style={{ paddingLeft: 6 + depth * 14 }}
+            style={editSummaries ? {paddingLeft: 7 + depth * 22, height:treeRowHeight - 2, gap:8} : {paddingLeft:6+depth*14}}
             onClick={() => (entry.is_dir ? void toggleDir(entry.path) : openEntryFile(entry.path))}
           >
             {entry.is_dir ? (
@@ -1877,7 +1871,7 @@ export function FileBrowser({
                 {isDownloading || isSavingRow ? (
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
                 ) : (
-                  formatSize(entry.size)
+                  editSummaries ? (status ? t(`panel.${status}`) : null) : formatSize(entry.size)
                 )}
               </span>
             )}
@@ -1890,7 +1884,7 @@ export function FileBrowser({
                   variant="ghost"
                   size="icon-xs"
                   aria-label={t("drive.moreActions", { name: entry.name })}
-                  className="mr-0.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 has-[[data-popup-open]]:opacity-100 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+                  className={cn("mr-0.5 shrink-0 text-muted-foreground transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100", !active && "opacity-0")}
                 />
               }
             >
@@ -1978,90 +1972,8 @@ export function FileBrowser({
   const atDrivesRoot = isWindowsDrivesRoot(listing)
   const showDrivesShortcut = isWindowsPath(listing?.path)
 
-  const list = (
-    <div className={cn("flex min-h-0 flex-1 flex-col", flush ? "gap-0" : "gap-2")}>
-      <div className={cn("flex min-w-0 items-center gap-1", flush && "border-b border-border/60 px-2 py-1.5")}>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("newConv.up")}
-          disabled={!listing?.parent}
-          onClick={() => listing?.parent && void load(listing.parent)}
-        >
-          <ArrowUpIcon className="size-3.5" />
-        </Button>
-        {showDrivesShortcut && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={t("panel.drives")}
-            title={t("panel.drives")}
-            onClick={() => void load("/")}
-          >
-            <HardDriveIcon className="size-3.5" />
-          </Button>
-        )}
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
-          title={atDrivesRoot ? t("panel.thisPcDrives") : (listing?.path ?? missingPath ?? initialPath)}
-          onContextMenu={(e) => {
-            const curPath = !atDrivesRoot ? listing?.path : undefined
-            if (!curPath) return
-            openLocalPathContextMenu(e, {
-              path: curPath,
-              kind: "folder",
-              isLocal: isLocalDesktop,
-              t,
-              buildEntries: (localEntries) => [
-                ...localEntries,
-                ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
-                {
-                  id: "copy-path",
-                  label: t("panel.copyPath"),
-                  icon: "copy",
-                  onSelect: () => copyText(curPath),
-                },
-              ],
-            })
-          }}
-        >
-          {atDrivesRoot
-            ? t("panel.thisPcDrives")
-            : listing
-              ? tildePath(listing.path)
-              : missingPath
-                ? tildePath(missingPath)
-                : ""}
-        </span>
-        {isLocalDesktop && !atDrivesRoot && listing?.path && (
-          <LocalFolderOpenButton path={listing.path} />
-        )}
-        <Button
-          variant={showHidden ? "secondary" : "ghost"}
-          size="icon-xs"
-          aria-label={t("panel.showHidden")}
-          aria-pressed={showHidden}
-          title={t("panel.showHidden")}
-          onClick={() => {
-            const next = !showHidden
-            showHiddenRef.current = next
-            subdirGuardRef.current.syncContext({ showHidden: next })
-            setPending(new Set())
-            setShowHidden(next)
-            void load(listing?.path ?? missingPath ?? initialPath, next)
-          }}
-        >
-          {showHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("common.refresh")}
-          onClick={refreshBrowser}
-        >
-          <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-        </Button>
-      </div>
+  const tree = (
+    <>
       {!hasStatusScope && error && (
         <div
           role="alert"
@@ -2113,7 +2025,7 @@ export function FileBrowser({
         ref={treeScrollRef}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]",
-          flush && "px-2 py-1.5"
+          flush && (editSummaries ? "px-3.5 py-1 pb-4" : "px-2 py-1.5")
         )}
       >
         {!listing && loading && !error && !missingPath && (
@@ -2138,6 +2050,117 @@ export function FileBrowser({
           )}
         </ul>
       </div>
+    </>
+  )
+  const list = (
+    <div className={cn("flex min-h-0 flex-1 flex-col", flush ? "gap-0" : "gap-2")}>
+      {editSummaries ? (
+        <PanelFileTree
+          key={folderRequest?.path}
+          manager={tunnelManager}
+          device={device}
+          active={active}
+          cwd={initialPath}
+          root={listing?.path ?? initialPath ?? "~"}
+          parent={listing?.parent}
+          edits={editSummaries}
+          hidden={showHidden}
+          loading={loading}
+          local={isLocalDesktop}
+          open={openEntryFile}
+          refresh={refreshBrowser}
+          go={load}
+          copy={copyText}
+          changeHidden={() => {
+            const next = !showHidden
+            showHiddenRef.current = next
+            setShowHidden(next)
+            void load(listing?.path ?? missingPath ?? initialPath, next)
+          }}
+          collapse={() => setOpenDirs(new Set())}
+        >
+          {tree}
+        </PanelFileTree>
+      ) : (
+        <>
+          <div className={cn("flex min-w-0 items-center gap-1", flush && "border-b border-border/60 px-2 py-1.5")}>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("newConv.up")}
+              disabled={!listing?.parent}
+              onClick={() => listing?.parent && void load(listing.parent)}
+            >
+              <ArrowUpIcon className="size-3.5" />
+            </Button>
+            {showDrivesShortcut && (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("panel.drives")}
+                title={t("panel.drives")}
+                onClick={() => void load("/")}
+              >
+                <HardDriveIcon className="size-3.5" />
+              </Button>
+            )}
+            <span
+              className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+              title={atDrivesRoot ? t("panel.thisPcDrives") : (listing?.path ?? missingPath ?? initialPath)}
+              onContextMenu={(e) => {
+                const curPath = !atDrivesRoot ? listing?.path : undefined
+                if (!curPath) return
+                openLocalPathContextMenu(e, {
+                  path: curPath,
+                  kind: "folder",
+                  isLocal: isLocalDesktop,
+                  t,
+                  buildEntries: (localEntries) => [
+                    ...localEntries,
+                    ...(localEntries.length > 0 ? [{ type: "separator" as const }] : []),
+                    {
+                      id: "copy-path",
+                      label: t("panel.copyPath"),
+                      icon: "copy",
+                      onSelect: () => copyText(curPath),
+                    },
+                  ],
+                })
+              }}
+            >
+              {atDrivesRoot
+                ? t("panel.thisPcDrives")
+                : listing
+                  ? tildePath(listing.path)
+                  : missingPath
+                    ? tildePath(missingPath)
+                    : ""}
+            </span>
+            {isLocalDesktop && !atDrivesRoot && listing?.path && <LocalFolderOpenButton path={listing.path} />}
+            <Button
+              variant={showHidden ? "secondary" : "ghost"}
+              size="icon-xs"
+              aria-label={t("panel.showHidden")}
+              aria-pressed={showHidden}
+              title={t("panel.showHidden")}
+              onClick={() => {
+                const next = !showHidden
+                showHiddenRef.current = next
+                subdirGuardRef.current.syncContext({ showHidden: next })
+                setPending(new Set())
+                setShowHidden(next)
+                void load(listing?.path ?? missingPath ?? initialPath, next)
+              }}
+            >
+              {showHidden ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
+            </Button>
+            <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} onClick={refreshBrowser}>
+              <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+            </Button>
+          </div>
+          {tree}
+        </>
+      )}
     </div>
   )
 

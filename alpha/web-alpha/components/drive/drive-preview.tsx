@@ -14,7 +14,7 @@ import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { HighlightedText, HTML_EXT, IMAGE_EXT, MD_EXT, PDF_EXT, languageForPath } from "@/components/workbench/file-browser"
-import { HtmlFileViewer, ImageFileViewer, PdfFileViewer } from "@/components/workbench/media-file-viewers"
+import { HtmlFileViewer, ImageFileViewer, PdfFileViewer, PdfOpenAction } from "@/components/workbench/media-file-viewers"
 import { createHostDriveClient } from "@/lib/api/host-http-client"
 import { driveExpiry, formatDriveTime, type DriveRow } from "@/lib/drive/entries"
 import { useHostHttp, useHostMirror } from "@/lib/kernel"
@@ -159,16 +159,19 @@ export function DrivePreview({
   }, [driveClient, fetchable, hasAccount, key, kind, reloadNonce, row.id, row.name, t])
 
   const shown = loaded?.id === key ? loaded : null
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  const [preview, setPreview] = useState<{ blob: Blob; url: string }>()
+  const blobUrl = preview && preview.blob === shown?.blob ? preview.url : null
   useEffect(() => {
-    if (!shown?.blob) {
-      setBlobUrl(null)
-      return
-    }
-    const type = kind === "pdf" ? "application/pdf" : row.file.mime_type || shown.blob.type
-    const url = URL.createObjectURL(new Blob([shown.blob], { type }))
-    setBlobUrl(url)
+    const blob = shown?.blob
+    if (!blob) return
+    const type = kind === "pdf" ? "application/pdf" : row.file.mime_type || blob.type
+    const url = URL.createObjectURL(new Blob([blob], { type }))
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) setPreview({ blob, url })
+    })
     return () => {
+      alive = false
       URL.revokeObjectURL(url)
     }
   }, [kind, row.file.mime_type, shown])
@@ -218,12 +221,7 @@ export function DrivePreview({
     body = <ImageFileViewer blobUrl={blobUrl} name={label} path={row.name} />
   else if (kind === "pdf" && blobUrl)
     body = (
-      <PdfFileViewer
-        blobUrl={blobUrl}
-        blob={shown.blob}
-        name={label}
-        onDownload={() => handlers.onDownload(row)}
-      />
+      <PdfFileViewer blobUrl={blobUrl} name={label} />
     )
   else if (kind === "markdown" && !showSource)
     body = (
@@ -260,6 +258,7 @@ export function DrivePreview({
             {showSource ? t("panel.rendered") : t("panel.source")}
           </Button>
         )}
+        {kind === "pdf" && blobUrl && <PdfOpenAction blobUrl={blobUrl} blob={shown?.blob} name={label} />}
         {fetchable && (
           <Button
             variant="ghost"

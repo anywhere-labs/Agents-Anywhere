@@ -11,6 +11,9 @@
  * live agent token streaming.
  */
 
+import { useState } from "react"
+import type { PageInfo } from "./panel-feature"
+import { fileKey } from "@/lib/workbench/panel-files"
 import { createScopedStoreContext } from "@/lib/kernel"
 import type { ThreadEnv } from "@/components/conversation/env"
 import type { DetailMode } from "@/components/conversation/steps"
@@ -29,6 +32,9 @@ export interface SidePanelSessionState {
   readonly cwdPending: boolean
   readonly messages: Message[]
   readonly control: Control | null
+  readonly previews?: ReadonlyMap<string, PageInfo>
+  readonly selectedPath?: string
+  readonly folderRequest?: { path: string }
   readonly edits: readonly DiffFile[]
   readonly threadEnv?: ThreadEnv
   readonly detail: DetailMode
@@ -38,6 +44,8 @@ export interface SidePanelSessionState {
 }
 
 export interface SidePanelSessionActions {
+  readonly onFolder?: (path: string) => void
+  readonly onPageInfo?: (path: string, info: PageInfo) => void
   readonly onActivateTab: (id: string) => void
   readonly onCloseTab: (id: string) => void
   readonly onOpenView: (kind: PanelViewKind) => void
@@ -55,10 +63,9 @@ export type SidePanelSessionContextValue = Omit<SidePanelSessionState, "canOpenB
     readonly onOpenBrowserUrl?: (url: string) => void
   }
 
-const SidePanelSessionScoped = createScopedStoreContext<
-  SidePanelSessionState,
-  SidePanelSessionActions
->("SidePanelSession")
+const SidePanelSessionScoped = createScopedStoreContext<SidePanelSessionState, SidePanelSessionActions>(
+  "SidePanelSession"
+)
 
 export const SidePanelSessionProvider = SidePanelSessionScoped.Provider
 export const useCreateSidePanelScope = SidePanelSessionScoped.useCreateScope
@@ -97,5 +104,46 @@ export function useSidePanelSession(): SidePanelSessionContextValue {
     onBrowserMeta: actions.onBrowserMeta,
     onTerminal: actions.onTerminal,
     onMissingCwd: actions.onMissingCwd,
+  }
+}
+
+// Session-local metadata only. Covers and absolute directory requests never enter tab persistence.
+export function usePanelLocations(
+  deviceId: string | undefined,
+  sessionId: string,
+  cwd: string | undefined,
+  tab: PanelTabSpec | null,
+  open: SidePanelSessionActions["onOpenView"]
+) {
+  const key = JSON.stringify([deviceId, sessionId, cwd])
+  const [state, set] = useState<{
+    key: string
+    previews: Map<string, PageInfo>
+    selectedPath?: string
+    folderRequest?: { path: string }
+  }>(() => ({ key, previews: new Map() }))
+  const selectedPath = tab?.kind === "file" ? tab.path : undefined
+  if (state.key !== key) set({ key, previews: new Map(), selectedPath })
+  else if (selectedPath && selectedPath !== state.selectedPath) set({ ...state, selectedPath })
+  return {
+    state: { previews: state.previews, selectedPath: state.selectedPath, folderRequest: state.folderRequest },
+    actions: {
+      onFolder(path: string) {
+        set((s) => ({ ...s, folderRequest: { path } }))
+        open("files")
+      },
+      onPageInfo(path: string, info: PageInfo) {
+        set((s) => {
+          const id = fileKey(path, cwd)
+          const old = s.previews.get(id)
+          if (s.key !== key || (old?.title === info.title && old.cover === info.cover)) return s
+          const previews = new Map(s.previews)
+          previews.delete(id)
+          previews.set(id, info)
+          if (previews.size > 8) previews.delete(previews.keys().next().value!)
+          return { ...s, previews }
+        })
+      },
+    },
   }
 }

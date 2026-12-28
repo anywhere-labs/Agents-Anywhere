@@ -147,6 +147,17 @@ export interface ConversationToolCardSlotProps {
 
 // ── SlotMap Declaration Merge ────────────────────────────────────────────────────────────────────────────────────
 
+/** A viewer can replace one classified format without owning file access or the toolbar. */
+export interface FileViewerSlotProps {
+  readonly path: string
+  readonly kind: string
+  readonly mode: string
+  readonly active: boolean
+  readonly content?: string
+  readonly blobUrl?: string
+  readonly eof: boolean
+}
+
 declare module "@/lib/kernel/slots/types" {
   interface SlotMap {
     // 1. Shell
@@ -171,6 +182,7 @@ declare module "@/lib/kernel/slots/types" {
       SidePanelViewSlotMeta,
       PanelViewKind
     >
+    "file.viewer": SlotDefinition<"keyed", FileViewerSlotProps>
     "sidepanel.toolbar.actions": SlotDefinition<"single", SidePanelToolbarSlotProps>
 
     // 4. Settings

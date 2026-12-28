@@ -36,6 +36,14 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
   - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
 - **移动端嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3`）**：由纯 Next.js 16 静态导出生成 `out-mobile/`，复用于 iOS / Android 原生 WebView（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，协议见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)）。历史 Vite 渲染包 `embed/`（`aa.render/2`）已废弃。
 
+## 对话侧栏
+
+- 新标签页显示当前计划、子代理、后台任务和这段对话改过的文件。点当前步骤查看完整计划，点后台任务查看输出。设备支持停止时，详情里会显示「停止」。对话空闲且有可预览的成果时，可直接打开成果。
+- 在新标签页或文件列表按 `/` 查找文件，按 `Esc` 返回。文件列表里的「本次改动」只筛选这段对话的改动。文件树旁的 Git 状态也包含项目里的其他修改。
+- 浏览器支持网址、端口和本地 HTML。打开远程设备上尚未共享的端口前，需要先确认开启私密预览。查看本地 HTML 不会开启端口。在「预览」和「源码」之间切换会保留页面状态。
+- HTML 在独立沙箱里显示。客户端只读取同目录中明确引用的普通样式、脚本、图片和字体文件，最多读取 24 次，每个资源不超过 1 MiB，内嵌资源预算为 6 MiB。依赖子目录、网络请求或动态加载的页面可能显示不全，可通过项目已有的开发服务器预览。
+- 文件预览支持从上方的目录名返回文件夹。Markdown、SVG 和 HTML 可以切换预览与源码，JSON 和 CSV 可以切换结构或表格与源码。PDF 的打开和下载操作位于同一行。插件可以按文件类型注册 `file.viewer`，没有匹配项时使用内置查看器。
+
 ## 群聊协同
 
 在侧边栏「群聊」旁点「+」新建群聊，也可以从单聊的更多菜单开始。添加 Agent 时，可以搜索在线云端设备上尚未加入本群的对话，或选择设备、Agent 和群内昵称来新建对话。所选对话使用同一项目时，会优先选中该项目。你也可以选「不选择项目」或新建项目。在通用设置中打开「在侧边栏二级页面中显示群聊」，即可单独浏览群列表。
