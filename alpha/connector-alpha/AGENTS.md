@@ -16,6 +16,8 @@ Connector 在工作设备上启动和连接 Agent，向本机、远程客户端�
 
 ## 区分插件包和 Agent 行为
 
+设计与验证范围见 [Agent 插件与 SDK](docs/agent-plugin-sdk.md)。
+
 [加载器](src/plugin-host/plugin-loader.ts) 从 `aa-plugin.json` 或 `package.json` 的 `agentsAnywhere` 读取插件 ID、版本、API 版本和入口模块。外部插件不要占用内置 ID 或别名。
 
 在入口用 [defineAgentPlugin](src/plugin-sdk/types.ts) 注册 Agent。最小实现包含 `manifest`（向客户端声明能力）、`probe`（检测本机程序）和 `createRuntime`（启动会话运行时）。标准 ACP 插件可注入 [acpRuntime](src/plugins/support/acp-runtime-plugin.ts)，复用 `probe` 和 `launch`。按需实现登录、更新、配置、用量、自定义操作和生命周期钩子，未实现的能力不要声明为可用。
