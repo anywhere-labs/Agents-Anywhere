@@ -1,4 +1,5 @@
 "use client"
+import { isImeComposing } from "@/lib/ui/ime"
 
 // High-performance code & text viewer for FilePreview and DrivePreview:
 // - Guarded syntax highlighting (Shiki disabled past line/char/line-length caps to prevent main-thread stalls).
@@ -29,10 +30,22 @@ import {
 } from "@/lib/workbench/file-preview-utils"
 import { formatSize } from "@/lib/workbench/time"
 
-const LINE_HEIGHT_PX = 20
+const LINE_HEIGHT_PX = 24
 const VIRTUALIZE_LINE_THRESHOLD = 250
 const OVERSCAN_LINES = 30
 const WRAP_CHUNK_SIZE = 50
+
+export function canFindInFile(container: HTMLElement | null, target: EventTarget | null) {
+  const focus = document.activeElement
+  const editable = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+  return !!(
+    focus &&
+    container?.contains(focus) &&
+    !focus.closest(editable) &&
+    !(target instanceof Element && target.closest(editable)) &&
+    !document.querySelector('[role="dialog"][aria-modal="true"]')
+  )
+}
 
 function resolveActiveHitLocation(
   matches: FileSearchResult["matches"],
@@ -287,9 +300,9 @@ export const CodeFileViewer = memo(function CodeFileViewer({
         data-line={lineNo}
         data-highlighted-line={isHighlightedRow ? "true" : undefined}
         className={cn(
-          "flex font-mono text-xs leading-5",
-          wrap ? "min-h-5 items-start" : "h-5 items-center",
-          isHighlightedRow && "bg-primary/12 ring-1 ring-inset ring-primary/25"
+          "flex font-mono text-sm leading-6 border-l-2 border-transparent",
+          wrap ? "min-h-6 items-start" : "h-6 items-center",
+          isHighlightedRow && "bg-card border-foreground"
         )}
       >
         <button
@@ -298,10 +311,10 @@ export const CodeFileViewer = memo(function CodeFileViewer({
           onClick={() => setPinnedLine((cur) => (cur === lineNo ? null : lineNo))}
           style={gutterWidthStyle}
           className={cn(
-            "sticky left-0 z-10 shrink-0 cursor-pointer self-stretch pr-3 pl-2 text-right tabular-nums select-none",
+            "sticky left-0 z-10 shrink-0 cursor-pointer self-stretch pr-3 pl-3 text-xs text-right tabular-nums select-none",
             isHighlightedRow
-              ? "bg-primary/15 font-semibold text-primary"
-              : "bg-background/95 text-muted-foreground/65 hover:text-foreground"
+              ? "bg-card font-semibold text-foreground"
+              : "bg-background/95 text-muted-foreground/80 hover:text-foreground"
           )}
         >
           {lineNo}
@@ -322,7 +335,9 @@ export const CodeFileViewer = memo(function CodeFileViewer({
     <div
       className={cn("flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background", className)}
       onKeyDown={(e) => {
+        if (isImeComposing(e)) return
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          if (e.defaultPrevented || !canFindInFile(e.currentTarget, e.target)) return
           e.preventDefault()
           onSearchOpenChange?.(true)
           searchInputRef.current?.focus()
@@ -333,7 +348,7 @@ export const CodeFileViewer = memo(function CodeFileViewer({
       {searchOpen && (
         <div
           data-slot="code-preview-find-bar"
-          className="flex shrink-0 items-center gap-1.5 border-b border-border/70 bg-card/60 px-2.5 py-1.5"
+          className="flex shrink-0 items-center gap-1.5 mx-4 my-2 rounded-full bg-card pl-4 pr-2 py-1.5"
         >
           <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <input
@@ -345,11 +360,13 @@ export const CodeFileViewer = memo(function CodeFileViewer({
               setActiveHitFlatIdx(0)
             }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return
               if (e.key === "Enter") {
                 e.preventDefault()
                 stepMatch(e.shiftKey ? -1 : 1)
               } else if (e.key === "Escape") {
                 e.preventDefault()
+                e.stopPropagation()
                 setQuery("")
                 onSearchOpenChange?.(false)
               }
@@ -357,7 +374,7 @@ export const CodeFileViewer = memo(function CodeFileViewer({
             placeholder={t("preview.findPlaceholder")}
             aria-label={t("preview.findInFile")}
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+            className="h-7 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           {query.trim() && (
             <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">

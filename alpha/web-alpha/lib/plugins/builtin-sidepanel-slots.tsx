@@ -55,6 +55,7 @@ const BlankPanelSlotView = memo(function BlankPanelSlotView({ tab, active }: Sid
     messages: st.messages,
     control: st.control,
     edits: st.edits,
+    previews: st.previews,
     tabs: st.tabs,
     activeTabId: st.activeTabId,
     canOpenBrowserUrl: st.canOpenBrowserUrl,
@@ -69,6 +70,7 @@ const BlankPanelSlotView = memo(function BlankPanelSlotView({ tab, active }: Sid
       messages={s.messages}
       control={s.control}
       edits={s.edits}
+      previews={s.previews}
       tabs={s.tabs}
       activeTabId={s.activeTabId}
       currentTabId={tab.id}
@@ -83,14 +85,13 @@ const BlankPanelSlotView = memo(function BlankPanelSlotView({ tab, active }: Sid
   )
 })
 
-const FilesPanelSlotView = memo(function FilesPanelSlotView({
-  active,
-  tabReloadNonce,
-}: SidePanelViewSlotProps) {
+const FilesPanelSlotView = memo(function FilesPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
   const s = useSidePanelSlice((st) => ({
     tunnelManager: st.tunnelManager,
     device: st.device,
     cwd: st.cwd,
+    folderRequest: st.folderRequest,
+    selectedPath: st.selectedPath,
   }))
   const actions = useSidePanelActions()
   return (
@@ -98,6 +99,9 @@ const FilesPanelSlotView = memo(function FilesPanelSlotView({
       tunnelManager={s.tunnelManager}
       device={s.device}
       initialPath={s.cwd}
+      inPanel
+      selectedPath={s.selectedPath}
+      folderRequest={s.folderRequest}
       active={active}
       reloadNonce={tabReloadNonce}
       onOpenFile={actions.onOpenPath}
@@ -189,6 +193,8 @@ const FilePreviewPanelSlotView = memo(function FilePreviewPanelSlotView({
       path={tab.path ?? s.cwd ?? ""}
       cwd={s.cwd}
       cwdPending={s.cwdPending}
+      onPageInfo={actions.onPageInfo}
+      onFolder={actions.onFolder}
       active={active}
       targetLine={tab.line}
       lineNonce={tab.lineNonce}
@@ -233,23 +239,34 @@ const SubagentPanelSlotView = memo(function SubagentPanelSlotView({
   )
 })
 
-const BrowserPanelSlotView = memo(function BrowserPanelSlotView({
-  tab,
-  active,
-  browserReloadNonce,
-}: SidePanelViewSlotProps) {
+const BrowserPanelSlotView = memo(function BrowserPanelSlotView(props: SidePanelViewSlotProps) {
+  // Local HTML keeps its file identity and needs no remote browser subscriptions.
+  if (props.tab.kind === "file") return <FilePreviewPanelSlotView {...props} />
+  return <RemoteBrowserPanelSlotView {...props} />
+})
+
+const RemoteBrowserPanelSlotView = memo(function RemoteBrowserPanelSlotView(props: SidePanelViewSlotProps) {
+  const { tab, active, browserReloadNonce } = props
   const s = useSidePanelSlice((st) => ({
     tunnelManager: st.tunnelManager,
     device: st.device,
     resolvedDeviceName: st.resolvedDeviceName,
+    cwd: active && !tab.url ? st.cwd : undefined,
+    sessionId: st.sessionId,
+    previews: active && !tab.url ? st.previews : undefined,
   }))
   const actions = useSidePanelActions()
   const handleMetaChange = useCallback(
     (patch: { url?: string; title?: string }) => actions.onBrowserMeta(tab.id, patch),
-    [actions, tab.id],
+    [actions, tab.id]
   )
   return (
     <SideBrowserView
+      key={s.device?.id}
+      cwd={s.cwd}
+      sessionId={s.sessionId}
+      previews={s.previews}
+      onOpenPath={actions.onOpenPath}
       tabId={tab.id}
       initialUrl={tab.url}
       active={active}

@@ -13,7 +13,6 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   Code2Icon,
-  DownloadIcon,
   ExternalLinkIcon,
   GlobeIcon,
   Grid2x2Icon,
@@ -95,17 +94,19 @@ const CHECKERBOARD_STYLE: React.CSSProperties = {
 
 // ── Image / SVG Viewer ────────────────────────────────────────────────────────────────────────────────────────────
 
-export const ImageFileViewer = memo(function ImageFileViewer({
-  blobUrl,
-  name,
-  path,
-  className,
-}: {
+interface ImageViewerProps {
   blobUrl: string
   name: string
   path: string
   className?: string
-}) {
+  panel?: boolean
+}
+
+export const ImageFileViewer = memo(function ImageFileViewer(props: ImageViewerProps) {
+  return <ImageCanvas key={props.path + ":" + props.blobUrl} {...props} />
+})
+
+function ImageCanvas({ blobUrl, name, path, className, panel }: ImageViewerProps) {
   const { t } = useI18n()
   const [zoom, setZoom] = useState<"fit" | number>("fit")
   const [checkerboard, setCheckerboard] = useState(() => TRANSPARENT_IMAGE_EXT.test(path))
@@ -129,16 +130,10 @@ export const ImageFileViewer = memo(function ImageFileViewer({
     moved: boolean
   } | null>(null)
 
-  zoomRef.current = zoom
-  dimsRef.current = dims
-
-  useEffect(() => {
-    setZoom("fit")
-    setDims(null)
-    setCheckerboard(TRANSPARENT_IMAGE_EXT.test(path))
-    pendingAnchorRef.current = null
-    fitScaleRef.current = 1
-  }, [blobUrl, path])
+  useLayoutEffect(() => {
+    zoomRef.current = zoom
+    dimsRef.current = dims
+  }, [zoom, dims])
 
   const measureFitScale = useCallback((): number => {
     const d = dimsRef.current
@@ -319,10 +314,8 @@ export const ImageFileViewer = memo(function ImageFileViewer({
       e.preventDefault()
       if (touchPinchActiveRef.current || !safariGestureStart) return
       if (!Number.isFinite(e.scale) || e.scale <= 0) return
-      const clientX =
-        typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : safariGestureStart.clientX
-      const clientY =
-        typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : safariGestureStart.clientY
+      const clientX = typeof e.clientX === "number" && e.clientX > 0 ? e.clientX : safariGestureStart.clientX
+      const clientY = typeof e.clientY === "number" && e.clientY > 0 ? e.clientY : safariGestureStart.clientY
       const anchor = safariGestureStart.focal
         ? { u: safariGestureStart.focal.u, v: safariGestureStart.focal.v, targetX: clientX, targetY: clientY }
         : anchorAtClientPoint(clientX, clientY)
@@ -410,11 +403,16 @@ export const ImageFileViewer = memo(function ImageFileViewer({
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background", className)}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 py-1.5">
-        <span className="text-[11px] text-muted-foreground tabular-nums">
+      <div
+        className={cn(
+          "flex shrink-0 flex-wrap items-center justify-between gap-2",
+          panel ? "order-last px-5 py-4" : "border-b border-border/60 bg-card/40 px-3 py-1.5"
+        )}
+      >
+        <span className="text-xs text-muted-foreground tabular-nums">
           {dims ? `${dims.w} × ${dims.h} px` : "—"}
         </span>
-        <div className="flex items-center gap-1">
+        <div className={cn("flex items-center gap-1", panel && "rounded-full bg-card p-1.5")}>
           <Button
             type="button"
             variant="ghost"
@@ -546,72 +544,73 @@ export const ImageFileViewer = memo(function ImageFileViewer({
       </div>
     </div>
   )
-})
+}
 
-// ── Audio & Video Viewers ─────────────────────────────────────────────────────────────────────────────────────────
+type MediaProps = { blobUrl: string; name: string; size: number }
 
-export function AudioFileViewer({
-  blobUrl,
-  name,
-  size,
-}: {
-  blobUrl: string
-  name: string
-  size: number
-}) {
+function MediaCaption({ name, size }: Pick<MediaProps, "name" | "size">) {
   return (
-    <div className="flex min-h-56 flex-1 flex-col items-center justify-center gap-4 rounded-2xl bg-background p-6 text-center">
-      <div className="flex size-14 items-center justify-center rounded-2xl bg-secondary/70 text-foreground">
-        <MusicIcon className="size-6 stroke-[1.75]" aria-hidden />
-      </div>
-      <div className="max-w-full space-y-0.5">
-        <p className="truncate text-sm font-medium text-foreground">{name}</p>
-        <p className="text-xs text-muted-foreground tabular-nums">{formatSize(size)}</p>
-      </div>
-      <audio controls preload="metadata" src={blobUrl} className="w-full max-w-md" />
+    <div className="flex w-full items-center justify-center gap-3">
+      <span className="truncate text-sm font-medium" title={name}>
+        {name}
+      </span>
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatSize(size)}</span>
     </div>
   )
 }
 
-export function VideoFileViewer({
-  blobUrl,
-  name,
-}: {
-  blobUrl: string
-  name: string
-}) {
+export function AudioFileViewer({ blobUrl, name, size }: MediaProps) {
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-black/95 p-2">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-auto bg-background p-5">
+      <MusicIcon className="size-8 shrink-0 stroke-[1.5] text-muted-foreground" aria-hidden />
+      <MediaCaption name={name} size={size} />
+      <audio aria-label={name} controls preload="metadata" src={blobUrl} className="w-full max-w-md shrink-0" />
+    </div>
+  )
+}
+
+export function VideoFileViewer({ blobUrl, name, size }: MediaProps) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-background px-5 pb-4">
       <video
         controls
         playsInline
         preload="metadata"
         src={blobUrl}
         aria-label={name}
-        className="max-h-full max-w-full rounded-xl"
+        className="min-h-0 w-full flex-1 object-contain"
       />
+      <MediaCaption name={name} size={size} />
     </div>
   )
 }
 
-// ── PDF Viewer ────────────────────────────────────────────────────────────────────────────────────────────────────
+// Keep file actions in the host header, including when the viewer is used in Drive.
+export function PdfFileViewer({ blobUrl, name }: { blobUrl: string; name: string }) {
+  return (
+    <iframe
+      data-slot="pdf-file-viewer"
+      src={blobUrl}
+      title={name}
+      className="min-h-0 w-full flex-1 border-0 bg-background"
+    />
+  )
+}
 
-export function PdfFileViewer({
+export function PdfOpenAction({
+  deviceId,
   blobUrl,
   blob,
   name,
   localPath,
   isLocalDesktop,
-  onDownload,
-  downloading,
 }: {
+  deviceId?: string
   blobUrl: string
   blob?: Blob | null
   name: string
   localPath?: string
   isLocalDesktop?: boolean
-  onDownload: () => void
-  downloading?: boolean
 }) {
   const { t } = useI18n()
   const [openingExternal, setOpeningExternal] = useState(false)
@@ -626,7 +625,7 @@ export function PdfFileViewer({
   const handleOpenExternal = useCallback(async () => {
     if (isNativeMobileBridgeActive()) {
       if (localPath) {
-        nativeOpenFile("", localPath)
+        nativeOpenFile(deviceId ?? "", localPath)
       } else {
         nativeOpenLink(blobUrl)
       }
@@ -649,44 +648,26 @@ export function PdfFileViewer({
       return
     }
     window.open(blobUrl, "_blank", "noopener,noreferrer")
-  }, [blob, blobUrl, canOpenDesktopLocal, canOpenDesktopTemp, localPath, name, t])
+  }, [blob, blobUrl, canOpenDesktopLocal, canOpenDesktopTemp, deviceId, localPath, name, t])
 
+  if (!showExternalOpen) return null
+  const label = desktop ? t("localFile.openDefault") : t("preview.pdfOpenNewTab")
   return (
-    <div
-      data-slot="pdf-file-viewer"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background"
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={label}
+      disabled={openingExternal}
+      onClick={() => void handleOpenExternal()}
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-card/40 px-3 py-1.5">
-        <span className="text-[11px] font-medium text-muted-foreground">{t("panel.pdf")}</span>
-        <div className="flex items-center gap-1.5">
-          {showExternalOpen && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={openingExternal}
-              onClick={() => void handleOpenExternal()}
-            >
-              {openingExternal ? (
-                <LoaderCircleIcon className="size-3 animate-spin" />
-              ) : (
-                <ExternalLinkIcon className="size-3" />
-              )}
-              {desktop ? t("localFile.openDefault") : t("preview.pdfOpenNewTab")}
-            </Button>
-          )}
-          <Button type="button" variant="ghost" size="xs" disabled={downloading} onClick={onDownload}>
-            <DownloadIcon className="size-3" />
-            {t("attach.download")}
-          </Button>
-        </div>
-      </div>
-      <iframe
-        src={blobUrl}
-        title={name}
-        className="min-h-[60vh] w-full flex-1 bg-background"
-      />
-    </div>
+      {openingExternal ? (
+        <LoaderCircleIcon className="size-4 animate-spin" />
+      ) : (
+        <ExternalLinkIcon className="size-4" />
+      )}
+    </Button>
   )
 }
 
@@ -697,8 +678,7 @@ export function PdfFileViewer({
  * Strictly omits `allow-same-origin`, `allow-top-navigation`, and `allow-modals` so previewed HTML can never
  * read parent DOM, `window.aaDesktop`, `localStorage`, IndexedDB vaults, or cookies on either Desktop or Web.
  */
-export const HTML_PREVIEW_SANDBOX_SCRIPTS =
-  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+export const HTML_PREVIEW_SANDBOX_SCRIPTS = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
 export const HTML_PREVIEW_SANDBOX_STATIC = ""
 
 export const HtmlFileViewer = memo(function HtmlFileViewer({
@@ -805,7 +785,7 @@ export const HtmlFileViewer = memo(function HtmlFileViewer({
         sandbox={sandboxAttr}
         referrerPolicy="no-referrer"
         title={name}
-        className="min-h-[60vh] w-full flex-1 bg-white"
+        className="min-h-[60vh] w-full flex-1 [color-scheme:light] [background-color:Canvas]"
       />
 
       {!eof && onLoadMore && loadedBytes !== undefined && totalBytes !== undefined && (
@@ -839,7 +819,7 @@ export const HtmlFileViewer = memo(function HtmlFileViewer({
               sandbox={sandboxAttr}
               referrerPolicy="no-referrer"
               title={name}
-              className="min-h-0 w-full flex-1 rounded-xl border border-border/60 bg-white"
+              className="min-h-0 w-full flex-1 rounded-xl border border-border/60 [color-scheme:light] [background-color:Canvas]"
             />
           </DialogContent>
         </Dialog>

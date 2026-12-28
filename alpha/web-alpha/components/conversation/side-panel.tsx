@@ -16,6 +16,7 @@ import { conversationEdits } from "@/components/conversation/side-panel-changes"
 import {
   SidePanelSessionProvider,
   useCreateSidePanelScope,
+  usePanelLocations,
 } from "@/components/conversation/side-panel-context"
 import type { DetailMode } from "@/components/conversation/steps"
 import { useI18n } from "@/components/i18n-provider"
@@ -41,6 +42,7 @@ import { ensureDefaultSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slo
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { Control, DeviceRecord, Message } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { isLocalPage, fileKey } from "@/lib/workbench/panel-files"
 import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import {
   browserTabOrdinal,
@@ -87,6 +89,10 @@ export function panelStatusCapsuleClass(
   return target.getKeyed("sidepanel.view", activeKind)?.meta.capsuleTopClass ?? "top-2"
 }
 
+function effectiveViewKey(tab: PanelTabSpec) {
+  return tab.kind === "file" && isLocalPage(tab.path) ? "browser" : tab.kind
+}
+
 /** Memoized tab pane isolating mounted `sidepanel.view` slots from `SidePanel` streaming re-renders. */
 const SidePanelTabPane = memo(function SidePanelTabPane(props: {
   tab: PanelTabSpec
@@ -103,7 +109,7 @@ const SidePanelTabPane = memo(function SidePanelTabPane(props: {
   )
   return (
     <div className={cn("min-h-0 flex-1 flex-col", active ? "flex" : hideClass)}>
-      <KeyedSlot name="sidepanel.view" entryKey={tab.kind} props={slotProps} />
+      <KeyedSlot name="sidepanel.view" entryKey={effectiveViewKey(tab)} props={slotProps} />
     </div>
   )
 })
@@ -215,15 +221,15 @@ export const SidePanel = memo(function SidePanel({
     }
     if (tab.kind === "blank") return t("panel.newTab")
     if (tab.kind === "file") {
-      return tab.path ? devicePathBaseName(tab.path) || tab.path : t("panel.files")
+      return tab.path ? locations.state.previews.get(fileKey(tab.path, cwd))?.title || devicePathBaseName(tab.path) || tab.path : t("panel.files")
     }
     if (tab.kind === "subagent") return tab.title || t("conv.subagentFallback")
-    const registered = slotRegistry.getKeyed("sidepanel.view", tab.kind)
+    const registered = slotRegistry.getKeyed("sidepanel.view", effectiveViewKey(tab))
     return registered ? t(registered.meta.labelKey) : t("panel.diff")
   }
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
-  const activeCapsuleClass = panelStatusCapsuleClass(activeTab?.kind, slotRegistry)
+  const activeCapsuleClass = panelStatusCapsuleClass(activeTab && effectiveViewKey(activeTab), slotRegistry)
 
   const [browserReloadNonces, setBrowserReloadNonces] = useState<Record<string, number>>({})
   const [tabReloadNonces, setTabReloadNonces] = useState<Record<string, number>>({})
@@ -309,13 +315,14 @@ export const SidePanel = memo(function SidePanel({
   }, [])
 
   const edits = useMemo(() => conversationEdits(messages), [messages])
+  const locations = usePanelLocations(device?.id, sessionId, cwd, activeTab, onOpenView)
   const panelScope = useCreateSidePanelScope(
     {
       tunnelManager, device, resolvedDeviceName, sessionId, cwd, cwdPending, messages, control,
-      edits, threadEnv, detail, tabs, activeTabId: activeId, canOpenBrowserUrl: Boolean(onOpenBrowserUrl),
+      ...locations.state, edits, threadEnv, detail, tabs, activeTabId: activeId, canOpenBrowserUrl: Boolean(onOpenBrowserUrl),
     },
     {
-      onActivateTab: onActivate, onCloseTab, onOpenView, onOpenPath, onOpenSubagent, onTerminal,
+      ...locations.actions, onActivateTab: onActivate, onCloseTab, onOpenView, onOpenPath, onOpenSubagent, onTerminal,
       onOpenBrowserUrl: (url) => onOpenBrowserUrl?.(url),
       onBrowserMeta: (tabId, patch) => onBrowserMeta?.(tabId, patch),
       onMissingCwd: (missingPath) => onMissingCwd?.(missingPath),
@@ -356,7 +363,7 @@ export const SidePanel = memo(function SidePanel({
         >
           {tabs.map((tab, i) => {
             const Icon =
-              slotRegistry.getKeyed("sidepanel.view", tab.kind)?.meta.icon ?? LayoutListIcon
+              slotRegistry.getKeyed("sidepanel.view", effectiveViewKey(tab))?.meta.icon ?? LayoutListIcon
             const active = tab.id === activeId
             const prev = tabs[i - 1]
             // Chrome-style tab strip: a hairline between neighbours, none next to the active tab.
@@ -673,7 +680,7 @@ export const SidePanel = memo(function SidePanel({
             {tabs.map((tab) => {
               const active = tab.id === activeId
               if (customTabs) return <Fragment key={tab.id}>{customTabs.render(tab.id, active)}</Fragment>
-              const viewEntry = slotRegistry.getKeyed("sidepanel.view", tab.kind)
+              const viewEntry = slotRegistry.getKeyed("sidepanel.view", effectiveViewKey(tab))
               const hideClass =
                 viewEntry?.meta.useContentVisibilityWhenHidden !== false
                   ? "hidden [content-visibility:hidden]"

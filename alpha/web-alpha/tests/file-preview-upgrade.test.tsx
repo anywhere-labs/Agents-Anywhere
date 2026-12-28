@@ -13,6 +13,7 @@ import {
   ImageFileViewer,
   JsonTreeViewer,
   PdfFileViewer,
+  PdfOpenAction,
 } from "@/components/workbench/media-file-viewers"
 import {
   clampImageZoom,
@@ -364,7 +365,9 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
     expect(html).toContain('data-slot="html-file-viewer"')
     expect(html).toContain(`sandbox="${HTML_PREVIEW_SANDBOX_SCRIPTS}"`)
     expect(html).toContain('referrerPolicy="no-referrer"')
-    expect(html).toContain("bg-white")
+    // Give the unstyled page its own light canvas even under a dark workbench.
+    expect(html).toContain("[color-scheme:light]")
+    expect(html).toContain("[background-color:Canvas]")
     expect(html).toContain("srcDoc=")
     expect(html).not.toMatch(/在浏览器中打开|Open in browser/)
     expect(html).toMatch(/继续加载|Load more/)
@@ -382,11 +385,14 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
 
   it("renders PdfFileViewer with inline blob iframe and classifies Drive HTML & PDF rows cleanly", () => {
     const pdfHtml = renderToStaticMarkup(
-      <PdfFileViewer blobUrl="blob:test-pdf" name="spec.pdf" onDownload={() => undefined} />
+      <PdfFileViewer blobUrl="blob:test-pdf" name="spec.pdf" />
     )
     expect(pdfHtml).toContain('data-slot="pdf-file-viewer"')
     expect(pdfHtml).toContain('src="blob:test-pdf"')
-    expect(pdfHtml).toMatch(/新标签页打开 PDF|Open PDF in new tab/)
+    expect(pdfHtml).not.toContain("<button")
+    expect(pdfHtml).not.toContain("rounded-2xl")
+    const action = renderToStaticMarkup(<PdfOpenAction blobUrl="blob:test-pdf" name="spec.pdf" />)
+    expect(action).toMatch(/新标签页打开 PDF|Open PDF in new tab/)
 
     const makeDriveRow = (name: string, mime: string, size = 4096, encrypted = false) => ({
       kind: "file" as const,

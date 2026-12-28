@@ -14,7 +14,7 @@ import {
   ArrowRightIcon,
   ClockIcon,
   Code2Icon,
-  CopyIcon,
+  ChevronDown,
   ExternalLinkIcon,
   GlobeIcon,
   HomeIcon,
@@ -29,14 +29,17 @@ import {
   ShieldAlertIcon,
   SmartphoneIcon,
   TabletIcon,
-  Trash2Icon,
   WifiOffIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
-import { Badge } from "@/components/ui/badge"
+import { PanelAction, PanelSection, subtleButton } from "@/components/workbench/panel-controls"
+import { PanelFeature, type PageInfo } from "./panel-feature"
+import { endpoint, PanelPorts, portRows } from "./panel-ports"
+import { readRecentFiles } from "@/lib/workbench/recent-files"
+import { fileKey, isLocalPage } from "@/lib/workbench/panel-files"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
@@ -139,6 +142,7 @@ function isUnsupportedPortScanError(err: unknown): boolean {
 }
 
 export function SideBrowserView({
+  sessionId, cwd, previews, onOpenPath,
   tabId,
   initialUrl,
   active = true,
@@ -151,6 +155,10 @@ export function SideBrowserView({
   className,
 }: {
   tabId: string
+  sessionId?: string
+  cwd?: string
+  previews?: ReadonlyMap<string, PageInfo>
+  onOpenPath?: (path: string) => void
   initialUrl?: string
   active?: boolean
   reloadNonce?: number
@@ -176,10 +184,7 @@ export function SideBrowserView({
   const online = device?.presence === "online"
   const canOpenDirectLocal = isNativeDesktop && isLocal
   const frpAvailable = Boolean(
-    device &&
-      online &&
-      hasAccount &&
-      (!isLocal || !isDesktopApp() || desktopState?.status?.online)
+    device && online && hasAccount && (!isLocal || !isDesktopApp() || desktopState?.status?.online)
   )
   const initialSanitizedUrl = stripEphemeralPreviewAuth(initialUrl) ?? ""
   const initialIsRemoteLoopback =
@@ -252,8 +257,7 @@ export function SideBrowserView({
     [remoteLoopbackUrl]
   )
   const showingLoopbackGuidance = Boolean(remoteLoopbackUrl && remoteLoopbackTarget)
-  const currentWebEntry =
-    webHistory.index >= 0 ? (webHistory.entries[webHistory.index] ?? null) : null
+  const currentWebEntry = webHistory.index >= 0 ? (webHistory.entries[webHistory.index] ?? null) : null
   const activeDisplayUrl = showingLoopbackGuidance
     ? (remoteLoopbackUrl ?? "")
     : isNativeDesktop
@@ -266,11 +270,8 @@ export function SideBrowserView({
   const canGoForward = isNativeDesktop
     ? nativeState.canGoForward
     : webHistory.index >= 0 && webHistory.index < webHistory.entries.length - 1
-  const hasLoadedPage =
-    !showingLoopbackGuidance && Boolean(activeDisplayUrl && activeDisplayUrl !== "about:blank")
-  const hasLoadError = Boolean(
-    isNativeDesktop && hasLoadedPage && nativeState.lastError && !nativeState.loading
-  )
+  const hasLoadedPage = !showingLoopbackGuidance && Boolean(activeDisplayUrl && activeDisplayUrl !== "about:blank")
+  const hasLoadError = Boolean(isNativeDesktop && hasLoadedPage && nativeState.lastError && !nativeState.loading)
 
   const [addressInput, setAddressInput] = useState(initialSanitizedUrl)
   const [inputError, setInputError] = useState<string | null>(null)
@@ -292,22 +293,16 @@ export function SideBrowserView({
   const [previewsError, setPreviewsError] = useState<string | null>(null)
   const [connectingPort, setConnectingPort] = useState<number | null>(null)
   const [openingPreviewId, setOpeningPreviewId] = useState<string | null>(null)
-  const [forwardingPort, setForwardingPort] = useState<number | null>(null)
   const [showAddFrp, setShowAddFrp] = useState(false)
   const [frpPortInput, setFrpPortInput] = useState("")
   const [frpTitleInput, setFrpTitleInput] = useState("")
   const [frpVisibility, setFrpVisibility] = useState<"private" | "public">("private")
   const [frpSubmitting, setFrpSubmitting] = useState(false)
 
-  const previewByPort = useMemo(() => {
-    const map = new Map<number, PreviewInfo>()
-    for (const p of activePreviews) {
-      if (p.status !== "closed" && !map.has(p.local_port)) {
-        map.set(p.local_port, p)
-      }
-    }
-    return map
-  }, [activePreviews])
+  const rows = useMemo(
+    () => portRows(listeningPorts, frpAvailable ? activePreviews : []),
+    [listeningPorts, activePreviews, frpAvailable]
+  )
 
   // Sync Web tab metadata when history index changes (skipping remote-applied or auto-FRP entries to avoid echo loops).
   const webHistoryMountedRef = useRef(false)
@@ -351,16 +346,22 @@ export function SideBrowserView({
   useEffect(() => {
     if (isNativeDesktop) return
     if (reloadNonce === prevReloadNonceRef.current) return
-    prevReloadNonceRef.current = reloadNonce
-    if (currentWebEntry) {
-      setWebLoading(true)
-      setIframeKey((k) => k + 1)
-    }
+    const timer = setTimeout(() => {
+      prevReloadNonceRef.current = reloadNonce
+      if (currentWebEntry) {
+        setWebLoading(true)
+        setIframeKey((k) => k + 1)
+      }
+    }, 0)
+    return () => clearTimeout(timer)
   }, [currentWebEntry, isNativeDesktop, reloadNonce])
 
   // Load real listening ports from Connector when showing the start page.
+  const portsRequest = useRef<symbol | null>(null)
   const loadListeningPorts = useCallback(
     async (range: PortRange = portRange) => {
+      const request = Symbol()
+      portsRequest.current = request
       if (!tunnelManager || !device || !online) {
         setListeningPorts([])
         setPortsError(null)
@@ -375,8 +376,9 @@ export function SideBrowserView({
           min_port: range.min,
           max_port: range.max,
         })
-        setListeningPorts(res.ports)
+        if (request === portsRequest.current) setListeningPorts(res.ports)
       } catch (err) {
+        if (request !== portsRequest.current) return
         if (isUnsupportedPortScanError(err)) {
           setPortsUnsupported(true)
           setListeningPorts([])
@@ -384,7 +386,7 @@ export function SideBrowserView({
           setPortsError(err instanceof Error ? err.message : String(err))
         }
       } finally {
-        setPortsLoading(false)
+        if (request === portsRequest.current) setPortsLoading(false)
       }
     },
     [device, online, portRange, tunnelManager]
@@ -392,7 +394,11 @@ export function SideBrowserView({
 
   useEffect(() => {
     if (!active || hasLoadedPage) return
-    void loadListeningPorts(portRange)
+    const timer = setTimeout(() => void loadListeningPorts(portRange), 0)
+    return () => {
+      clearTimeout(timer)
+      portsRequest.current = null
+    }
   }, [active, hasLoadedPage, loadListeningPorts, portRange])
 
   // Watch active FRP previews while on the start page (or when loaded on Web so we can match private previews).
@@ -418,25 +424,22 @@ export function SideBrowserView({
   }, [device, frpAvailable, tunnelManager])
 
   useEffect(() => {
-    if (!tunnelManager || !device || !frpAvailable || !active) {
-      if (!frpAvailable) {
-        setPreviewState(createPreviewWatchState())
-        setPreviewsLoading(false)
-        setPreviewsError(null)
-      }
-      return
-    }
+    if (!active) return
     const abort = new AbortController()
-    setPreviewState(createPreviewWatchState())
-    setPreviewsLoading(true)
-    setPreviewsError(null)
     ;(async () => {
+      await Promise.resolve()
+      if (abort.signal.aborted) return
+      setPreviewState(createPreviewWatchState())
+      setPreviewsError(null)
+      if (!tunnelManager || !device || !frpAvailable) {
+        setPreviewsLoading(false)
+        return
+      }
+      setPreviewsLoading(true)
       try {
         for await (const ev of tunnelManager.watchPreviews(device, abort.signal)) {
           if (abort.signal.aborted) break
-          setPreviewState((prev) =>
-            applyPreviewWatchEvent(prev, ev, { updateStrategy: "in_place" })
-          )
+          setPreviewState((prev) => applyPreviewWatchEvent(prev, ev, { updateStrategy: "in_place" }))
           if (ev.type === "snapshot" && ev.previews) {
             setPreviewsLoading(false)
             setPreviewsError(null)
@@ -683,9 +686,7 @@ export function SideBrowserView({
       }
       try {
         const loadUrl = normalizeSideBrowserUrl(trimmed)
-        const displayUrl = options?.displayUrl
-          ? normalizeSideBrowserUrl(options.displayUrl)
-          : loadUrl
+        const displayUrl = options?.displayUrl ? normalizeSideBrowserUrl(options.displayUrl) : loadUrl
         const title = options?.title || displayBrowserHost(displayUrl)
         setWebHistory((prev) => {
           const sliced = prev.index >= 0 ? prev.entries.slice(0, prev.index + 1) : []
@@ -705,10 +706,7 @@ export function SideBrowserView({
   )
 
   const openPreviewInBrowser = useCallback(
-    async (
-      preview: PreviewInfo,
-      opts?: { sourceUrl?: string | null; emitSync?: boolean }
-    ) => {
+    async (preview: PreviewInfo, opts?: { sourceUrl?: string | null; emitSync?: boolean }) => {
       setOpeningPreviewId(preview.preview_id)
       setAutoForwardError(null)
       try {
@@ -738,47 +736,51 @@ export function SideBrowserView({
 
   // Apply live URL updates synced from another device on an already-mounted browser tab (without echo loops).
   useEffect(() => {
-    const nextSynced = stripEphemeralPreviewAuth(initialUrl) ?? ""
-    if (nextSynced === lastSyncedUrlRef.current) return
-    lastSyncedUrlRef.current = nextSynced
-    autoOpenedLoopbackKeyRef.current = ""
-    setAutoForwardError(null)
+    const applySync = () => {
+      const nextSynced = stripEphemeralPreviewAuth(initialUrl) ?? ""
+      if (nextSynced === lastSyncedUrlRef.current) return
+      lastSyncedUrlRef.current = nextSynced
+      autoOpenedLoopbackKeyRef.current = ""
+      setAutoForwardError(null)
 
-    if (!nextSynced) {
-      setRemoteLoopbackUrl(null)
-      void navigateTo("about:blank", { emitSync: false })
-      return
-    }
-    if (!canOpenDirectLocal && extractLoopbackPort(nextSynced)) {
-      setRemoteLoopbackUrl(nextSynced)
-      setAddressInput(nextSynced)
-      if (browserApi) {
-        suppressNativeSyncRef.current = true
-        void browserApi
-          .open(tabId, "about:blank")
-          .then((next) => setNativeState(next))
-          .catch(() => undefined)
-          .finally(() => {
-            suppressNativeSyncRef.current = false
-          })
-      } else {
-        setWebHistory({ entries: [], index: -1 })
-        setWebLoading(false)
+      if (!nextSynced) {
+        setRemoteLoopbackUrl(null)
+        void navigateTo("about:blank", { emitSync: false })
+        return
       }
-      return
+      if (!canOpenDirectLocal && extractLoopbackPort(nextSynced)) {
+        setRemoteLoopbackUrl(nextSynced)
+        setAddressInput(nextSynced)
+        if (browserApi) {
+          suppressNativeSyncRef.current = true
+          void browserApi
+            .open(tabId, "about:blank")
+            .then((next) => setNativeState(next))
+            .catch(() => undefined)
+            .finally(() => {
+              suppressNativeSyncRef.current = false
+            })
+        } else {
+          setWebHistory({ entries: [], index: -1 })
+          setWebLoading(false)
+        }
+        return
+      }
+      const matched = findMatchingPreviewForUrl(nextSynced, activePreviews)
+      if (matched && matched.preview.visibility === "private") {
+        void openPreviewInBrowser(matched.preview, { sourceUrl: nextSynced, emitSync: false })
+        return
+      }
+      void navigateTo(nextSynced, { emitSync: false })
     }
-    const matched = findMatchingPreviewForUrl(nextSynced, activePreviews)
-    if (matched && matched.preview.visibility === "private") {
-      void openPreviewInBrowser(matched.preview, { sourceUrl: nextSynced, emitSync: false })
-      return
-    }
-    void navigateTo(nextSynced, { emitSync: false })
+    const timer = setTimeout(applySync, 0)
+    return () => clearTimeout(timer)
   }, [activePreviews, browserApi, canOpenDirectLocal, initialUrl, navigateTo, openPreviewInBrowser, tabId])
 
   // Remote loopback auto-resolution: if the target device already has an active FRP preview for the synced
   // loopback port, automatically open it (preserving path/query/hash) without clobbering the synced URL.
   const matchedLoopbackPreview = remoteLoopbackTarget
-    ? (previewByPort.get(remoteLoopbackTarget.port) ?? null)
+    ? (rows.get(endpoint(remoteLoopbackTarget.host, remoteLoopbackTarget.port))?.preview ?? null)
     : null
   useEffect(() => {
     if (!active || !remoteLoopbackUrl || !matchedLoopbackPreview) return
@@ -850,7 +852,7 @@ export function SideBrowserView({
       processName?: string | null,
       opts?: { sourceUrl?: string | null; emitSync?: boolean }
     ) => {
-      const existing = previewByPort.get(port)
+      const existing = rows.get(endpoint(host, port))?.preview
       if (existing) {
         await openPreviewInBrowser(existing, opts)
         return
@@ -883,47 +885,7 @@ export function SideBrowserView({
         setConnectingPort(null)
       }
     },
-    [device, frpAvailable, openPreviewInBrowser, previewByPort, t, tunnelManager]
-  )
-
-  const handleClickRunningPort = useCallback(
-    (p: ListeningPortInfo) => {
-      if (canOpenDirectLocal) {
-        void navigateTo(`http://${p.host}:${p.port}`, {
-          title: p.process_name ? `${p.process_name} :${p.port}` : `:${p.port}`,
-        })
-        return
-      }
-      void connectPortViaFrp(p.port, p.host, p.process_name)
-    },
-    [canOpenDirectLocal, connectPortViaFrp, navigateTo]
-  )
-
-  const handleQuickForwardPort = useCallback(
-    async (p: ListeningPortInfo) => {
-      if (!tunnelManager || !device || !frpAvailable) {
-        toast.error(t("previews.offlineDesktopHint"))
-        return
-      }
-      setForwardingPort(p.port)
-      try {
-        const created = await tunnelManager.openPreview(device, {
-          local_port: p.port,
-          local_host: p.host || "127.0.0.1",
-          visibility: "private",
-          ...(p.process_name ? { title: `${p.process_name} :${p.port}` } : {}),
-        })
-        setPreviewState((prev) =>
-          applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "in_place" })
-        )
-        toast.success(t("previews.opened"))
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
-      } finally {
-        setForwardingPort(null)
-      }
-    },
-    [device, frpAvailable, t, tunnelManager]
+    [device, frpAvailable, openPreviewInBrowser, rows, t, tunnelManager]
   )
 
   const handleCreateManualFrp = async () => {
@@ -1011,9 +973,7 @@ export function SideBrowserView({
   }
 
   const cyclePreset = () => {
-    setViewportPreset((prev) =>
-      prev === "responsive" ? "tablet" : prev === "tablet" ? "mobile" : "responsive"
-    )
+    setViewportPreset((prev) => (prev === "responsive" ? "tablet" : prev === "tablet" ? "mobile" : "responsive"))
   }
 
   const presetLabel =
@@ -1023,11 +983,7 @@ export function SideBrowserView({
         ? t("panel.browserViewportTablet")
         : t("panel.browserViewportResponsive")
   const PresetIcon =
-    viewportPreset === "mobile"
-      ? SmartphoneIcon
-      : viewportPreset === "tablet"
-        ? TabletIcon
-        : MonitorIcon
+    viewportPreset === "mobile" ? SmartphoneIcon : viewportPreset === "tablet" ? TabletIcon : MonitorIcon
 
   const isSecure = activeDisplayUrl.startsWith("https://")
   const isWebHttps = typeof window !== "undefined" && window.location.protocol === "https:"
@@ -1056,138 +1012,142 @@ export function SideBrowserView({
 
   const hasStatusScope = useStatusCapsuleNotice(`panel-browser-${tabId}`, browserCapsuleItems, 60)
 
+  const recent =
+    active && !hasLoadedPage && device && sessionId && onOpenPath
+      ? readRecentFiles(device.id, sessionId).find((f) => isLocalPage(f.path))
+      : undefined
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", className)}>
       {/* Edge-to-edge Browser Navigation Bar */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 pt-1 pb-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("panel.browserBack")}
-          title={t("panel.browserBack")}
-          disabled={!canGoBack}
-          onClick={handleGoBack}
-        >
-          <ArrowLeftIcon className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("panel.browserForward")}
-          title={t("panel.browserForward")}
-          disabled={!canGoForward}
-          onClick={handleGoForward}
-        >
-          <ArrowRightIcon className="size-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={activeLoading ? t("panel.browserStop") : t("panel.browserReload")}
-          title={activeLoading ? t("panel.browserStop") : t("panel.browserReload")}
-          disabled={!hasLoadedPage}
-          onClick={handleReloadOrStop}
-        >
-          {activeLoading && isNativeDesktop ? (
-            <XIcon className="size-3.5" />
-          ) : (
-            <RotateCwIcon className={cn("size-3.5", activeLoading && !isNativeDesktop && "animate-spin")} />
-          )}
-        </Button>
-        {(hasLoadedPage || showingLoopbackGuidance) && (
+      {(hasLoadedPage || showingLoopbackGuidance) && (
+        <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-2 pt-1 pb-2">
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label={t("panel.browserHome")}
-            title={t("panel.browserHome")}
-            onClick={() => void navigateTo("about:blank")}
+            aria-label={t("panel.browserBack")}
+            title={t("panel.browserBack")}
+            disabled={!canGoBack}
+            onClick={handleGoBack}
           >
-            <HomeIcon className="size-3.5" />
+            <ArrowLeftIcon className="size-3.5" />
           </Button>
-        )}
-
-        <form
-          className="relative min-w-0 flex-1"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void navigateTo(addressInput)
-          }}
-        >
-          <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
-            {activeLoading ? (
-              <LoaderCircleIcon className="size-3.5 animate-spin" />
-            ) : isSecure ? (
-              <LockIcon className="size-3.5 text-success" />
-            ) : (
-              <GlobeIcon className="size-3.5" />
-            )}
-          </span>
-          <input
-            ref={inputRef}
-            value={addressInput}
-            onChange={(e) => {
-              setAddressInput(e.target.value)
-              if (inputError) setInputError(null)
-            }}
-            onFocus={(e) => e.currentTarget.select()}
-            onKeyDown={(e) => {
-              if (guardImeFormEnter(e)) return
-              if (e.key === "Escape") {
-                setAddressInput(activeDisplayUrl)
-                e.currentTarget.blur()
-              }
-            }}
-            placeholder={t("panel.browserPlaceholder")}
-            aria-label={t("panel.browserPlaceholder")}
-            spellCheck={false}
-            autoCapitalize="none"
-            autoCorrect="off"
-            className="h-8 w-full rounded-full bg-secondary/50 pr-3 pl-8 font-mono text-xs text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
-          />
-        </form>
-
-        <Button
-          type="button"
-          variant={viewportPreset !== "responsive" ? "secondary" : "ghost"}
-          size="icon-xs"
-          aria-label={presetLabel}
-          title={presetLabel}
-          disabled={!hasLoadedPage}
-          onClick={cyclePreset}
-        >
-          <PresetIcon className="size-3.5" />
-        </Button>
-        {isNativeDesktop && (
           <Button
             type="button"
-            variant={nativeState.devToolsOpen ? "secondary" : "ghost"}
+            variant="ghost"
             size="icon-xs"
-            aria-label={t("panel.browserDevTools")}
-            title={t("panel.browserDevTools")}
-            disabled={!hasLoadedPage}
-            onClick={() => void browserApi?.toggleDevTools(tabId)}
+            aria-label={t("panel.browserForward")}
+            title={t("panel.browserForward")}
+            disabled={!canGoForward}
+            onClick={handleGoForward}
           >
-            <Code2Icon className="size-3.5" />
+            <ArrowRightIcon className="size-3.5" />
           </Button>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={
-            isNativeDesktop ? t("panel.browserOpenExternal") : t("panel.browserOpenNewTab")
-          }
-          title={isNativeDesktop ? t("panel.browserOpenExternal") : t("panel.browserOpenNewTab")}
-          disabled={!hasLoadedPage}
-          onClick={() => void openCurrentExternal()}
-        >
-          <ExternalLinkIcon className="size-3.5" />
-        </Button>
-      </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={activeLoading ? t("panel.browserStop") : t("panel.browserReload")}
+            title={activeLoading ? t("panel.browserStop") : t("panel.browserReload")}
+            disabled={!hasLoadedPage}
+            onClick={handleReloadOrStop}
+          >
+            {activeLoading && isNativeDesktop ? (
+              <XIcon className="size-3.5" />
+            ) : (
+              <RotateCwIcon className={cn("size-3.5", activeLoading && !isNativeDesktop && "animate-spin")} />
+            )}
+          </Button>
+          {(hasLoadedPage || showingLoopbackGuidance) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("panel.browserHome")}
+              title={t("panel.browserHome")}
+              onClick={() => void navigateTo("about:blank")}
+            >
+              <HomeIcon className="size-3.5" />
+            </Button>
+          )}
+
+          <form
+            className="relative min-w-0 flex-1"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void navigateTo(addressInput)
+            }}
+          >
+            <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
+              {activeLoading ? (
+                <LoaderCircleIcon className="size-3.5 animate-spin" />
+              ) : isSecure ? (
+                <LockIcon className="size-3.5 text-success" />
+              ) : (
+                <GlobeIcon className="size-3.5" />
+              )}
+            </span>
+            <input
+              ref={inputRef}
+              value={addressInput}
+              onChange={(e) => {
+                setAddressInput(e.target.value)
+                if (inputError) setInputError(null)
+              }}
+              onFocus={(e) => e.currentTarget.select()}
+              onKeyDown={(e) => {
+                if (guardImeFormEnter(e)) return
+                if (e.key === "Escape") {
+                  setAddressInput(activeDisplayUrl)
+                  e.currentTarget.blur()
+                }
+              }}
+              placeholder={t("panel.browserPlaceholder")}
+              aria-label={t("panel.browserPlaceholder")}
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="h-9 w-full rounded-full bg-card pr-3 pl-8 text-sm text-foreground outline-none placeholder:font-sans placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
+            />
+          </form>
+
+          <Button
+            type="button"
+            variant={viewportPreset !== "responsive" ? "secondary" : "ghost"}
+            size="icon-xs"
+            aria-label={presetLabel}
+            title={presetLabel}
+            disabled={!hasLoadedPage}
+            onClick={cyclePreset}
+          >
+            <PresetIcon className="size-3.5" />
+          </Button>
+          {isNativeDesktop && (
+            <Button
+              type="button"
+              variant={nativeState.devToolsOpen ? "secondary" : "ghost"}
+              size="icon-xs"
+              aria-label={t("panel.browserDevTools")}
+              title={t("panel.browserDevTools")}
+              disabled={!hasLoadedPage}
+              onClick={() => void browserApi?.toggleDevTools(tabId)}
+            >
+              <Code2Icon className="size-3.5" />
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={isNativeDesktop ? t("panel.browserOpenExternal") : t("panel.browserOpenNewTab")}
+            title={isNativeDesktop ? t("panel.browserOpenExternal") : t("panel.browserOpenNewTab")}
+            disabled={!hasLoadedPage}
+            onClick={() => void openCurrentExternal()}
+          >
+            <ExternalLinkIcon className="size-3.5" />
+          </Button>
+        </div>
+      )}
 
       {/* Subtle address-bar syntax hint */}
       {inputError && (
@@ -1211,10 +1171,7 @@ export function SideBrowserView({
       <div
         ref={viewportRef}
         data-slot="side-browser-viewport"
-        className={cn(
-          "relative flex min-h-0 flex-1 flex-col overflow-hidden",
-          hasLoadedPage && "bg-card"
-        )}
+        className={cn("relative flex min-h-0 flex-1 flex-col overflow-hidden", hasLoadedPage && "bg-card")}
       >
         {activeLoading && (
           <div
@@ -1237,9 +1194,7 @@ export function SideBrowserView({
                 )}
               </div>
               <div className="space-y-1.5">
-                <p className="text-sm font-medium text-foreground">
-                  {t("panel.browserRemoteLoopbackTitle")}
-                </p>
+                <p className="text-sm font-medium text-foreground">{t("panel.browserRemoteLoopbackTitle")}</p>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {previewsLoading && frpAvailable
                     ? t("panel.browserRemoteLoopbackResolving")
@@ -1252,25 +1207,19 @@ export function SideBrowserView({
               <div className="max-w-full rounded-full bg-secondary/50 px-3 py-1 font-mono text-xs text-muted-foreground break-all">
                 {remoteLoopbackUrl}
               </div>
-              {autoForwardError && (
-                <p className="text-xs text-destructive">{autoForwardError}</p>
-              )}
+              {autoForwardError && <p className="text-xs text-destructive">{autoForwardError}</p>}
               {!previewsLoading && (
                 <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                   {frpAvailable ? (
                     <Button
                       type="button"
                       size="sm"
-                      disabled={
-                        connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null
-                      }
+                      disabled={connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null}
                       onClick={() =>
-                        void connectPortViaFrp(
-                          remoteLoopbackTarget.port,
-                          remoteLoopbackTarget.host,
-                          null,
-                          { sourceUrl: remoteLoopbackUrl, emitSync: false }
-                        )
+                        void connectPortViaFrp(remoteLoopbackTarget.port, remoteLoopbackTarget.host, null, {
+                          sourceUrl: remoteLoopbackUrl,
+                          emitSync: false,
+                        })
                       }
                     >
                       {connectingPort === remoteLoopbackTarget.port || openingPreviewId !== null ? (
@@ -1287,12 +1236,7 @@ export function SideBrowserView({
                       {t("panel.browserRemoteLoopbackUnavailable")}
                     </p>
                   )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void navigateTo("about:blank")}
-                  >
+                  <Button type="button" size="sm" variant="ghost" onClick={() => void navigateTo("about:blank")}>
                     <HomeIcon className="size-3.5" />
                     {t("panel.browserHome")}
                   </Button>
@@ -1361,9 +1305,7 @@ export function SideBrowserView({
 
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5 text-[11px] text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate">
-                  {webLoopbackTarget
-                    ? t("panel.browserIframeLoopbackHint")
-                    : t("panel.browserIframeHint")}
+                  {webLoopbackTarget ? t("panel.browserIframeLoopbackHint") : t("panel.browserIframeHint")}
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {webLoopbackTarget && frpAvailable && (
@@ -1372,9 +1314,7 @@ export function SideBrowserView({
                       size="xs"
                       variant="secondary"
                       disabled={connectingPort === webLoopbackTarget.port}
-                      onClick={() =>
-                        void connectPortViaFrp(webLoopbackTarget.port, webLoopbackTarget.host)
-                      }
+                      onClick={() => void connectPortViaFrp(webLoopbackTarget.port, webLoopbackTarget.host)}
                     >
                       {connectingPort === webLoopbackTarget.port ? (
                         <LoaderCircleIcon className="size-3 animate-spin" />
@@ -1384,12 +1324,7 @@ export function SideBrowserView({
                       {t("previews.openViaFrp")}
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => void openCurrentExternal()}
-                  >
+                  <Button type="button" size="xs" variant="ghost" onClick={() => void openCurrentExternal()}>
                     <ExternalLinkIcon className="size-3" />
                     {t("panel.browserOpenNewTab")}
                   </Button>
@@ -1398,46 +1333,90 @@ export function SideBrowserView({
             </div>
           )
         ) : (
-          // Clean Start Page aligned with PanelNewTab: hairline-divided flat lists, zero nested cards.
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-4">
-            {/* Section 1: Real Running Local Ports within configurable range */}
-            <section className="space-y-1">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>{t("panel.browserRunningPorts")}</span>
-                  {!portsLoading && !portsError && !portsUnsupported && online && (
-                    <span className="tabular-nums text-muted-foreground/60">
-                      {listeningPorts.length}
-                    </span>
-                  )}
-                </p>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
+          <div className="flex flex-col min-h-0 px-6 gap-8 pt-3 overflow-auto overscroll-contain pb-6 @max-[410px]/panel:px-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void navigateTo(addressInput)
+              }}
+              className="relative flex shrink-0 items-center text-muted-foreground"
+            >
+              <GlobeIcon className="absolute left-4 size-[18px]" strokeWidth={1.6} />
+              <Input
+                ref={inputRef}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                aria-label={t("panel.portAddress")}
+                placeholder={t("panel.portAddress")}
+                value={addressInput}
+                onChange={(e) => {
+                  setAddressInput(e.target.value)
+                  setInputError(null)
+                }}
+                onKeyDown={(e) => {
+                  if (!guardImeFormEnter(e) && e.key === "Escape") {
+                    e.stopPropagation()
+                    setAddressInput("")
+                    setInputError(null)
+                    e.currentTarget.blur()
+                  }
+                }}
+                className="bg-card border-transparent rounded-full focus-visible:ring-border h-12 pl-11 pr-12 text-foreground"
+              />
+              <div className="absolute right-2">
+                <PanelAction
+                  icon={ArrowRightIcon}
+                  title={t("panel.go")}
+                  onClick={() => void navigateTo(addressInput)}
+                />
+              </div>
+            </form>
+            {recent && onOpenPath && (
+              <PanelSection title={t("panel.recentPages")}>
+                <PanelFeature
+                  compact
+                  path={recent.path}
+                  cwd={cwd}
+                  info={previews?.get(fileKey(recent.path, cwd))}
+                  open={() => onOpenPath(recent.path)}
+                />
+              </PanelSection>
+            )}
+            <PanelSection
+              title={deviceName || t("panel.browserRunningPorts")}
+              extra={
+                <div className="flex items-center gap-1 shrink-0 text-muted-foreground">
+                  <Button
+                    size="sm"
+                    variant="ghost"
                     aria-expanded={showPortRange}
                     onClick={() => setShowPortRange((v) => !v)}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
-                      showPortRange
-                        ? "bg-secondary text-foreground"
-                        : "text-muted-foreground/80 hover:bg-surface-hover/60 hover:text-foreground"
-                    )}
+                    className={subtleButton}
                   >
-                    {portRange.min}–{portRange.max}
-                  </button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("common.refresh")}
-                    disabled={!online || portsLoading}
-                    onClick={() => void loadListeningPorts(portRange)}
-                  >
-                    <RefreshCwIcon className={cn("size-3", portsLoading && "animate-spin")} />
+                    {portRange.min} – {portRange.max}
+                    <ChevronDown className="size-3.5" />
                   </Button>
+                  <PanelAction
+                    title={t("common.refresh")}
+                    icon={RefreshCwIcon}
+                    disabled={!online || portsLoading}
+                    onClick={() => {
+                      void loadListeningPorts()
+                      void reloadPreviews()
+                    }}
+                  />
+                  {frpAvailable && (
+                    <PanelAction
+                      title={t("panel.browserAddFrp")}
+                      icon={PlusIcon}
+                      on={showAddFrp}
+                      onClick={() => setShowAddFrp(!showAddFrp)}
+                    />
+                  )}
                 </div>
-              </div>
-
+              }
+            >
               {/* Collapsible inline port range controls */}
               {showPortRange && (
                 <form
@@ -1487,8 +1466,7 @@ export function SideBrowserView({
                   />
                   <div className="ml-auto flex items-center gap-1">
                     {PORT_RANGE_PRESETS.map((preset) => {
-                      const selected =
-                        portRange.min === preset.min && portRange.max === preset.max
+                      const selected = portRange.min === preset.min && portRange.max === preset.max
                       return (
                         <button
                           key={preset.id}
@@ -1501,154 +1479,13 @@ export function SideBrowserView({
                               : "text-muted-foreground hover:bg-surface-hover/60 hover:text-foreground"
                           )}
                         >
-                          {preset.id === "dev"
-                            ? t("previews.portRangeDev")
-                            : t("previews.portRangeAll")}
+                          {preset.id === "dev" ? t("previews.portRangeDev") : t("previews.portRangeAll")}
                         </button>
                       )
                     })}
                   </div>
                 </form>
               )}
-
-              {/* Running ports list / states */}
-              {!online ? (
-                <p className="px-1 py-1.5 text-xs text-muted-foreground/80">
-                  {t("newConv.offline")}
-                </p>
-              ) : portsLoading && listeningPorts.length === 0 ? (
-                <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
-                  <LoaderCircleIcon className="size-3.5 animate-spin" />
-                  <span>{t("common.loading")}</span>
-                </div>
-              ) : portsUnsupported ? (
-                <p className="px-1 py-1.5 text-xs leading-relaxed text-muted-foreground/80">
-                  {t("previews.runningPortsUnsupported")}
-                </p>
-              ) : portsError ? (
-                <div className="flex items-center justify-between gap-2 px-1 py-1.5 text-xs text-destructive">
-                  <span className="min-w-0 truncate">
-                    {t("previews.runningPortsLoadFailed", { error: portsError })}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void loadListeningPorts(portRange)}
-                  >
-                    {t("panel.browserRetry")}
-                  </Button>
-                </div>
-              ) : listeningPorts.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
-                  <span>
-                    {t("previews.runningPortsEmpty", {
-                      min: portRange.min,
-                      max: portRange.max,
-                    })}
-                  </span>
-                  {portRange.min === DEFAULT_PORT_RANGE.min &&
-                    portRange.max === DEFAULT_PORT_RANGE.max && (
-                      <button
-                        type="button"
-                        onClick={() => applyPortRange(1024, 49151)}
-                        className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
-                      >
-                        {t("previews.portRangeAll")}
-                      </button>
-                    )}
-                </div>
-              ) : (
-                <ul className="flex flex-col divide-y divide-border/60">
-                  {listeningPorts.map((p) => {
-                    const matched = previewByPort.get(p.port)
-                    const busy =
-                      connectingPort === p.port ||
-                      (matched !== undefined && openingPreviewId === matched.preview_id)
-                    return (
-                      <li key={p.port} className="group/row">
-                        <div className="flex h-9 items-center gap-1.5 transition-colors hover:bg-surface-hover/60">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleClickRunningPort(p)}
-                            title={
-                              canOpenDirectLocal
-                                ? t("panel.browserClickToConnectLocal")
-                                : t("panel.browserClickToConnectFrp")
-                            }
-                            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
-                          >
-                            {busy ? (
-                              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                            ) : (
-                              <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
-                            )}
-                            <span className="shrink-0 font-mono text-[13px] font-medium tabular-nums text-foreground">
-                              :{p.port}
-                            </span>
-                            {p.process_name && (
-                              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                                {p.process_name}
-                              </span>
-                            )}
-                            {matched && (
-                              <Badge variant="secondary" className="ml-auto shrink-0 gap-1 text-[10px]">
-                                <RadioIcon className="size-2.5" />
-                                {t("previews.forwardedBadge")}
-                              </Badge>
-                            )}
-                          </button>
-                          {canOpenDirectLocal && frpAvailable && !matched && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={forwardingPort === p.port}
-                              onClick={() => void handleQuickForwardPort(p)}
-                              className="mr-0.5 shrink-0 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:text-foreground focus-visible:opacity-100"
-                            >
-                              {forwardingPort === p.port ? (
-                                <LoaderCircleIcon className="size-3 animate-spin" />
-                              ) : (
-                                <RadioIcon className="size-3" />
-                              )}
-                              {t("previews.forwardPort")}
-                            </Button>
-                          )}
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
-            </section>
-
-            {/* Section 2: Manually Opened FRP Port Previews */}
-            <section className="space-y-1">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>{t("panel.browserFrpPorts")}</span>
-                  {frpAvailable && (
-                    <span className="tabular-nums text-muted-foreground/60">
-                      {activePreviews.length}
-                    </span>
-                  )}
-                </p>
-                {frpAvailable && (
-                  <Button
-                    type="button"
-                    variant={showAddFrp ? "secondary" : "ghost"}
-                    size="xs"
-                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                    onClick={() => setShowAddFrp((v) => !v)}
-                  >
-                    <PlusIcon className="size-3" />
-                    {t("panel.browserAddFrp")}
-                  </Button>
-                )}
-              </div>
-
               {showAddFrp && frpAvailable && (
                 <form
                   className="mt-1 space-y-2.5 rounded-2xl bg-card p-3"
@@ -1701,11 +1538,7 @@ export function SideBrowserView({
                         {t("previews.public")}
                       </Button>
                     </div>
-                    <Button
-                      type="submit"
-                      size="xs"
-                      disabled={frpSubmitting || !frpPortInput.trim()}
-                    >
+                    <Button type="submit" size="xs" disabled={frpSubmitting || !frpPortInput.trim()}>
                       {frpSubmitting ? (
                         <LoaderCircleIcon className="size-3 animate-spin" />
                       ) : (
@@ -1716,18 +1549,56 @@ export function SideBrowserView({
                   </div>
                 </form>
               )}
-
-              {!frpAvailable ? (
-                <p className="px-1 py-1.5 text-xs leading-relaxed text-muted-foreground/80">
-                  {!online ? t("newConv.offline") : t("previews.needsCloudForFrp")}
-                </p>
-              ) : previewsLoading && activePreviews.length === 0 ? (
+              {/* Running ports list / states */}
+              {!online ? (
+                <p className="px-1 py-1.5 text-xs text-muted-foreground/80">{t("newConv.offline")}</p>
+              ) : portsLoading && rows.size === 0 ? (
                 <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
                   <span>{t("common.loading")}</span>
                 </div>
-              ) : previewsError && activePreviews.length === 0 && !hasStatusScope ? (
-                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs">
+              ) : portsUnsupported ? (
+                <p className="px-1 py-1.5 text-xs leading-relaxed text-muted-foreground/80">
+                  {t("previews.runningPortsUnsupported")}
+                </p>
+              ) : portsError ? (
+                <div className="flex items-center justify-between gap-2 px-1 py-1.5 text-xs text-destructive">
+                  <span className="min-w-0 truncate">
+                    {t("previews.runningPortsLoadFailed", { error: portsError })}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void loadListeningPorts(portRange)}
+                  >
+                    {t("panel.browserRetry")}
+                  </Button>
+                </div>
+              ) : rows.size === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs text-muted-foreground/80">
+                  <span>
+                    {t("previews.runningPortsEmpty", {
+                      min: portRange.min,
+                      max: portRange.max,
+                    })}
+                  </span>
+                  {portRange.min === DEFAULT_PORT_RANGE.min && portRange.max === DEFAULT_PORT_RANGE.max && (
+                    <button
+                      type="button"
+                      onClick={() => applyPortRange(1024, 49151)}
+                      className="shrink-0 font-medium text-foreground underline-offset-4 hover:underline"
+                    >
+                      {t("previews.portRangeAll")}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+              {previewsError && !hasStatusScope && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 px-1 py-1.5 text-xs"
+                >
                   <span className="min-w-0 flex-1 break-words text-destructive">
                     {t("devices.previewsLoadFailed")} ({previewsError})
                   </span>
@@ -1735,84 +1606,21 @@ export function SideBrowserView({
                     {t("wb.retry")}
                   </Button>
                 </div>
-              ) : activePreviews.length === 0 ? (
-                <p className="px-1 py-1.5 text-xs text-muted-foreground/80">
-                  {t("previews.empty")}
-                </p>
-              ) : (
-                <ul className="flex flex-col divide-y divide-border/60">
-                  {activePreviews.map((p) => {
-                    const opening = openingPreviewId === p.preview_id
-                    return (
-                      <li key={p.preview_id} className="group/row">
-                        <div className="flex h-9 items-center gap-1 transition-colors hover:bg-surface-hover/60">
-                          <button
-                            type="button"
-                            disabled={opening}
-                            onClick={() => void openPreviewInBrowser(p)}
-                            className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
-                          >
-                            {opening ? (
-                              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-                            ) : p.visibility === "public" ? (
-                              <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                            ) : (
-                              <LockIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-foreground">
-                              {p.title || `${p.local_host}:${p.local_port}`}
-                            </span>
-                            <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                              :{p.local_port}
-                            </span>
-                          </button>
-                          <div className="mr-0.5 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("common.copy")}
-                              onClick={() =>
-                                void navigator.clipboard
-                                  ?.writeText(p.url)
-                                  .then(() => toast.success(t("common.copied")))
-                                  .catch(() => toast.error(t("common.copyFailed")))
-                              }
-                            >
-                              <CopyIcon className="size-3" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={t("previews.visit")}
-                              onClick={() => void openPreviewExternal(p)}
-                            >
-                              <ExternalLinkIcon className="size-3" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              className="text-muted-foreground hover:text-destructive"
-                              aria-label={t("previews.close")}
-                              onClick={() => void handleClosePreview(p.preview_id)}
-                            >
-                              <Trash2Icon className="size-3" />
-                            </Button>
-                          </div>
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
               )}
-            </section>
-
-            {/* Quiet footer note matching PanelNewTab's bottom cwd line */}
-            <p className="mt-auto truncate px-1 pt-1 text-[11px] text-muted-foreground/60">
-              {isNativeDesktop ? t("panel.browserIsolatedNote") : t("panel.browserWebNote")}
-            </p>
+              <PanelPorts
+                key={device?.id}
+                rows={rows}
+                available={frpAvailable}
+                busy={connectingPort !== null || openingPreviewId !== null}
+                direct={
+                  canOpenDirectLocal ? (p) => void navigateTo("http://" + endpoint(p.host, p.port)) : undefined
+                }
+                visit={(p) => void openPreviewInBrowser(p)}
+                forward={(p) => void connectPortViaFrp(p.port, p.host, p.process_name)}
+                external={openPreviewExternal}
+                close={handleClosePreview}
+              />
+            </PanelSection>
           </div>
         )}
       </div>
