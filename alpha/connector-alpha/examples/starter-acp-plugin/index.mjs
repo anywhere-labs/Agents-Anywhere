@@ -1,11 +1,12 @@
 // @ts-check
 import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
 
-const programs = ["example-acp"];
+const id = "example-acp";
+const programs = [id];
 
 export default defineAgentPlugin("starter-acp-plugin", (ctx) => ({
   manifest: {
-    id: "example-acp",
+    id,
     name: "Example ACP",
     protocol: "acp",
     platforms: ["macos", "linux", "windows"],

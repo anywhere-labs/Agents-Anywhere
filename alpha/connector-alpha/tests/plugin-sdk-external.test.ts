@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -11,6 +11,38 @@ import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const example = path.join(root, "examples/starter-acp-plugin");
+const scaffold = path.join(root, "scripts/new-plugin.mjs");
+
+test("new:plugin checks its own types, supports relocation and never overwrites an existing project", (t) => {
+  const cwd = makeTempDir(t, "aa-new-plugin-");
+  const run = (...args: string[]) => spawnSync(process.execPath, args, { cwd, encoding: "utf8" });
+  for (const id of ["../escape", "builtin-private", "codex", "BAD NAME"]) {
+    assert.notEqual(run(scaffold, id).status, 0);
+  }
+  assert.deepEqual(readdirSync(cwd), []);
+  const generated = run(scaffold, "external-test");
+  assert.equal(generated.status, 0, generated.stderr);
+  const pkg = path.join(cwd, "external-test");
+  const entry = path.join(pkg, "index.mjs");
+  const config = path.join(pkg, "tsconfig.json");
+  const checker = path.join(pkg, "typecheck.mjs");
+  const src = readFileSync(entry, "utf8");
+  assert.ok(existsSync(config));
+  assert.equal(existsSync(path.join(pkg, "node_modules")), false);
+  assert.equal(run(checker).status, 0);
+  const moved = path.join(cwd, "new machine");
+  cpSync(pkg, moved, { recursive: true, filter: source => source !== config });
+  const linked = run(path.join(moved, "typecheck.mjs"), root);
+  assert.equal(linked.status, 0, linked.stderr);
+  assert.notEqual(run(checker, root).status, 0);
+  const bad = src.replace("create({ programs })", 'create({ programs: "bad" })');
+  writeFileSync(entry, bad);
+  const check = run(checker);
+  assert.notEqual(check.status, 0);
+  assert.match(check.stdout, /TS2322/);
+  assert.notEqual(run(scaffold, "external-test").status, 0);
+  assert.equal(readFileSync(entry, "utf8"), bad);
+});
 
 test("standalone ACP package type-checks against the public SDK with no Connector imports", (t) => {
   const dir = makeTempDir(t, "aa-sdk-types-");
@@ -45,8 +77,24 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
   t.after(async () => { await worker.stop(); await router.stop(); });
   await worker.start();
   const { client } = worker;
-  const { pluginId, installDir } = installPluginPackage({ dataDir, sourcePath: example });
-  assert.equal(existsSync(path.join(installDir, "node_modules")), false);
+  const project = path.join(dataDir, "local project");
+  execFileSync(process.execPath, [scaffold, "local-acp", project]);
+  const packed = spawnSync("npm", ["pack", "--ignore-scripts", "--json", "--offline"], {
+    cwd: project, encoding: "utf8", shell: process.platform === "win32",
+    env: { ...process.env, npm_config_cache: path.join(dataDir, "npm-cache") },
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  const archive = path.join(project, JSON.parse(packed.stdout)[0].filename);
+  const { pluginId, installDir } = installPluginPackage({ dataDir, archiveBase64: readFileSync(archive).toString("base64") });
+  assert.equal(pluginId, "local-acp");
+  assert.deepEqual(readdirSync(installDir).sort(), ["README.md", "index.mjs", "package.json"]);
+  const manifest = JSON.parse(readFileSync(path.join(installDir, "package.json"), "utf8"));
+  assert.equal(manifest.dependencies, undefined);
+  assert.equal(manifest.devDependencies, undefined);
+  for (const name of readdirSync(installDir)) {
+    const content = readFileSync(path.join(installDir, name), "utf8");
+    assert.ok(!content.includes(root) && !content.includes(project));
+  }
   const installed = (await client.rescanPlugins({ reloadPluginId: pluginId })).find((p) => p.id === pluginId);
   assert.equal(installed?.status, "loaded", installed?.error ?? undefined);
   const script = path.join(dataDir, "local.mjs");
@@ -84,7 +132,7 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
     }
   `);
   const env = { HOME: dataDir, USERPROFILE: dataDir, CODEX_HOME: dataDir, CODEX_PATH: process.execPath };
-  for (const agentId of ["example-acp", "amp", "codex"]) {
+  for (const agentId of ["local-acp", "amp", "codex"]) {
     const probe = await client.probeAgent(agentId, { customCommand: process.execPath, platform: "linux", env });
     assert.equal(probe.installed, true);
     const started = await client.startAgent({
@@ -111,21 +159,21 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
       await waitFor(async () => JSON.stringify(await handler.getSnapshot({ session_id }, {})).includes("local reply"), 3000);
     }
   }
-  const prior = await client.startAgent({ agentId: "example-acp", title: "External", defaultCwd: dataDir });
+  const prior = await client.startAgent({ agentId: "local-acp", title: "External", defaultCwd: dataDir });
   await worker.restart();
   const replacement = await client.startAgent({
-    agentId: "example-acp", title: "External", defaultCwd: dataDir, command: process.execPath, args: [script], env,
+    agentId: "local-acp", title: "External", defaultCwd: dataDir, command: process.execPath, args: [script], env,
   }, 5000);
   assert.ok(replacement.runtime_epoch > prior.runtime_epoch);
-  assert.equal(await client.canRestartAgent("example-acp", prior.runtime_epoch), false);
+  assert.equal(await client.canRestartAgent("local-acp", prior.runtime_epoch), false);
   await assert.rejects(client.updateAgentRuntime({
-    agentId: "example-acp", expectedEpoch: prior.runtime_epoch, settings: { mode: "stale" },
+    agentId: "local-acp", expectedEpoch: prior.runtime_epoch, settings: { mode: "stale" },
   }), /changed/);
-  await client.stopAgent("example-acp", { expectedEpoch: prior.runtime_epoch });
-  assert.equal(await client.canRestartAgent("example-acp", replacement.runtime_epoch), true);
+  await client.stopAgent("local-acp", { expectedEpoch: prior.runtime_epoch });
+  assert.equal(await client.canRestartAgent("local-acp", replacement.runtime_epoch), true);
   await client.startAgent({ agentId: "amp", title: "Amp", defaultCwd: dataDir, command: process.execPath, args: [script], env });
   uninstallPluginPackage({ dataDir, pluginId });
   await client.rescanPlugins({ removePluginId: pluginId });
-  await assert.rejects(client.probeAgent("example-acp", { platform: "linux", env }));
+  await assert.rejects(client.probeAgent("local-acp", { platform: "linux", env }));
   assert.ok((await client.createRemoteAapHandler("amp").getAgents({}, {})).agents.length);
 });
