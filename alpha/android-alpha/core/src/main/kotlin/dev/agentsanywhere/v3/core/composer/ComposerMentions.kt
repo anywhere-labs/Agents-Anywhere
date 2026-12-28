@@ -247,7 +247,7 @@ object ComposerMentions {
         return obj.toString()
     }
 
-    fun decodeComposerDraft(raw: String): List<ComposerSegment> {
+    fun decodeComposerDraft(raw: String, deviceId: String? = null, deviceName: String? = null): List<ComposerSegment> {
         if (raw.isEmpty()) return emptyList()
         if (raw.startsWith(DRAFT_ENVELOPE_PREFIX)) {
             val decoded = runCatching {
@@ -274,7 +274,7 @@ object ComposerMentions {
             }.getOrNull()
             if (decoded != null) return decoded
         }
-        parseCompiledComposerPrompt(raw)?.let { return it.segments }
+        parseCompiledComposerPrompt(raw, deviceId, deviceName)?.let { return it.segments }
         return listOf(ComposerSegment.Text(raw))
     }
 
@@ -293,9 +293,14 @@ object ComposerMentions {
      * Append a previously sent or queued prompt onto an existing draft, restoring structured
      * `@` mention pills when [raw] is a compiled `<aa-refs>` prompt.
      */
-    fun appendPromptToSegments(segments: List<ComposerSegment>, raw: String): List<ComposerSegment> {
+    fun appendPromptToSegments(
+        segments: List<ComposerSegment>,
+        raw: String,
+        deviceId: String? = null,
+        deviceName: String? = null,
+    ): List<ComposerSegment> {
         if (raw.isEmpty()) return normalizeSegments(segments)
-        val incoming = parseCompiledComposerPrompt(raw)?.segments ?: listOf(ComposerSegment.Text(raw))
+        val incoming = parseCompiledComposerPrompt(raw, deviceId, deviceName)?.segments ?: listOf(ComposerSegment.Text(raw))
         val current = normalizeSegments(segments)
         if (!hasComposerContent(current)) return normalizeSegments(incoming)
         return normalizeSegments(current + ComposerSegment.Text("\n") + incoming)
@@ -659,8 +664,8 @@ object ComposerMentions {
         }
 
     private fun localPath(m: ComposerMention, ctx: CompilePromptContext): Boolean =
-        (m.kind == MentionKind.FILE || m.kind == MentionKind.PROJECT) && !m.deviceEncrypted &&
-            (m.deviceId.isEmpty() || m.deviceId == ctx.currentDeviceId)
+        !ctx.isOrchesAssistant && (m.kind == MentionKind.FILE || m.kind == MentionKind.PROJECT) &&
+            !m.deviceEncrypted && m.deviceId.isNotEmpty() && m.deviceId == ctx.currentDeviceId
 
     private fun hint(refs: List<ComposerMention>, context: CompilePromptContext): String {
         val zh = context.locale != "en"

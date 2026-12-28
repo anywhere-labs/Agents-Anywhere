@@ -332,6 +332,34 @@
       ],
       "expected_compiled": "Check @[Secret Mac](#r1)\n\n<aa-refs>\n<!-- 引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问 -->\n<ref id=\"r1\" kind=\"device\" device=\"secret-mac\" device_name=\"Secret Mac\" encrypted=\"true\" />\n</aa-refs>",
       "expected_display_text": "Check @Secret Mac"
+    },
+    {
+      "name": "assistant_with_same_device_project",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": true,
+        "locale": "en",
+        "current_device_name": "MacBook Pro"
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:mac:/Users/me/Agents-Anywhere",
+            "label": "Agents-Anywhere",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "Inspect @[Agents-Anywhere](#r1)\n\n<aa-refs>\n<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->\n<ref id=\"r1\" kind=\"project\" device=\"mac\" device_name=\"MacBook Pro\" cwd=\"/Users/me/Agents-Anywhere\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Agents-Anywhere"
     }
   ],
   "legacy_parse_cases": [

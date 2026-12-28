@@ -252,7 +252,22 @@ it("explains a missing CLI in the roster even when the device record is unavaila
   }
   const view = render(<Roster rows={[failure]} />)
   expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
-  view.rerender(<Roster rows={[]} />)
+  const next: typeof failure = {
+    ...failure, id: "next", receipts: failure.receipts.map((r) => ({
+      ...r, id: "retry", event_seq: 2, error_code: "device_offline", status: "deferred",
+    })),
+  }
+  view.rerender(<Roster rows={[failure, next]} />)
+  expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
+  const queued: typeof failure = {
+    ...next, receipts: next.receipts.map((r) => ({ ...r, error_code: undefined, status: "queued" })),
+  }
+  view.rerender(<Roster rows={[failure, queued]} />)
+  expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
+  const running: typeof failure = {
+    ...queued, receipts: queued.receipts.map((r) => ({ ...r, execution_status: "running" })),
+  }
+  view.rerender(<Roster rows={[failure, running]} />)
   expect(screen.queryByText(t("group.cliRequired"))).toBeNull()
 })
 

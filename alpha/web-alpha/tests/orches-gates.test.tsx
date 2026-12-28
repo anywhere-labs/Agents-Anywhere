@@ -16,15 +16,22 @@ const online: DeviceRecord = {
   connector_version: "3", created_at: "", last_seen_at: "",
 }
 const manager = {
-  installOrchesCli: vi.fn().mockResolvedValue({ ok: true, status: { cli_installed: true } }),
+  installOrchesCli: vi.fn().mockResolvedValue({ ok: true, status: { cli_installed: true, in_path: true } }),
   installOrchesSkills: vi.fn().mockResolvedValue({ ok: true }),
 }
 const send = vi.fn(() => true)
-function Harness({ device = online, assistant = false }: { device?: DeviceRecord; assistant?: boolean }) {
+function Harness({ device = online, assistant = false, disabled = false, loading = false, noId = false }: {
+  device?: DeviceRecord
+  assistant?: boolean
+  disabled?: boolean
+  loading?: boolean
+  noId?: boolean
+}) {
   const [installed, setInstalled] = useState<boolean>()
   const current = installed === undefined ? device : { ...device, orches_cli_installed: installed }
   const value = {
-    devices: [current],
+    devices: loading ? [] : [current],
+    devicesLoaded: !loading,
     tunnelManager: current.orches_cli_installed || assistant ? null : manager,
     setOrchesCliInstalled: (id: string, installed: boolean) =>
       id === device.id && setInstalled(installed),
@@ -32,8 +39,8 @@ function Harness({ device = online, assistant = false }: { device?: DeviceRecord
   return (
     <WorkbenchContext.Provider value={value}>
       <TooltipProvider>
-        <Composer agent="codex" onConfig={vi.fn()} onSubmit={send} onStop={vi.fn()}
-          mentionContext={{ deviceId: current.id, isOrchesAssistant: assistant }} />
+        <Composer disabled={disabled} agent="codex" onConfig={vi.fn()} onSubmit={send} onStop={vi.fn()}
+          mentionContext={{ deviceId: noId ? undefined : current.id, isOrchesAssistant: assistant }} />
       </TooltipProvider>
     </WorkbenchContext.Provider>
   )
@@ -56,7 +63,11 @@ afterEach(() => {
 describe("Orches device state", () => {
   it("distinguishes a missing legacy flag and subsequent watch updates", () => {
     const ready = { ...online, orches_cli_installed: true }
+    const omitted = { ...online, orches_cli_installed: null }
     expect(cliBlock(online)).toBe("install")
+    expect(cliBlock(omitted)).toBe("install")
+    expect(deviceRecordVisuallyEqual(online, omitted)).toBe(true)
+    expect(deviceRecordVisuallyEqual(omitted, ready)).toBe(false)
     expect(cliBlock(ready)).toBeUndefined()
     expect(deviceRecordVisuallyEqual(online, ready)).toBe(false)
     expect(deviceRecordVisuallyEqual(ready, { ...ready, orches_cli_installed: false })).toBe(false)
@@ -70,6 +81,17 @@ describe("Orches device state", () => {
     const refresh = { ...input, previousRoutes: patch.routeTable }
     expect(buildDeviceRouteTable(refresh).devices[0].orches_cli_installed).toBe(true)
     expect(buildDeviceRouteTable({ ...refresh, cloudDevices: [online] }).devices[0].orches_cli_installed).toBeUndefined()
+  })
+
+  it("requires the CLI to be discoverable by the running Connector", async () => {
+    manager.installOrchesCli.mockResolvedValueOnce({ ok: true, status: { cli_installed: true, in_path: false } })
+    expect(await installCli(manager, online)).toEqual({ installed: false, error: "orches.pathNotReady" })
+    expect(manager.installOrchesSkills).not.toHaveBeenCalled()
+  })
+
+  it("uses the latest PATH check when skill installation returns a newer status", async () => {
+    manager.installOrchesSkills.mockResolvedValueOnce({ ok: true, status: { cli_installed: true, in_path: false } })
+    expect(await installCli(manager, online)).toEqual({ installed: false, error: "orches.pathNotReady" })
   })
 
   it("shares concurrent installs, never marks failed installs ready and reports partial success", async () => {
@@ -90,7 +112,7 @@ describe("composer CLI gate", () => {
     fireEvent.click(screen.getByRole("button", { name: "引用资源" }))
     expect(screen.queryByRole("listbox")).toBeNull()
     expect(editor.textContent).toBe("draft")
-    expect(screen.getByRole("link", { name: "前往设置" }).getAttribute("href")).toBe("/orches?settings=orches")
+    expect(screen.getByRole("link", { name: "前往设置" }).getAttribute("href")).toBe("/orches")
     fireEvent.click(screen.getByRole("button", { name: "一键安装" }))
     await screen.findByRole("listbox")
     expect(screen.queryByText("安装 Orches CLI")).toBeNull()
@@ -107,6 +129,39 @@ describe("composer CLI gate", () => {
     expect(screen.getByText("安装 Orches CLI")).toBeTruthy()
   })
 
+  it("lets an owner close the guide in four ways even when editing is disabled", () => {
+    render(<Harness disabled />)
+    const toggle = screen.getByRole("button", { name: "引用资源" })
+    for (const close of [
+      () => fireEvent.click(toggle),
+      () => fireEvent.click(screen.getByRole("button", { name: "关闭" })),
+      () => fireEvent.pointerDown(document.body),
+      () => fireEvent.keyDown(document.body, { key: "Escape" }),
+    ]) {
+      fireEvent.click(toggle)
+      const install = screen.getByRole("button", { name: "一键安装" })
+      fireEvent.pointerDown(install)
+      fireEvent.keyDown(document.body, { key: "Escape", keyCode: 229 })
+      expect(screen.getByRole("region", { name: "安装 Orches CLI" })).toBeTruthy()
+      close()
+      expect(screen.queryByText("安装 Orches CLI")).toBeNull()
+    }
+  })
+
+  it.each([{ ownership: "shared" }, { presence: "offline" }, { orches_cli_installed: true }] as const)(
+    "disables the @ button in a locked composer without an available install action", (overrides) => {
+      render(<Harness disabled device={{ ...online, ...overrides }} />)
+      expect((screen.getByRole("button", { name: "引用资源" }) as HTMLButtonElement).disabled).toBe(true)
+    }
+  )
+
+  it.each([{ loading: true }, { noId: true }])("does not report an unresolved device offline", (props) => {
+    render(<Harness {...props} />)
+    typeText("@")
+    expect(screen.queryByText("安装 Orches CLI")).toBeNull()
+    expect(screen.queryByRole("listbox")).toBeNull()
+  })
+
   it("also gates the + menu", async () => {
     render(<Harness />)
     const add = screen.getByRole("button", { name: "添加" })
@@ -116,6 +171,7 @@ describe("composer CLI gate", () => {
   })
 
   it.each([
+    [{ ...online, ownership: "shared" as const, presence: "offline" as const }, "请让设备拥有者先安装 Orches CLI。"],
     [{ ...online, ownership: "shared" as const }, "请让设备拥有者先安装 Orches CLI。"],
     [{ ...online, presence: "offline" as const }, "设备当前离线，上线后即可远程安装。"],
   ] as const)("explains locked devices and never offers installation on %s", async (device, reason) => {

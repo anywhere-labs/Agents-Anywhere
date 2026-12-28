@@ -173,6 +173,7 @@ fun Composer(
     onExecuteSlashCommand: (AapCommand, args: String?) -> Unit,
     onCompactContext: () -> Unit,
     deviceId: String? = null,
+    deviceName: String? = null,
     sessionId: String? = null,
     agentId: String? = null,
     cwd: String? = null,
@@ -198,7 +199,7 @@ fun Composer(
         if (draftKey.isNullOrBlank()) null
         else {
             val raw = composerDraftStore.load(draftKey)
-            if (raw.isEmpty()) null else ComposerMentions.tokenTextFromSegments(ComposerMentions.decodeComposerDraft(raw))
+            if (raw.isEmpty()) null else ComposerMentions.tokenTextFromSegments(ComposerMentions.decodeComposerDraft(raw, deviceId, deviceName))
         }
     }
     var textValue by remember(draftKey) {
@@ -249,7 +250,7 @@ fun Composer(
         val recalled = recalledDraft ?: return@LaunchedEffect
         if (recalled.text.isNotEmpty()) {
             val baseSegments = ComposerMentions.segmentsFromTokenText(textValue.text, mentions)
-            val merged = ComposerMentions.appendPromptToSegments(baseSegments, recalled.text)
+            val merged = ComposerMentions.appendPromptToSegments(baseSegments, recalled.text, deviceId, deviceName)
             val tokenized = ComposerMentions.tokenTextFromSegments(merged)
             mentions = tokenized.mentions
             textValue = TextFieldValue(tokenized.text, selection = TextRange(tokenized.caret))

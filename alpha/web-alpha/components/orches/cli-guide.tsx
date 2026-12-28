@@ -1,18 +1,46 @@
 "use client"
 
 import Link from "next/link"
-import { useState } from "react"
-import { LoaderCircleIcon, TerminalIcon } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { LoaderCircleIcon, TerminalIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
-import { cliBlock, installCli, type CliBlock } from "@/lib/orches/access"
+import { isImeComposing } from "@/lib/ui/ime"
+import { cliBlock, installCli } from "@/lib/orches/access"
 
-type Props = { device?: DeviceRecord; reason?: CliBlock; mention?: boolean }
+// The disabled editor cannot receive keyboard events. Listen while the guide is open,
+// and keep the whole composer (including its @ toggle) inside the dismissal boundary.
+export function useCliGuideDismiss(open: boolean, dismiss: () => void) {
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: PointerEvent) => {
+      if (root.current && !event.composedPath().includes(root.current)) dismiss()
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || isImeComposing(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      dismiss()
+    }
+    document.addEventListener("pointerdown", outside, true)
+    document.addEventListener("keydown", escape, true)
+    return () => {
+      document.removeEventListener("pointerdown", outside, true)
+      document.removeEventListener("keydown", escape, true)
+    }
+  }, [open, dismiss])
+  return root
+}
 
-export function CliGuide({ device, reason = cliBlock(device), mention }: Props) {
+type Props = { device?: DeviceRecord; onDismiss?: () => void }
+
+export function CliGuide({ device, onDismiss }: Props) {
+  const mention = Boolean(onDismiss)
+  const reason = cliBlock(device) ?? (device?.presence === "offline" ? "offline" : undefined)
   const { t } = useI18n()
   const bench = useOptionalWorkbench()
   const [pending, setPending] = useState(false)
@@ -48,12 +76,15 @@ export function CliGuide({ device, reason = cliBlock(device), mention }: Props) 
     <div className="aa-dock-entry absolute inset-x-4 bottom-full z-30 -mb-px space-y-2 rounded-t-2xl border border-b-0 border-input bg-card p-4 text-sm sm:inset-x-6" role="region" aria-label={t("orches.installCardTitle")}>
       <div className="flex items-center gap-2 font-medium">
         <TerminalIcon className="size-4 shrink-0" />{t("orches.installCardTitle")}
+        <Button type="button" variant="ghost" size="icon-sm" className="ml-auto" aria-label={t("common.close")} onClick={onDismiss}>
+          <XIcon />
+        </Button>
       </div>
       <p className="text-muted-foreground">{t("orches.mentionHint")}</p>
       {reason !== "install" ? <p>{hint}</p> : (
         <div className="flex items-center gap-2">
           {action}
-          <Link className={buttonVariants({ variant: "ghost", size: "sm" })} href="/orches?settings=orches">
+          <Link className={buttonVariants({ variant: "ghost", size: "sm" })} href="/orches">
             {t("orches.goSettings")}
           </Link>
         </div>

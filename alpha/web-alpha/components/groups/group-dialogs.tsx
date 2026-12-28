@@ -105,7 +105,7 @@ export function CreateGroupDialog({
         {devices.map((d) => (
           <div key={d.id} className="px-3 py-2">
             <div aria-disabled="true" className="truncate text-sm">{d.name}</div>
-            <CliGuide device={d} reason={d.presence === "offline" ? "offline" : undefined} />
+            <CliGuide device={d} />
           </div>
         ))}
       </div>
@@ -215,7 +215,7 @@ export function CreateGroupDialog({
                     <AgentIcon agent={s.agent} className="size-4 shrink-0" />
                     <span className="truncate">{s.title} · {s.device}</span>
                   </button>
-                  <CliGuide device={locked} reason={locked.presence === "offline" ? "offline" : undefined} />
+                  <CliGuide device={locked} />
                 </div>
               )
               return (

@@ -452,6 +452,7 @@ fun NewSessionScreen(
             onExecuteSlashCommand = { _, _ -> },
             onCompactContext = {},
             deviceId = selectedDeviceId.takeIf { it.isNotBlank() && isDeviceAccessible },
+            deviceName = selectedDeviceName,
             sessionId = null,
             agentId = selectedAgentId.takeIf { it.isNotBlank() },
             cwd = directoryChoice.rpcCwd,

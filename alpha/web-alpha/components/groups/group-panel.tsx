@@ -83,7 +83,10 @@ function Home({ room, actions, open, add }: ViewProps & { open: (id: string, inv
         (code) => code && groupError(Error(code)) === "group.cliRequired"
       )
       if (needsInstall) needsCli.add(id)
-      else needsCli.delete(id)
+      else if (
+        receipt.status === "delivered" || receipt.status === "replied" || receipt.status === "steered" ||
+        receipt.execution_status === "running" || receipt.execution_status === "completed"
+      ) needsCli.delete(id)
     }
   }
   const agents = room.members.filter((m) => m.kind === "agent")

@@ -223,13 +223,29 @@ class ComposerMentionsTest {
             val parsed = requireNotNull(ComposerMentions.parseCompiledComposerPrompt(compiled, curDev, deviceName))
             assertEquals(compiled, ComposerMentions.compileComposerPrompt(parsed.segments, ctx), name)
             assertEquals(expectedDisplay, parsed.displayText, name)
-            assertEquals(expectedDisplay, ComposerMentions.segmentsToDisplayText(ComposerMentions.decodeComposerDraft(compiled)))
+            val draft = ComposerMentions.decodeComposerDraft(compiled, curDev, deviceName)
+            assertEquals(parsed.segments, draft, name)
+            assertEquals(draft, ComposerMentions.appendPromptToSegments(emptyList(), compiled, curDev, deviceName), name)
         }
 
         val nonMatching = root["non_matching_raw_inputs"] as kotlinx.serialization.json.JsonArray
         for (raw in nonMatching) {
             val text = (raw as kotlinx.serialization.json.JsonPrimitive).content
             assertEquals(null, ComposerMentions.parseCompiledComposerPrompt(text))
+        }
+    }
+
+    @Test
+    fun missingOriginIsNeverLocalToAnotherDevice() {
+        val wire = ComposerMentions.compileComposerPrompt(
+            listOf(ComposerSegment.Mention(fileSame)), CompilePromptContext(currentDeviceId = "dev1"),
+        )
+        val restored = ComposerMentions.decodeComposerDraft(wire)
+        for (assistant in listOf(false, true)) {
+            val context = CompilePromptContext(currentDeviceId = "dev2", isOrchesAssistant = assistant)
+            val compiled = ComposerMentions.compileComposerPrompt(restored, context)
+            assertFalse(compiled.contains("引用的本机资源"))
+            assertTrue(compiled.contains(" device="))
         }
     }
 
@@ -265,8 +281,11 @@ class ComposerMentionsTest {
 
         val appended = ComposerMentions.appendPromptToSegments(
             listOf(ComposerSegment.Text("补充：")),
-            compiled,
+            compiled, deviceId = "dev1", deviceName = "mac",
         )
+        val localFile = ComposerSegment.Mention(fileSame.copy(deviceColor = null))
+        assertEquals(localFile, appended[3])
+        assertEquals(localFile, ComposerMentions.decodeComposerDraft(compiled, "dev1", "mac")[3])
         assertEquals(ComposerSegment.Text("补充：\n请看 "), appended[0])
         val restored = (appended[1] as ComposerSegment.Mention).mention
         assertEquals(sessionMention.key, restored.key)

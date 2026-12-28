@@ -67,6 +67,8 @@ function sampleStatus(overrides: Partial<OrchesSetupStatus> = {}): OrchesSetupSt
 describe("Remote Orches setup helpers & mobile bridge tunnel flow", () => {
   it("evaluates isOrchesStatusFullyReady accurately across managed, external, and partial states", () => {
     expect(isOrchesStatusFullyReady(sampleStatus())).toBe(true)
+    expect(isOrchesStatusFullyReady(sampleStatus({ in_path: false }))).toBe(false)
+    expect(classifyRemoteOrchesActionMode(sampleStatus({ in_path: false }))).toBe("install_cli")
     expect(isOrchesStatusFullyReady(sampleStatus({ cli_managed: false }))).toBe(true)
     expect(isOrchesStatusFullyReady(sampleStatus({ cli_installed: false, cli_up_to_date: false }))).toBe(false)
     expect(isOrchesStatusFullyReady(sampleStatus({ cli_up_to_date: false }))).toBe(false)

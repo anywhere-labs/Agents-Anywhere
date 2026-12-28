@@ -356,8 +356,8 @@ function canonicalMentionKey(mention: ComposerMention): string {
 }
 
 function localPath(m: ComposerMention, ctx: CompilePromptContext) {
-  return (m.kind === "file" || m.kind === "project") && !m.deviceEncrypted &&
-    (!m.deviceId || m.deviceId === ctx.currentDeviceId)
+  return !ctx.isOrchesAssistant && (m.kind === "file" || m.kind === "project") &&
+    !m.deviceEncrypted && Boolean(m.deviceId) && m.deviceId === ctx.currentDeviceId
 }
 
 function promptHint(mentions: ComposerMention[], ctx: CompilePromptContext) {

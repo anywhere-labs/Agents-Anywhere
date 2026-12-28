@@ -464,6 +464,7 @@ export const zhCN: Messages = {
   "orches.exampleUserLabel": "你这样发",
   "orches.exampleAgentAutoLabel": "Agent 在后台自动完成",
   "orches.exampleTip": "在任意对话输入框输入 @（或点击左下角 + 选择「引用资源」），即可直接点选其他对话、项目、设备或文件，不需要手抄 ID。",
+  "orches.pathNotReady": "Orches CLI 已安装。请在这台设备上将安装目录加入 PATH，再重启 Agents Anywhere。",
   "orches.missing": "未安装 Orches CLI",
   "orches.askOwner": "请让设备拥有者先安装 Orches CLI。",
   "orches.installShort": "安装",

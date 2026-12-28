@@ -141,7 +141,7 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
                 {t("group.continue")}
               </Button>
             ) : (
-              <CliGuide device={target} reason={target?.presence !== "online" ? "offline" : undefined} />
+              <CliGuide device={target} />
             )}
           </GroupOverlay>
         )}

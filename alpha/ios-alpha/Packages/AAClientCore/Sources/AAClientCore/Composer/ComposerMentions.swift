@@ -441,9 +441,11 @@ public enum ComposerMentions {
 
     /// Append a previously sent / queued prompt onto an existing draft, restoring structured
     /// `@` mention pills when `raw` is a compiled `<aa-refs>` prompt.
-    public static func appendPromptToSegments(_ segments: [ComposerSegment], _ raw: String) -> [ComposerSegment] {
+    public static func appendPromptToSegments(
+        _ segments: [ComposerSegment], _ raw: String, deviceId: String? = nil, deviceName: String? = nil
+    ) -> [ComposerSegment] {
         guard !raw.isEmpty else { return normalizeSegments(segments) }
-        let incoming = parseCompiledComposerPrompt(raw)?.segments ?? [.text(raw)]
+        let incoming = parseCompiledComposerPrompt(raw, deviceId: deviceId, deviceName: deviceName)?.segments ?? [.text(raw)]
         let current = normalizeSegments(segments)
         if !hasComposerContent(current) {
             return normalizeSegments(incoming)
@@ -471,7 +473,9 @@ public enum ComposerMentions {
     }
 
     /// Decode either a structured v1 composer draft or a legacy plain-string draft.
-    public static func decodeComposerDraft(_ raw: String) -> [ComposerSegment] {
+    public static func decodeComposerDraft(
+        _ raw: String, deviceId: String? = nil, deviceName: String? = nil
+    ) -> [ComposerSegment] {
         guard !raw.isEmpty else { return [] }
         if raw.hasPrefix(draftEnvelopePrefix), let data = raw.data(using: .utf8) {
             if let parsed = try? JSONDecoder().decode(LossyDraftEnvelope.self, from: data),
@@ -480,7 +484,7 @@ public enum ComposerMentions {
                 return normalizeSegments(rawSegments.compactMap(\.segment))
             }
         }
-        if let compiled = parseCompiledComposerPrompt(raw) {
+        if let compiled = parseCompiledComposerPrompt(raw, deviceId: deviceId, deviceName: deviceName) {
             return compiled.segments
         }
         return [.text(raw)]

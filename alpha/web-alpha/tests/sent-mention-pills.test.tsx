@@ -132,6 +132,16 @@ describe("Sent & queued user message mention pills", () => {
     expect(html).toContain('data-user-text-collapsed="false"')
   })
 
+  it("uses the thread origin for direct user content without a pre-parsed prompt", () => {
+    const text = compileComposerPrompt([{ type: "mention", mention: FILE_MENTION }], { currentDeviceId: "mac" })
+    const env = { mentionOrigin: { deviceId: "mac", deviceName: "Studio" } } as ThreadEnv
+    const html = renderToStaticMarkup(
+      <ThreadEnvContext.Provider value={env}><UserMessageContent text={text} /></ThreadEnvContext.Provider>
+    )
+    expect(html).toContain(FILE_MENTION.key)
+    expect(html).toContain("thread.tsx · Studio")
+  })
+
   it("leaves legacy reference messages completely untouched (no legacy parsing)", () => {
     const legacy =
       "请参考「aa 全站」(`session:antigravity:abc-123`, Antigravity @ MacBook Pro)\n\n---\n引用资源（可通过 `orches` CLI 读取或协同）：\n- 会话「aa 全站」"

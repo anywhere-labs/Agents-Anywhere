@@ -6,6 +6,7 @@
 import { Fragment, useMemo, useSyncExternalStore } from "react"
 import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, MessagesSquareIcon } from "lucide-react"
 
+import { useThreadEnv } from "./env"
 import { useI18n } from "@/components/i18n-provider"
 import { useHostMirror, useHostTunnelManager } from "@/lib/kernel"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
@@ -188,9 +189,10 @@ export function UserMessageContent({
   canOpenMention?: (mention: ComposerMention) => boolean
   compact?: boolean
 }) {
+  const { mentionOrigin } = useThreadEnv()
   const parsed = useMemo(
-    () => (preParsed !== undefined ? preParsed : parseCompiledComposerPrompt(text)),
-    [preParsed, text]
+    () => (preParsed !== undefined ? preParsed : parseCompiledComposerPrompt(text, mentionOrigin)),
+    [preParsed, text, mentionOrigin]
   )
 
   const { t } = useI18n()

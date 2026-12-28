@@ -205,7 +205,7 @@ export type ShareRole = "collaborator"
 export type ShareStatus = "active" | "revoked"
 
 export interface DeviceRecord {
-  orches_cli_installed?: boolean
+  orches_cli_installed?: boolean | null
   id: string
   name: string
   color?: string | null

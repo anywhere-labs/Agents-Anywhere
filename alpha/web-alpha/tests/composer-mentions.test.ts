@@ -178,6 +178,16 @@ describe("compileComposerPrompt & parseCompiledComposerPrompt (Option B SSOT vec
     }
   })
 
+  it("does not treat a missing origin as a path on another device or the assistant", () => {
+    const wire = compileComposerPrompt([{ type: "mention", mention: SAMPLE_FILE_LOCAL }], { currentDeviceId: "mac" })
+    const restored = decodeComposerDraft(wire)
+    for (const isOrchesAssistant of [false, true]) {
+      const compiled = compileComposerPrompt(restored, { currentDeviceId: "win", isOrchesAssistant })
+      expect(compiled).not.toContain("引用的本机资源")
+      expect(compiled).toContain(" device=")
+    }
+  })
+
   it("restores mention pills when injecting a sent/queued compiled prompt back into the composer", () => {
     const compiled = compileComposerPrompt(
       [

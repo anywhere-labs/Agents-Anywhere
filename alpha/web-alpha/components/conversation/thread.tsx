@@ -387,12 +387,18 @@ function UserTurn({
   useLayoutEffect(() => { expandedRef.current = expanded }, [expanded])
 
   useLayoutEffect(() => {
-    if (!text) return
+    const el = textMeasureRef.current
+    if (!text || !el) return
+    // The group notice owns its disclosure. Never apply the long-message clamp to it,
+    // even if the same DOM node previously displayed a folded plain message.
+    if (group) {
+      el.style.maxHeight = ''
+      el.style.overflow = ''
+      return
+    }
     const needsMobileSingleLineCheck =
       isMobileEmbed && !hasExplicitNewline && !threadMemory.userSingleLine.has(foldCacheKey)
     if (isMobileEmbed && !mayNeedMobileFold && !needsMobileSingleLineCheck) return
-    const el = textMeasureRef.current
-    if (!el) return
     const measure = () => {
       const lineHeight = measureTextElementLineHeight(el, isMobileEmbed ? 17 : 15)
       if (!hasExplicitNewline) {
@@ -448,7 +454,7 @@ function UserTurn({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [desktopHeuristicLong, expanded, foldCacheKey, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
+  }, [desktopHeuristicLong, expanded, foldCacheKey, group, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
 
   const long = !group && (isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong)
   const isSingleLine = !group && !hasExplicitNewline && !long && singleLine

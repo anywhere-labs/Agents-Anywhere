@@ -45,7 +45,8 @@ import {
   type MentionCategory,
   type MentionContext,
 } from "@/components/conversation/mention-picker"
-import { CliGuide } from "@/components/orches/cli-guide"
+import { cliBlock } from "@/lib/orches/access"
+import { CliGuide, useCliGuideDismiss } from "@/components/orches/cli-guide"
 import { useI18n } from "@/components/i18n-provider"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
@@ -244,7 +245,10 @@ export const Composer = memo(function Composer({
   const workbench = useOptionalWorkbench()
   const currentDevice = workbench?.devices.find((d) => d.id === mentionContext?.deviceId)
   const origin = { deviceId: mentionContext?.deviceId, deviceName: currentDevice?.name }
-  const needsCli = !mentionContext?.isOrchesAssistant && currentDevice?.orches_cli_installed !== true
+  const block = mentionContext?.isOrchesAssistant ? undefined : cliBlock(currentDevice)
+  const needsCli = block !== undefined
+  const awaitingDevice = needsCli && (!mentionContext?.deviceId || (!currentDevice && !workbench?.devicesLoaded))
+  const mentionDisabled = awaitingDevice || (disabled && block !== "install")
   const form = useRef<HTMLFormElement>(null)
   const editorRef = useRef<MentionEditorHandle>(null)
   const commandListRef = useRef<HTMLDivElement>(null)
@@ -395,8 +399,15 @@ export const Composer = memo(function Composer({
 
   const mentionRequested = !menuOpen && !mentionDismissed && Boolean(workbench) && (atTrigger !== null || guideRequested)
   const mentionOpen = !disabled && !needsCli && mentionRequested
-  const showInstall = needsCli && mentionRequested
+  const showInstall = needsCli && !mentionDisabled && mentionRequested
+  const dismissGuide = useCallback(() => {
+    setGuideRequested(false)
+    setMentionDismissed(true)
+  }, [])
+  const composerRoot = useCliGuideDismiss(showInstall, dismissGuide)
   const requestMention = () => {
+    if (mentionDisabled) return
+    if (showInstall) return dismissGuide()
     setMenuClosed(true)
     setMenuForced(false)
     setMentionDismissed(false)
@@ -638,7 +649,7 @@ export const Composer = memo(function Composer({
   ])
 
   return (
-    <div className={cn("group/composer-dock relative", className)}>
+    <div ref={composerRoot} className={cn("group/composer-dock relative", className)}>
       {drafts && <DraftChips drafts={drafts} />}
       {above}
       <div className="relative z-10">
@@ -699,7 +710,7 @@ export const Composer = memo(function Composer({
             </div>
           </div>
         )}
-        {showInstall && <CliGuide mention device={currentDevice} />}
+        {showInstall && <CliGuide onDismiss={dismissGuide} device={currentDevice} />}
         <MentionPicker
           open={mentionOpen}
           query={atTrigger?.query ?? ""}
@@ -791,12 +802,8 @@ export const Composer = memo(function Composer({
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
               if (isImeComposing(e)) return
-              if (showInstall && (e.key === "Escape" || e.key === " ")) {
-                setMentionDismissed(true)
-                if (e.key === "Escape") {
-                  e.preventDefault()
-                  e.stopPropagation()
-                }
+              if (showInstall && e.key === " ") {
+                dismissGuide()
                 return
               }
               if (mentionOpen) {
@@ -913,9 +920,7 @@ export const Composer = memo(function Composer({
                         </DropdownMenuItem>
                       )}
                       {workbench && (
-                        <DropdownMenuItem
-                          onClick={requestMention}
-                        >
+                        <DropdownMenuItem disabled={mentionDisabled} onClick={requestMention}>
                           <AtSignIcon />
                           {t("composer.mentionAction")}
                         </DropdownMenuItem>
@@ -965,7 +970,7 @@ export const Composer = memo(function Composer({
               <div ref={rightFixedRef} className="flex shrink-0 items-center gap-0.5">
                 {workbench && (
                   <InputGroupButton type="button" size="icon-sm" variant="ghost"
-                    className="size-8 rounded-full text-muted-foreground" disabled={disabled && !needsCli}
+                    className="size-8 rounded-full text-muted-foreground" disabled={mentionDisabled} aria-expanded={showInstall || mentionOpen}
                     aria-label={t("composer.mentionAction")} onClick={requestMention}>
                     <AtSignIcon className="size-4" />
                   </InputGroupButton>

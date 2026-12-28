@@ -63,8 +63,8 @@ final class ComposerDraft {
         externalSyncRevision &+= 1
     }
 
-    func restore(fromEncoded raw: String) {
-        let decoded = ComposerMentions.decodeComposerDraft(raw)
+    func restore(fromEncoded raw: String, deviceID: String?, deviceName: String?) {
+        let decoded = ComposerMentions.decodeComposerDraft(raw, deviceId: deviceID, deviceName: deviceName)
         setSegments(decoded)
         activeAtTrigger = nil
         externalSyncRevision &+= 1
@@ -76,9 +76,9 @@ final class ComposerDraft {
         externalSyncRevision &+= 1
     }
 
-    func appendPrompt(_ raw: String) {
+    func appendPrompt(_ raw: String, deviceID: String, deviceName: String?) {
         guard !raw.isEmpty else { return }
-        setSegments(ComposerMentions.appendPromptToSegments(segments, raw))
+        setSegments(ComposerMentions.appendPromptToSegments(segments, raw, deviceId: deviceID, deviceName: deviceName))
         externalSyncRevision &+= 1
     }
 
@@ -324,7 +324,9 @@ final class ConversationModel {
         self.handle = workspace.kernel.conversationSync.openConversation(deviceID: deviceID, sessionID: sessionID, windowID: windowID)
         let restored = workspace.kernel.draftStore.load(for: ComposerDraftStore.sessionKey(deviceID: deviceID, sessionID: sessionID))
         if !restored.isEmpty {
-            self.draft.restore(fromEncoded: restored)
+            self.draft.restore(
+                fromEncoded: restored, deviceID: deviceID, deviceName: workspace.resolveDeviceDisplayName(deviceID: deviceID)
+            )
         }
     }
 
@@ -1089,7 +1091,9 @@ final class ConversationModel {
         }
         let restoredText = textChunks.joined(separator: "\n")
         if !restoredText.isEmpty {
-            draft.appendPrompt(restoredText)
+            draft.appendPrompt(
+                restoredText, deviceID: deviceID, deviceName: workspace.resolveDeviceDisplayName(deviceID: deviceID)
+            )
         }
         if !restoredAttachments.isEmpty {
             draft.attachments.append(contentsOf: restoredAttachments)

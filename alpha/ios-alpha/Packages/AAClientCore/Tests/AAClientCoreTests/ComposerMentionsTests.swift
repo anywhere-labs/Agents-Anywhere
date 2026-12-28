@@ -207,7 +207,11 @@ struct ComposerMentionsTests {
                 compiled, deviceId: ctx.currentDeviceId, deviceName: vec.context.current_device_name))
             #expect(ComposerMentions.compileComposerPrompt(parsed.segments, context: ctx) == compiled)
             #expect(parsed.displayText == vec.expected_display_text)
-            #expect(ComposerMentions.segmentsToDisplayText(ComposerMentions.decodeComposerDraft(compiled)) == vec.expected_display_text)
+            let draft = ComposerMentions.decodeComposerDraft(
+                compiled, deviceId: ctx.currentDeviceId, deviceName: vec.context.current_device_name)
+            #expect(draft == parsed.segments)
+            #expect(ComposerMentions.appendPromptToSegments(
+                [], compiled, deviceId: ctx.currentDeviceId, deviceName: vec.context.current_device_name) == draft)
         }
 
         for raw in vectors.non_matching_raw_inputs {
@@ -411,6 +415,19 @@ struct ComposerMentionsTests {
         #expect(elapsed < .milliseconds(150), "buildSections took \(elapsed)")
     }
 
+    @Test("Missing origin is never treated as a resource local to another device")
+    func missingOrigin() {
+        let prompt = ComposerMentions.compileComposerPrompt(
+            [.mention(Self.sampleFileLocal)], context: CompilePromptContext(currentDeviceId: "mac"))
+        let segments = ComposerMentions.decodeComposerDraft(prompt)
+        for assistant in [false, true] {
+            let wire = ComposerMentions.compileComposerPrompt(
+                segments, context: CompilePromptContext(currentDeviceId: "win", isOrchesAssistant: assistant))
+            #expect(!wire.contains("引用的本机资源"))
+            #expect(wire.contains(" device="))
+        }
+    }
+
     @Test("titleFromMessage and appendPromptToSegments resolve compiled <aa-refs> cleanly")
     func titleAndPromptAppendForCompiledMentions() {
         let compiled = ComposerMentions.compileComposerPrompt(
@@ -419,7 +436,11 @@ struct ComposerMentionsTests {
         )
         #expect(SessionTitles.titleFromMessage(compiled) == "请看 @修复自动更新 修改 @composer.tsx")
 
-        let appended = ComposerMentions.appendPromptToSegments([.text("补充：")], compiled)
+        let appended = ComposerMentions.appendPromptToSegments(
+            [.text("补充：")], compiled, deviceId: "mac", deviceName: "MacBook Pro")
+        #expect(appended[3] == .mention(Self.sampleFileLocal))
+        let draft = ComposerMentions.decodeComposerDraft(compiled, deviceId: "mac", deviceName: "MacBook Pro")
+        #expect(draft[3] == .mention(Self.sampleFileLocal))
         #expect(appended.count == 4)
         #expect(appended[0] == .text("补充：\n请看 "))
         guard case .mention(let restored) = appended[1] else { Issue.record("Missing session"); return }

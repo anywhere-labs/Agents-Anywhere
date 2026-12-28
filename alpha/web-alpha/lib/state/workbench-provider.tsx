@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from "react"
 
+import { cliReady } from "@/lib/orches/access"
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { threadMemory } from "@/components/conversation/virtual"
@@ -170,12 +171,25 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [stores, getServices, tunnelManager])
 
   // The renderer owns the authenticated Device tunnel. Never wait for it in the installer IPC.
-  useEffect(() => desktopBridge?.cli?.onChanged?.(({ deviceId, installed }) => {
-    const device = stores.topology.getSnapshot().devices.find((d) => d.id === deviceId && d.is_local)
-    if (!device) return
-    setOrchesCliInstalled(deviceId, installed)
-    void tunnelManager?.getOrchesSetupStatus(device).catch(() => undefined)
-  }), [desktopBridge, stores, tunnelManager, setOrchesCliInstalled])
+  useEffect(() => {
+    let generation = 0
+    const unsubscribe = desktopBridge?.cli?.onChanged?.(({ deviceId, installed }) => {
+      const device = stores.topology.getSnapshot().devices.find((d) => d.id === deviceId && d.is_local)
+      if (!device) return
+      const check = ++generation
+      setOrchesCliInstalled(deviceId, installed)
+      // An attached Connector may have inherited a different PATH than the desktop shell.
+      void tunnelManager?.getOrchesSetupStatus(device).then((status) => {
+        if (check === generation && stores.topology.getSnapshot().localDevice?.id === deviceId) {
+          setOrchesCliInstalled(deviceId, cliReady(status))
+        }
+      }).catch(() => undefined)
+    })
+    return () => {
+      generation++
+      unsubscribe?.()
+    }
+  }, [desktopBridge, stores, tunnelManager, setOrchesCliInstalled])
 
   const refreshDesktopState = useCallback(async () => {
     const svcs = await awaitServices()

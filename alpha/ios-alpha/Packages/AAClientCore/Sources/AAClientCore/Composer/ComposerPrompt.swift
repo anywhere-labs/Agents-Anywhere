@@ -61,8 +61,8 @@ extension ComposerMentions {
     }
 
     private static func localPath(_ m: ComposerMention, _ context: CompilePromptContext) -> Bool {
-        (m.kind == .file || m.kind == .project) && m.deviceEncrypted != true &&
-            (m.deviceId.isEmpty || m.deviceId == context.currentDeviceId)
+        !context.isOrchesAssistant && (m.kind == .file || m.kind == .project) &&
+            m.deviceEncrypted != true && !m.deviceId.isEmpty && m.deviceId == context.currentDeviceId
     }
 
     private static func hint(_ refs: [ComposerMention], _ context: CompilePromptContext) -> String {
