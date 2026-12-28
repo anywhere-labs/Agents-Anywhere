@@ -388,13 +388,13 @@ async function main(): Promise<void> {
       runWithAapErrors(() =>
         agentPlatform.getAddonStatus(agentId, { env: mergeWorkerEnv(env), settings }),
       ),
-    invokeAction: (agentId, actionId, input, env, settings, signal) =>
+    invokeAction: (agentId, actionId, input, env, settings, signal, expectedEpoch) =>
       runWithAapErrors(() =>
         agentPlatform.invokeAction(agentId, actionId, input, {
           env: mergeWorkerEnv(env),
           settings,
           ...(signal ? { signal } : {}),
-        }),
+        }, expectedEpoch),
       ),
     readUsage: (agentId, env, program, refresh) =>
       runWithAapErrors(() =>
@@ -408,10 +408,10 @@ async function main(): Promise<void> {
       runWithAapErrors(() => agentPlatform.inspectConfig(agentId, mergeWorkerEnv(env))),
     diffConfig: (agentId, input, env) =>
       runWithAapErrors(() => agentPlatform.diffConfig(agentId, input, mergeWorkerEnv(env))),
-    applyConfig: (agentId, input, env) =>
-      runWithAapErrors(() => agentPlatform.applyConfig(agentId, input, mergeWorkerEnv(env))),
-    restoreConfig: (agentId, env) =>
-      runWithAapErrors(() => agentPlatform.restoreConfig(agentId, mergeWorkerEnv(env))),
+    applyConfig: (agentId, input, env, expectedEpoch) =>
+      runWithAapErrors(() => agentPlatform.applyConfig(agentId, input, mergeWorkerEnv(env), expectedEpoch)),
+    restoreConfig: (agentId, env, expectedEpoch) =>
+      runWithAapErrors(() => agentPlatform.restoreConfig(agentId, mergeWorkerEnv(env), expectedEpoch)),
     listMcp: (agentId, scope, cwd, env) =>
       runWithAapErrors(() =>
         agentPlatform.listMcp(agentId, { env: mergeWorkerEnv(env), scope, ...(cwd ? { cwd } : {}) }),
@@ -424,21 +424,21 @@ async function main(): Promise<void> {
           ...(cwd ? { cwd } : {}),
         }),
       ),
-    applyMcp: (agentId, servers, scope, cwd, env) =>
+    applyMcp: (agentId, servers, scope, cwd, env, expectedEpoch) =>
       runWithAapErrors(() =>
         agentPlatform.applyMcp(agentId, servers, {
           env: mergeWorkerEnv(env),
           scope,
           ...(cwd ? { cwd } : {}),
-        }),
+        }, expectedEpoch),
       ),
-    removeMcp: (agentId, serverId, scope, cwd, env) =>
+    removeMcp: (agentId, serverId, scope, cwd, env, expectedEpoch) =>
       runWithAapErrors(() =>
         agentPlatform.removeMcp(agentId, serverId, {
           env: mergeWorkerEnv(env),
           scope,
           ...(cwd ? { cwd } : {}),
-        }),
+        }, expectedEpoch),
       ),
     aapUnary: async (agentId, method, params, signal) => {
       let handler;

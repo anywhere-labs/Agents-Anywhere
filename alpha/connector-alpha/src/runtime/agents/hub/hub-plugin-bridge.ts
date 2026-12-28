@@ -305,6 +305,7 @@ export class HubPluginBridge {
   async applyRuntimeSettings(
     agentId: string,
     settingsDelta: Record<string, unknown>,
+    hintsPatch?: RuntimeSessionHintsPatch,
   ): Promise<RuntimeSettingsResult> {
     const rt = this.runtimes.get(agentId);
     if (!rt || rt.process.status !== "running") {
@@ -313,7 +314,10 @@ export class HubPluginBridge {
     if (rt.backedByPluginBridge) {
       const bridge = this.getBridge();
       if (rt.activeRuntimeEpoch === null) throw new AapError("cancelled", "Agent runtime is no longer available");
-      return bridge.updateAgentRuntime({ agentId, expectedEpoch: rt.activeRuntimeEpoch, settings: settingsDelta });
+      return bridge.updateAgentRuntime({
+        agentId, expectedEpoch: rt.activeRuntimeEpoch, hintsPatch,
+        ...(Object.keys(settingsDelta).length ? { settings: settingsDelta } : {}),
+      });
     }
     // Non-bridge injected-factory test runtime fallback: apply live hooks & inspect schema.
     applyLegacyLiveSettingsToProcess(rt.process, settingsDelta);

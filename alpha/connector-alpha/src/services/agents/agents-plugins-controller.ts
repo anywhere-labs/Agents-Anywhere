@@ -156,9 +156,11 @@ export class AgentsPluginsController {
   private async runAction(agentId: string, actionId: string, input?: Record<string, unknown>, signal?: AbortSignal) {
     try {
       const bridge = this.getBridge();
+      const expectedEpoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
       const env = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
       const settings = this.hubAccess.effectivePluginSettings(agentId);
       const res = await bridge.invokeAction(agentId, actionId, {
+        expectedEpoch,
         ...(input ? { input } : {}),
         env,
         settings,

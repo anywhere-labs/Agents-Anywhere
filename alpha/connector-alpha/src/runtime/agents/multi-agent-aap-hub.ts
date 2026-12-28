@@ -639,8 +639,9 @@ export class MultiAgentAapHub implements AapHandler {
       const env = Object.fromEntries(Object.entries(this.effectiveAgentEnv(agentId))
         .filter((pair): pair is [string, string] => pair[1] !== undefined));
       const bridge = this.pluginBridge;
+      const expectedEpoch = this.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
       await bridge.ready;
-      const options = { cwd, env };
+      const options = { cwd, env, expectedEpoch };
       const ids = "servers" in operation
         ? (await bridge.diffMcp(agentId, operation.servers, scope, options))
             .filter((item) => item.action !== "unchanged").map((item) => item.serverId)
@@ -651,8 +652,8 @@ export class MultiAgentAapHub implements AapHandler {
       const activation = activationOf(result, "changed" in result && result.changed === 0 ? "unchanged" : "restart");
       // Diff is advisory. The write may discover drift, even when the preview was empty.
       // With no identifiable servers keep a scope-wide reason until the next restart.
-      const affected = ids.length || !("servers" in operation) ? ids : operation.servers.map(s => s.id);
-      const keys = (affected.length ? affected : [null]).map(id => JSON.stringify(["mcp", scope, cwd, id]));
+      const affected = ids.length || activation !== "restart" ? ids : [null];
+      const keys = affected.map(id => JSON.stringify(["mcp", scope, cwd, id]));
       const outcome = await this.onAgentSettingsChanged(agentId, { restartIfRunning, change: { keys, activation } });
       return { ...result, ...outcome };
     });

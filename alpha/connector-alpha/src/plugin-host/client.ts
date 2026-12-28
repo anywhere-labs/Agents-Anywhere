@@ -433,6 +433,7 @@ export class PluginRuntimeClient {
     actionId: string,
     opts: {
       input?: Record<string, unknown>;
+      expectedEpoch?: number | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
@@ -444,6 +445,7 @@ export class PluginRuntimeClient {
       {
         agent_id: agentId,
         action_id: actionId,
+        ...(opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : {}),
         ...(opts.input ? { input: opts.input } : {}),
         ...(opts.env ? { env: opts.env } : {}),
         ...(opts.settings ? { settings: opts.settings } : {}),
@@ -496,18 +498,21 @@ export class PluginRuntimeClient {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string> = {},
+    expectedEpoch?: number | null,
   ): Promise<AgentConfigApplyResult & ActivationResult> {
     const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult & ActivationResult }>(
       "apply_config",
-      { agent_id: agentId, input: input as unknown as Record<string, unknown>, env },
+      { agent_id: agentId, input, env, expected_epoch: expectedEpoch },
     );
     return res.payload;
   }
 
-  async restoreConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigRestoreResult & ActivationResult> {
+  async restoreConfig(
+    agentId: string, env: Record<string, string> = {}, expectedEpoch?: number | null,
+  ): Promise<AgentConfigRestoreResult & ActivationResult> {
     const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult & ActivationResult }>(
       "restore_config",
-      { agent_id: agentId, env },
+      { agent_id: agentId, env, expected_epoch: expectedEpoch },
     );
     return res.payload;
   }
@@ -553,7 +558,7 @@ export class PluginRuntimeClient {
     agentId: string,
     servers: readonly McpServerConfigEntry[],
     scope: McpScopeKind,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string; env?: Record<string, string>; expectedEpoch?: number | null } = {},
   ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
     const res = await this._call<
       Record<string, unknown>,
@@ -562,6 +567,7 @@ export class PluginRuntimeClient {
       "apply_mcp",
       {
         agent_id: agentId,
+        expected_epoch: opts.expectedEpoch,
         servers: servers as unknown as Record<string, unknown>[],
         scope,
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
@@ -575,13 +581,14 @@ export class PluginRuntimeClient {
     agentId: string,
     serverId: string,
     scope: McpScopeKind,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string; env?: Record<string, string>; expectedEpoch?: number | null } = {},
   ): Promise<{ ok: boolean } & ActivationResult> {
     const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } & ActivationResult }>(
       "remove_mcp",
       {
         agent_id: agentId,
         server_id: serverId,
+        expected_epoch: opts.expectedEpoch,
         scope,
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(opts.env ? { env: opts.env } : {}),

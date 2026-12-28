@@ -874,15 +874,18 @@ export class HubRuntimeCoordinator {
     if (options.settingsDelta) {
       const desired = this.catalogRegistry.effectivePluginSettings(agentId);
       const delta = state.changed(options.settingsDelta, desired);
-      if (Object.hasOwn(delta, "auto_title")) {
-        this.pushSessionHintsPatch(agentId, { autoTitleEnabled: this.catalogRegistry.effectiveAutoTitle(agentId) === true });
-      }
+      // Host-owned titles go through session hints, outside the plugin's batch result.
+      const manifest = this.catalogRegistry.manifestOf(agentId);
+      // Sync an explicit title preference even when reverting after a failed plugin hook.
+      const hints = manifest?.defaultAutoTitle !== undefined && Object.hasOwn(options.settingsDelta, "auto_title")
+        ? { autoTitleEnabled: desired.auto_title === true } : undefined;
+      if (hints) delete delta.auto_title;
       const keys = Object.keys(delta);
-      if (keys.length) {
+      if (keys.length || hints) {
         try {
-          const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta);
+          const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta, hints);
           if (rt.activation !== state || rt.process.status !== "running") return current();
-          state.settings(keys, desired, result, auto, this.catalogRegistry.manifestOf(agentId)?.settingsSchema);
+          if (keys.length) state.settings(keys, desired, result, auto, manifest?.settingsSchema);
         } catch {
           throw new AapError("internal", "Settings were saved but the running agent could not apply them. Retry the update.", {
             retryable: true, details: { reason: "settings_activation_failed" },

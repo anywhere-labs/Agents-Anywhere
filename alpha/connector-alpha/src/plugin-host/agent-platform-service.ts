@@ -419,11 +419,15 @@ export class AgentPlatformService extends Service {
     return this._live.has(this.resolveAgentId(agentId));
   }
 
-  private _requireEntry(rawId: string): RegisteredAgentEntry {
+  private _requireEntry(rawId: string, expectedEpoch?: number | null): RegisteredAgentEntry {
     const id = this.resolveAgentId(rawId);
     const entry = this._agents.get(id);
     if (!entry) {
       throw new AapError("not_found", `Unknown plugin agent "${rawId}"`);
+    }
+    // undefined is an unpinned legacy call. null explicitly targets a stopped agent.
+    if (expectedEpoch !== undefined && (this._live.get(id)?.runtimeEpoch ?? null) !== expectedEpoch) {
+      throw new AapError("cancelled", "Agent changed before write. Retry the update.", { retryable: true });
     }
     return entry;
   }
@@ -873,8 +877,9 @@ export class AgentPlatformService extends Service {
     actionId: string,
     input: Readonly<Record<string, unknown>>,
     ctx: { env: NodeJS.ProcessEnv; settings: Readonly<Record<string, unknown>>; signal?: AbortSignal },
+    expectedEpoch?: number | null,
   ): Promise<PluginActionResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const actions = entry.scope.get("actions");
     if (!actions) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" does not expose actions`);
@@ -921,7 +926,7 @@ export class AgentPlatformService extends Service {
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return configDriver.inspect({ env });
+    return this.runConfigDriver(entry, () => configDriver.inspect({ env }));
   }
 
   async diffConfig(
@@ -934,15 +939,16 @@ export class AgentPlatformService extends Service {
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return configDriver.diff(input, { env });
+    return this.runConfigDriver(entry, () => configDriver.diff(input, { env }));
   }
 
   async applyConfig(
     rawId: string,
     input: AgentConfigApplyInput,
     env: NodeJS.ProcessEnv,
+    expectedEpoch?: number | null,
   ): Promise<AgentConfigApplyResult & ActivationResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const configDriver = entry.scope.get("configDriver");
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
@@ -950,8 +956,8 @@ export class AgentPlatformService extends Service {
     return this.runConfigDriver(entry, () => configDriver.apply(input, { env }));
   }
 
-  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigRestoreResult & ActivationResult> {
-    const entry = this._requireEntry(rawId);
+  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv, expectedEpoch?: number | null): Promise<AgentConfigRestoreResult & ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const configDriver = entry.scope.get("configDriver");
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
@@ -988,8 +994,9 @@ export class AgentPlatformService extends Service {
     rawId: string,
     servers: readonly McpServerConfigEntry[],
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
+    expectedEpoch?: number | null,
   ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const mcpDriver = entry.scope.get("mcpDriver");
     if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
@@ -1001,8 +1008,9 @@ export class AgentPlatformService extends Service {
     rawId: string,
     serverId: string,
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
+    expectedEpoch?: number | null,
   ): Promise<{ ok: boolean } & ActivationResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const mcpDriver = entry.scope.get("mcpDriver");
     if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);

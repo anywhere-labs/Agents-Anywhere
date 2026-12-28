@@ -282,6 +282,7 @@ export interface PluginRuntimeHandlers {
     env: Record<string, string>,
     settings: Record<string, unknown>,
     signal?: AbortSignal,
+    expectedEpoch?: number | null,
   ) => Promise<PluginActionResult>;
   readonly readUsage: (
     agentId: string,
@@ -299,8 +300,11 @@ export interface PluginRuntimeHandlers {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string>,
+    expectedEpoch?: number | null,
   ) => Promise<AgentConfigApplyResult & ActivationResult>;
-  readonly restoreConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigRestoreResult & ActivationResult>;
+  readonly restoreConfig: (
+    agentId: string, env: Record<string, string>, expectedEpoch?: number | null,
+  ) => Promise<AgentConfigRestoreResult & ActivationResult>;
   readonly listMcp: (
     agentId: string,
     scope: McpScopeKind,
@@ -320,6 +324,7 @@ export interface PluginRuntimeHandlers {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
+    expectedEpoch?: number | null,
   ) => Promise<{ ok: boolean; changed: number } & ActivationResult>;
   readonly removeMcp: (
     agentId: string,
@@ -327,6 +332,7 @@ export interface PluginRuntimeHandlers {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
+    expectedEpoch?: number | null,
   ) => Promise<{ ok: boolean } & ActivationResult>;
   readonly aapUnary: (
     agentId: string,
@@ -825,6 +831,7 @@ export class PluginRuntimeService {
       input: z.record(z.string(), z.unknown()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -834,6 +841,7 @@ export class PluginRuntimeService {
     input: Record<string, unknown> | undefined,
     env: Record<string, string> | undefined,
     settings: Record<string, unknown> | undefined,
+    expected_epoch: number | null | undefined,
     ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     const res = await this._handlers.invokeAction(
@@ -843,6 +851,7 @@ export class PluginRuntimeService {
       env ?? {},
       settings ?? {},
       ctx.signal,
+      expected_epoch,
     );
     return { payload: res };
   }
@@ -914,6 +923,7 @@ export class PluginRuntimeService {
       agent_id: z.string().min(1),
       input: z.record(z.string(), z.unknown()),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -921,6 +931,7 @@ export class PluginRuntimeService {
     agent_id: string,
     input: Record<string, unknown>,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     return {
@@ -928,6 +939,7 @@ export class PluginRuntimeService {
         agent_id,
         input as unknown as AgentConfigApplyInput,
         env ?? {},
+        expected_epoch,
       ),
     };
   }
@@ -938,15 +950,17 @@ export class PluginRuntimeService {
     input: {
       agent_id: z.string().min(1),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
   async restore_config(
     agent_id: string,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
-    return { payload: await this._handlers.restoreConfig(agent_id, env ?? {}) };
+    return { payload: await this._handlers.restoreConfig(agent_id, env ?? {}, expected_epoch) };
   }
 
   @query({
@@ -1008,6 +1022,7 @@ export class PluginRuntimeService {
       scope: McpScopeSchema,
       cwd: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -1017,6 +1032,7 @@ export class PluginRuntimeService {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     return {
@@ -1026,6 +1042,7 @@ export class PluginRuntimeService {
         scope,
         cwd,
         env ?? {},
+        expected_epoch,
       ),
     };
   }
@@ -1039,6 +1056,7 @@ export class PluginRuntimeService {
       scope: McpScopeSchema,
       cwd: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -1048,9 +1066,10 @@ export class PluginRuntimeService {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
-    return { payload: await this._handlers.removeMcp(agent_id, server_id, scope, cwd, env ?? {}) };
+    return { payload: await this._handlers.removeMcp(agent_id, server_id, scope, cwd, env ?? {}, expected_epoch) };
   }
 
   @mutates({

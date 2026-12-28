@@ -16,7 +16,6 @@ import { AapError, type AapHandler } from "@anywhere-labs/aap";
 
 import { inheritedEnv } from "../common/child-env.js";
 import type {
-  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateResult,
   AgentLaunchMode,
@@ -44,10 +43,8 @@ import {
 } from "../plugins/index.js";
 import type {
   AgentConfigApplyInput,
-  AgentConfigApplyResult,
   AgentConfigDiffResult,
   AgentConfigInspection,
-  AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
 import type { AgentInstallMethod, AgentPlatform } from "../runtime/agents/agent-catalog.js";
 import type { StateDb } from "../storage/state-db.js";
@@ -168,6 +165,7 @@ export interface PluginRuntimeBridge {
     actionId: string,
     opts?: {
       input?: Record<string, unknown>;
+      expectedEpoch?: number | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
@@ -199,12 +197,8 @@ export interface PluginRuntimeBridge {
     input: AgentConfigApplyInput,
     env?: Record<string, string>,
   ): Promise<AgentConfigDiffResult>;
-  applyConfig(
-    agentId: string,
-    input: AgentConfigApplyInput,
-    env?: Record<string, string>,
-  ): Promise<AgentConfigApplyResult & ActivationResult>;
-  restoreConfig(agentId: string, env?: Record<string, string>): Promise<AgentConfigRestoreResult & ActivationResult>;
+  applyConfig: PluginRuntimeClient["applyConfig"];
+  restoreConfig: PluginRuntimeClient["restoreConfig"];
   listMcp: PluginRuntimeClient["listMcp"];
   diffMcp: PluginRuntimeClient["diffMcp"];
   applyMcp: PluginRuntimeClient["applyMcp"];
@@ -288,8 +282,8 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     prepareAgentUpdate: (agentId, opts) => client().prepareAgentUpdate(agentId, opts),
     inspectConfig: (agentId, env) => client().inspectConfig(agentId, env),
     diffConfig: (agentId, input, env) => client().diffConfig(agentId, input, env),
-    applyConfig: (agentId, input, env) => client().applyConfig(agentId, input, env),
-    restoreConfig: (agentId, env) => client().restoreConfig(agentId, env),
+    applyConfig: (...args) => client().applyConfig(...args),
+    restoreConfig: (...args) => client().restoreConfig(...args),
     listMcp: (...args) => client().listMcp(...args),
     diffMcp: (...args) => client().diffMcp(...args),
     applyMcp: (...args) => client().applyMcp(...args),
@@ -551,7 +545,7 @@ export function createInProcessPluginBridge(
         env: mergeEnv(opts.env),
         settings: opts.settings ?? {},
         ...(opts.signal ? { signal: opts.signal } : {}),
-      });
+      }, opts.expectedEpoch);
     },
     async readUsage(agentId, opts = {}) {
       const { ap } = await ensureReady();
@@ -624,13 +618,13 @@ export function createInProcessPluginBridge(
       const { ap } = await ensureReady();
       return ap.diffConfig(agentId, input, mergeEnv(env));
     },
-    async applyConfig(agentId, input, env) {
+    async applyConfig(agentId, input, env, expectedEpoch) {
       const { ap } = await ensureReady();
-      return ap.applyConfig(agentId, input, mergeEnv(env));
+      return ap.applyConfig(agentId, input, mergeEnv(env), expectedEpoch);
     },
-    async restoreConfig(agentId, env) {
+    async restoreConfig(agentId, env, expectedEpoch) {
       const { ap } = await ensureReady();
-      return ap.restoreConfig(agentId, mergeEnv(env));
+      return ap.restoreConfig(agentId, mergeEnv(env), expectedEpoch);
     },
     async listMcp(agentId, scope, opts = {}) {
       const { ap } = await ensureReady();
@@ -642,11 +636,11 @@ export function createInProcessPluginBridge(
     },
     async applyMcp(agentId, servers, scope, opts = {}) {
       const { ap } = await ensureReady();
-      return ap.applyMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+      return ap.applyMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) }, opts.expectedEpoch);
     },
     async removeMcp(agentId, serverId, scope, opts = {}) {
       const { ap } = await ensureReady();
-      return ap.removeMcp(agentId, serverId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+      return ap.removeMcp(agentId, serverId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) }, opts.expectedEpoch);
     },
     onAgentExit(listener) {
       exitListeners.add(listener);

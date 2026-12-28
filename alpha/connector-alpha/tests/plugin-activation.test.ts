@@ -7,6 +7,8 @@ import { Mesh, Router } from "meshcall";
 import { AgentsClient } from "../generated/clients/agents.js";
 import { ConnectorHost } from "../src/index.js";
 import { createRestartCheck } from "../src/runtime/agents/drivers/restart-check.js";
+import { AgentsProviderController } from "../src/services/agents/agents-provider-controller.js";
+import { AgentServiceHubAccessor } from "../src/services/agents/hub-accessor.js";
 import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
 
 test("ACP and Codex restart checks only revisit a known blocker until it clears", (t) => {
@@ -49,13 +51,12 @@ async function startHost(t: test.TestContext, dataDir: string) {
   return { host, agents: new AgentsClient(mesh, ready.local_tunnel.device_id) };
 }
 
-test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart during send or background work",
-  { timeout: 30000 }, async (t) => {
-    const dir = makeTempDir(t, "aa-activation-");
-    const pkg = path.join(dir, "plugins", "local");
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(path.join(pkg, "aa-plugin.json"), JSON.stringify({ id: "local", apiVersion: 1, entry: "index.mjs" }));
-    writeFileSync(path.join(pkg, "index.mjs"), `
+async function localPlugin(t: test.TestContext) {
+  const dir = makeTempDir(t, "aa-activation-");
+  const pkg = path.join(dir, "plugins", "local");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(path.join(pkg, "aa-plugin.json"), JSON.stringify({ id: "local", apiVersion: 1, entry: "index.mjs" }));
+  writeFileSync(path.join(pkg, "index.mjs"), `
       import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
       import { appendFileSync, existsSync, writeFileSync } from "node:fs";
       import { setTimeout as delay } from "node:timers/promises";
@@ -118,6 +119,22 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
           },
         },
         actions: { async invoke() { return { ok: true, restartRequired: true }; } },
+        configDriver: {
+          supportedFormats: ["openai-responses"],
+          async inspect() { return { agent_id: "local", mode: "unconfigured" }; },
+          async diff(input) {
+            if (input.api_key) throw Error(input.api_key);
+            return { agent_id: "local", would_change: true };
+          },
+          async apply({ default_model }) {
+            record("config-applied");
+            return { agent_id: "local", applied: true, activation: default_model };
+          },
+          async restore() {
+            record("config-restored");
+            return { agent_id: "local", restored: true, activation: "applied" };
+          },
+        },
         mcpDriver: {
           supportedTransports: ["stdio"], supportedScopes: ["user", "project"],
           async list() { return []; },
@@ -141,10 +158,16 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
           },
         },
       }));
-    `);
-    const { host, agents } = await startHost(t, dir);
-    const file = (name: string) => path.join(dir, name);
-    const count = (name: string) => existsSync(file(name)) ? readFileSync(file(name)).length : 0;
+  `);
+  const { host, agents } = await startHost(t, dir);
+  const file = (name: string) => path.join(dir, name);
+  const count = (name: string) => existsSync(file(name)) ? readFileSync(file(name)).length : 0;
+  return { host, agents, dir, file, count };
+}
+
+test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart during send or background work",
+  { timeout: 30000 }, async (t) => {
+    const { host, agents, file, count, dir } = await localPlugin(t);
     const update = (patch: Record<string, unknown>, auto = false) =>
       agents.update_settings("local", undefined, undefined, undefined, undefined, undefined, auto,
         undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch);
@@ -168,10 +191,6 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
     assert.equal((await update({ flag: null })).restart_required, false);
 
     const server = { id: "shared", transport: "stdio", enabled: true, command: "unused" } as const;
-    const drift = await host.hub.updateAgentMcp("local", { scope: "user" }, { servers: [{ ...server, id: "drift" }] });
-    assert.equal(drift.restart_required, true, "actual restart wins over empty diff");
-    await host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "drift" });
-    assert.equal(pending(), false);
     await assert.rejects(host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "throw" }),
       (err: Error) => !err.message.includes("private-mcp-error"));
     for (const scope of ["project", "user"] as const) {
@@ -236,6 +255,60 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
     assert.equal(pending(), false, "late result cannot tag the replacement");
   });
 
+test("plugin-only configuration and MCP writes are bound to the runtime that started the operation",
+  { timeout: 30000 }, async (t) => {
+    const { host, file, count } = await localPlugin(t);
+    const pending = () => host.hub.runtimeInfo("local").restart_required;
+    const server = { id: "shared", transport: "stdio", enabled: true, command: "unused" } as const;
+    await host.hub.enableAgent("local");
+    await host.hub.ensureStarted("local");
+    const drift = await host.hub.updateAgentMcp("local", { scope: "user" }, { servers: [{ ...server, id: "drift" }] });
+    assert.equal(drift.restart_required, true, "actual restart wins over empty diff");
+    await host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "drift" });
+    assert.equal(pending(), true, "a single remove cannot resolve an unattributed scope change");
+    await host.hub.restartAgent("local");
+    assert.equal(pending(), false);
+
+    const { hub, stateDb, cacheDb } = host;
+    const bridge = hub.pluginBridge;
+    const providers = new AgentsProviderController({
+      hub, stateDb, cacheDb, getBridge: () => bridge,
+      hubAccess: new AgentServiceHubAccessor({ hub, stateDb, platform: "linux" }),
+      invalidateUsage() {}, requireKnown() {},
+    });
+    // The plugin is the only config implementation. No host-side AgentConfigEngine.
+    assert.equal((await providers.listAgentConfigs(["local"])).configs[0]?.agent_id, "local");
+    assert.equal((await providers.inspectAgentConfig("local")).mode, "unconfigured");
+    assert.equal((await providers.diffAgentConfig("local", {})).would_change, true);
+    await assert.rejects(providers.diffAgentConfig("local", { api_key: "sensitive-preview" }), (error: Error) => {
+      assert.doesNotMatch(error.message + JSON.stringify(error), /sensitive-preview/);
+      return true;
+    });
+    const apply = (default_model: string) => providers.applyAgentConfig("local", { default_model }, false);
+    assert.equal((await apply("restart")).restart_required, true);
+    assert.equal((await apply("unchanged")).restart_required, true);
+    assert.equal((await apply("next-session")).restart_required, false);
+    assert.equal((await apply("restart")).restart_required, true);
+    assert.equal((await providers.restoreAgentConfig("local", false)).restart_required, false);
+
+    // Replace the runtime after preview but before the write arrives in the Worker.
+    const expectedEpoch = hub.runtimes.get("local")!.activeRuntimeEpoch!;
+    const preview = bridge.diffMcp.bind(bridge);
+    t.mock.method(bridge, "diffMcp", async (...args: Parameters<typeof preview>) => {
+      const result = await preview(...args);
+      await hub.restartAgent("local");
+      return result;
+    });
+    await assert.rejects(hub.updateAgentMcp("local", { scope: "user" }, { servers: [server] }), /changed before write/);
+    await assert.rejects(bridge.removeMcp("local", "shared", "user", { expectedEpoch }), /changed before write/);
+    await assert.rejects(bridge.applyConfig("local", {}, {}, expectedEpoch), /changed before write/);
+    await assert.rejects(bridge.restoreConfig("local", {}, null), /changed before write/);
+    await assert.rejects(bridge.invokeAction("local", "change", { expectedEpoch }), /changed before write/);
+    assert.equal(count("config-applied"), 4);
+    assert.equal(count("config-restored"), 1);
+    assert.equal(readFileSync(file("user.json"), "utf8"), "[]", "an obsolete request cannot write through a new handle");
+  });
+
 test("live Codex settings and provider apply, edit, no-op and restore through real controllers", { timeout: 30000 }, async (t) => {
   const dir = makeTempDir(t, "aa-activation-codex-");
   const { host, agents } = await startHost(t, dir);
@@ -256,7 +329,15 @@ test("live Codex settings and provider apply, edit, no-op and restore through re
   await host.hub.ensureStarted("codex");
   const toggle = (flag: boolean | null) => agents.update_settings("codex", undefined, undefined, undefined, undefined,
     undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, flag);
-  assert.equal((await toggle(true)).restart_required, true);
+  const updates = t.mock.method(host.hub.pluginBridge, "updateAgentRuntime");
+  const title = await agents.update_settings("codex", undefined, undefined, undefined, undefined, undefined,
+    false, undefined, undefined, false, undefined, undefined, undefined, true);
+  assert.equal(title.restart_required, true);
+  assert.equal(title.settings.auto_title, false);
+  const mixed = updates.mock.calls.map(call => call.arguments[0]).find(update => update.settings?.codex_desktop_bridge);
+  assert.deepEqual(mixed?.settings, { codex_desktop_bridge: true });
+  assert.equal(mixed?.hintsPatch?.autoTitleEnabled, false);
+  updates.mock.restore();
   assert.equal((await toggle(false)).restart_required, false);
   const url = "https://example.invalid/v1";
   const apply = () => agents.apply_agent_config("codex", undefined, "Test", url, "test-only", "openai-responses",

@@ -515,7 +515,6 @@ export class AgentsProviderController {
   }
 
   async listAgentConfigs(agentIds?: string[]) {
-    this.requireAgentConfigEngine();
     const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
     const installedById = new Map(scan.map((entry) => [entry.agent_id, entry.installed]));
     const targetIds =
@@ -538,7 +537,6 @@ export class AgentsProviderController {
   }
 
   async inspectAgentConfig(agentId: string) {
-    this.requireAgentConfigEngine();
     try {
       const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
       const scanEntry = scan.find((e) => e.agent_id === agentId);
@@ -588,7 +586,6 @@ export class AgentsProviderController {
   }
 
   async diffAgentConfig(agentId: string, applyInput: AgentConfigApplyInput) {
-    this.requireAgentConfigEngine();
     try {
       if (this.canRouteThroughPluginConfig(agentId)) {
         const bridge = this.getBridge();
@@ -604,15 +601,17 @@ export class AgentsProviderController {
   private async applyNative(agentId: string, input: AgentConfigApplyInput) {
     if (!this.canRouteThroughPluginConfig(agentId)) return this.requireAgentConfigEngine().apply(agentId, input);
     const bridge = this.getBridge();
+    const epoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
     await bridge.ready;
-    return bridge.applyConfig(agentId, input, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)));
+    return bridge.applyConfig(agentId, input, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)), epoch);
   }
 
   private async restoreNative(agentId: string) {
     if (!this.canRouteThroughPluginConfig(agentId)) return this.requireAgentConfigEngine().restore(agentId);
     const bridge = this.getBridge();
+    const epoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
     await bridge.ready;
-    return bridge.restoreConfig(agentId, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)));
+    return bridge.restoreConfig(agentId, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)), epoch);
   }
 
   async applyAgentConfig(
