@@ -1,0 +1,44 @@
+import type { Context } from "cordis";
+import type { AgentServices } from "./types.js";
+
+// One list for isolation and provisioning. Check the callable surface of untyped JS packages too.
+const requiredMethods = {
+  agentRuntime: ["probe", "createRuntime"],
+  ops: [],
+  auth: [],
+  configDriver: ["inspect", "diff", "apply", "restore"],
+  mcpDriver: ["list", "diff", "apply", "remove"],
+  usage: ["readUsage"],
+  actions: ["invoke"],
+  lifecycle: [],
+} as const satisfies { [K in keyof Required<AgentServices>]: readonly (keyof NonNullable<AgentServices[K]>)[] };
+
+const names = Object.keys(requiredMethods) as (keyof AgentServices)[];
+
+export function isolateAgentServices(parent: Context): Context {
+  return names.reduce((ctx, name) => ctx.isolate(name), parent);
+}
+
+export function provideAgentServices(scope: Context, services: AgentServices): () => Promise<void> {
+  const releases: Array<() => Promise<void>> = [];
+  const release = async () => {
+    await Promise.all(releases.map((dispose) => dispose()));
+  };
+  try {
+    for (const name of names) {
+      const service = services[name];
+      if (service === undefined && name !== "agentRuntime") continue;
+      for (const method of requiredMethods[name]) {
+        if (!service || typeof Reflect.get(service, method) !== "function") {
+          throw new Error(`Agent service ${name} requires ${method}()`);
+        }
+      }
+      releases.push(scope.provide(name, service));
+    }
+    return release;
+  } catch (error) {
+    // Cordis withdraws each binding synchronously before waiting for dependents.
+    void release();
+    throw error;
+  }
+}

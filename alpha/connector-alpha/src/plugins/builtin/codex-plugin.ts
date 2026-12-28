@@ -9,7 +9,6 @@
 
 import { execFile } from "node:child_process";
 
-import type { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 
@@ -17,7 +16,7 @@ import {
   defineAgentPlugin,
   PLUGIN_SDK_API_VERSION,
   type AgentHandle,
-  type AgentPluginDefinition,
+  type AgentServiceDefinition,
   type LocalizedString,
   type PluginActionDescriptor,
   type PluginAddonStatus,
@@ -42,10 +41,6 @@ import {
 import { createExitChannel } from "../../runtime/agents/drivers/registry.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
-import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
-import type { HostRuntimePluginService } from "../support/host-runtime-plugin.js";
-import type { PluginKvService } from "../support/plugin-kv-plugin.js";
-import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 import { BUILTIN_AGENT_ALIASES, CODEX_SETTINGS_SCHEMA } from "./static-skill-targets.js";
 
@@ -247,15 +242,10 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
     description: "Pre-installed native AAP plugin for OpenAI Codex CLI & Desktop Bridge",
   };
 
-  const plugin = defineAgentPlugin<void>(
-    "builtin-codex",
-    (ctx: Context): AgentPluginDefinition => {
-      const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
-      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
-      const pluginKv = (ctx as Context & { pluginKv: PluginKvService }).pluginKv;
-      const hostRuntime = (ctx as Context & { hostRuntime: HostRuntimePluginService }).hostRuntime;
-
-      const scopedKv = pluginKv.scope("builtin-codex");
+  const plugin = defineAgentPlugin(
+    manifest.id,
+    ({ configFs, updateUtils, pluginKv, hostRuntime }): AgentServiceDefinition => {
+      const scopedKv = pluginKv.scope(manifest.id);
       const bridgeManager = new CodexBridgeManager({
         kvStore: {
           getBackup: (key) => scopedKv.getJson<CodexBridgeConfigBackup>(key),
@@ -333,88 +323,85 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
           actions: CODEX_ACTIONS,
           capabilities: {
             supportsArgs: true,
-            supportsLogin: Boolean(catalogEntry.login?.length),
             supportsLogout: Boolean(catalogEntry.logout?.length),
-            supportsInstall: catalogEntry.install.length > 0,
-            supportsUpdate: updateUtils.supportsUpdateCheck("codex"),
-            supportsConfig: Boolean(configDriver),
-            supportsUsage: true,
           },
         },
-        async probe(probeCtx) {
-          const folders = [
-            ...(catalogEntry.folders ?? []),
-            ...managedToolsCatalogFolders(probeCtx.env),
-          ];
-          const explicitCmd = probeCtx.customCommand?.trim() || probeCtx.env.CODEX_PATH?.trim();
-          if (explicitCmd) {
-            const nodePlat: NodeJS.Platform =
-              probeCtx.platform === "windows"
-                ? "win32"
-                : probeCtx.platform === "macos"
-                  ? "darwin"
-                  : "linux";
-            const found = findProgram([explicitCmd], {
+        agentRuntime: {
+          async probe(probeCtx) {
+            const folders = [
+              ...(catalogEntry.folders ?? []),
+              ...managedToolsCatalogFolders(probeCtx.env),
+            ];
+            const explicitCmd = probeCtx.customCommand?.trim() || probeCtx.env.CODEX_PATH?.trim();
+            if (explicitCmd) {
+              const nodePlat: NodeJS.Platform =
+                probeCtx.platform === "windows"
+                  ? "win32"
+                  : probeCtx.platform === "macos"
+                    ? "darwin"
+                    : "linux";
+              const found = findProgram([explicitCmd], {
+                folders,
+                env: probeCtx.env,
+                platform: nodePlat,
+              });
+              if (!found) return { installed: false, program: null, version: null };
+              const version = await probeAgentVersion(found, probeCtx.env).catch(() => null);
+              return { installed: true, program: found, version };
+            }
+            const res = await defaultProbeBinary(catalogEntry.programs, {
               folders,
               env: probeCtx.env,
-              platform: nodePlat,
             });
-            if (!found) return { installed: false, program: null, version: null };
-            const version = await probeAgentVersion(found, probeCtx.env).catch(() => null);
-            return { installed: true, program: found, version };
-          }
-          const res = await defaultProbeBinary(catalogEntry.programs, {
-            folders,
-            env: probeCtx.env,
-          });
-          return {
-            installed: Boolean(res.path),
-            program: res.path ?? null,
-            version: res.version ?? null,
-          };
-        },
-        async createRuntime(launchCtx) {
-          const exit = createExitChannel();
-          const explicitCmd = launchCtx.command?.trim();
-          const codexExecutable =
-            launchCtx.env.CODEX_PATH?.trim() ||
-            (explicitCmd && explicitCmd !== "codex" ? explicitCmd : undefined);
-          const desktopBridgeEnabled = launchCtx.settings.codex_desktop_bridge === true;
-          const desktopOptions = desktopBridgeEnabled
-            ? {
-                endpoint: () => bridgeManager.readLiveEndpoint({ env: launchCtx.env }),
-                idleMs: 60_000,
-              }
-            : undefined;
+            return {
+              installed: Boolean(res.path),
+              program: res.path ?? null,
+              version: res.version ?? null,
+            };
+          },
+          async createRuntime(launchCtx) {
+            const exit = createExitChannel();
+            const explicitCmd = launchCtx.command?.trim();
+            const codexExecutable =
+              launchCtx.env.CODEX_PATH?.trim() ||
+              (explicitCmd && explicitCmd !== "codex" ? explicitCmd : undefined);
+            const desktopBridgeEnabled = launchCtx.settings.codex_desktop_bridge === true;
+            const desktopOptions = desktopBridgeEnabled
+              ? {
+                  endpoint: () => bridgeManager.readLiveEndpoint({ env: launchCtx.env }),
+                  idleMs: 60_000,
+                }
+              : undefined;
 
-          const adapter = await CodexAdapter.connect({
-            agentId: launchCtx.agentId,
-            agentTitle: launchCtx.title,
-            forkParent: (sessionId) => launchCtx.sessionHints?.getForkParent(sessionId),
-            hasInteractionReceipt: (sessionId, interactionId) =>
-              launchCtx.sessionHints?.hasInteractionReceipt(sessionId, interactionId) ?? false,
-            shouldAutoTitle: (sessionId) =>
-              launchCtx.sessionHints?.shouldAutoTitle(sessionId) ?? false,
-            ...(codexExecutable ? { codexExecutable } : {}),
-            ...(launchCtx.args.length > 0 ? { codexArgs: [...launchCtx.args] } : {}),
-            ...(desktopOptions ? { desktop: desktopOptions } : {}),
-            defaultCwd: launchCtx.defaultCwd,
-            env: launchCtx.env,
-            onStderr: launchCtx.onStderr,
-            onExit: exit.fire,
-          });
-          if (launchCtx.signal?.aborted) {
-            await adapter.close().catch(() => undefined);
-            throw new AapError("cancelled", `agent ${launchCtx.agentId} startup was cancelled`);
-          }
-          const handle: AgentHandle = {
-            handler: adapter,
-            protocolVersion: null,
-            close: () => adapter.close(),
-            onExit: exit.onExit,
-          };
-          handleBridgeFlag.set(handle, desktopBridgeEnabled);
-          return handle;
+            const adapter = await CodexAdapter.connect({
+              agentId: launchCtx.agentId,
+              agentTitle: launchCtx.title,
+              forkParent: (sessionId) => launchCtx.sessionHints?.getForkParent(sessionId),
+              hasInteractionReceipt: (sessionId, interactionId) =>
+                launchCtx.sessionHints?.hasInteractionReceipt(sessionId, interactionId) ?? false,
+              shouldAutoTitle: (sessionId) =>
+                launchCtx.sessionHints?.shouldAutoTitle(sessionId) ?? false,
+              ...(codexExecutable ? { codexExecutable } : {}),
+              ...(launchCtx.args.length > 0 ? { codexArgs: [...launchCtx.args] } : {}),
+              ...(desktopOptions ? { desktop: desktopOptions } : {}),
+              defaultCwd: launchCtx.defaultCwd,
+              env: launchCtx.env,
+              onStderr: launchCtx.onStderr,
+              onExit: exit.fire,
+            });
+            if (launchCtx.signal?.aborted) {
+              await adapter.close().catch(() => undefined);
+              throw new AapError("cancelled", `agent ${launchCtx.agentId} startup was cancelled`);
+            }
+            const handle: AgentHandle = {
+              handler: adapter,
+              protocolVersion: null,
+              close: () => adapter.close(),
+              onExit: exit.onExit,
+            };
+            handleBridgeFlag.set(handle, desktopBridgeEnabled);
+            return handle;
+          },
         },
         ops,
         auth,
@@ -494,11 +481,11 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
         lifecycle: {
           async onSettingsChanged(handle, nextSettings) {
             if (!Object.prototype.hasOwnProperty.call(nextSettings, "codex_desktop_bridge")) {
-              return { restartRequired: false };
+              return "unchanged";
             }
             const nextEnabled = nextSettings.codex_desktop_bridge === true;
             const prevEnabled = handleBridgeFlag.get(handle);
-            return { restartRequired: prevEnabled === undefined ? true : nextEnabled !== prevEnabled };
+            return nextEnabled === prevEnabled ? "unchanged" : "restart";
           },
         },
       };

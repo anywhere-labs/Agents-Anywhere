@@ -11,6 +11,10 @@ import { AapError } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
 
 import type {
+  AcpLaunchOptions,
+  AcpProbeSpec,
+  AcpRuntime,
+  AgentRuntimeService,
   AgentHandle,
   AgentProbeContext,
   AgentProbeResult,
@@ -32,29 +36,21 @@ function effectiveAcpFolders(
   return [...(folders ?? []), ...managedToolsCatalogFolders(env)];
 }
 
-export interface AcpProbeSpec {
-  readonly programs: readonly string[];
-  readonly serverPrograms?: readonly string[];
-  readonly folders?: readonly string[];
-}
+export type { AcpLaunchOptions, AcpProbeSpec } from "../../plugin-sdk/index.js";
 
-export interface AcpLaunchOptions {
-  readonly programs: readonly string[];
-  readonly serverPrograms?: readonly string[];
-  readonly folders?: readonly string[];
-  readonly defaultArgs?: readonly string[];
-  readonly adapter?: string;
-  readonly programEnv?: string;
-  readonly extraEnv?: Readonly<Record<string, string>>;
-  readonly acpPreferredVersion?: 1 | 2;
-}
-
-export class AcpRuntimePluginService extends Service {
+export class AcpRuntimePluginService extends Service implements AcpRuntime {
   static readonly name = "acpRuntime";
   static readonly inject = [] as const;
 
   constructor(ctx: Context) {
     super(ctx, "acpRuntime");
+  }
+
+  create(options: AcpLaunchOptions): AgentRuntimeService {
+    return {
+      probe: (ctx) => this.probe(options, ctx),
+      createRuntime: (ctx) => this.launch(ctx, options),
+    };
   }
 
   async probe(spec: AcpProbeSpec, ctx: AgentProbeContext): Promise<AgentProbeResult> {

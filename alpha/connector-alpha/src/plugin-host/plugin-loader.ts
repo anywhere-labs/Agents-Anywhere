@@ -159,8 +159,7 @@ export class PluginLoaderService extends Service {
     await this.discoverAndLoadAll();
     return async () => {
       for (const rec of this._records.values()) {
-        await rec.fiber?.dispose().catch(() => undefined);
-        rec.fiber = null;
+        await this._unmountRecord(rec);
       }
       this._records.clear();
     };
@@ -325,10 +324,7 @@ export class PluginLoaderService extends Service {
     }
     this._disabledSet.add(id);
     rec.enabled = false;
-    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
-    await rec.fiber?.dispose().catch(() => undefined);
-    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
-    rec.fiber = null;
+    await this._unmountRecord(rec);
     rec.status = "disabled";
     rec.error = null;
     return this._toSummary(rec);
@@ -347,10 +343,7 @@ export class PluginLoaderService extends Service {
         { retryable: false, details: { reason: "safe_mode_active", plugin_id: id } },
       );
     }
-    await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
-    await rec.fiber?.dispose().catch(() => undefined);
-    await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
-    rec.fiber = null;
+    await this._unmountRecord(rec);
     rec.reloadCounter += 1;
     rec.enabled = true;
     this._disabledSet.delete(id);
@@ -400,9 +393,7 @@ export class PluginLoaderService extends Service {
     if (removeId) {
       const existing = this._records.get(removeId);
       if (existing && existing.discovered.source === "user") {
-        await this.ctx.agentPlatform.stopAgentsForPlugin(removeId).catch(() => undefined);
-        await existing.fiber?.dispose().catch(() => undefined);
-        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        await this._unmountRecord(existing);
         this._records.delete(removeId);
         this._disabledSet.delete(removeId);
       }
@@ -474,9 +465,7 @@ export class PluginLoaderService extends Service {
     for (const [id, rec] of [...this._records.entries()]) {
       if (rec.discovered.source !== "user") continue;
       if (!discovered.has(id) && !scanErrors.has(id)) {
-        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
-        await rec.fiber?.dispose().catch(() => undefined);
-        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        await this._unmountRecord(rec);
         this._records.delete(id);
       }
     }
@@ -486,9 +475,7 @@ export class PluginLoaderService extends Service {
       const existing = this._records.get(id);
       if (existing && existing.discovered.source === "builtin") continue;
       if (existing?.fiber) {
-        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
-        await existing.fiber.dispose().catch(() => undefined);
-        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        await this._unmountRecord(existing);
       }
       this._records.set(id, errRec);
     }
@@ -508,9 +495,7 @@ export class PluginLoaderService extends Service {
 
       const nextCounter = existing ? existing.reloadCounter + 1 : 0;
       if (existing) {
-        await this.ctx.agentPlatform.stopAgentsForPlugin(id).catch(() => undefined);
-        await existing.fiber?.dispose().catch(() => undefined);
-        await this.ctx.agentPlatform.waitForPendingStops().catch(() => undefined);
+        await this._unmountRecord(existing);
       }
 
       const rec: LoadedPluginRecord = {
@@ -528,6 +513,12 @@ export class PluginLoaderService extends Service {
     }
 
     return this.listPlugins();
+  }
+
+  private async _unmountRecord(rec: LoadedPluginRecord): Promise<void> {
+    await this.ctx.agentPlatform.unregisterPluginAgents(rec.discovered.manifest.id);
+    await rec.fiber?.dispose();
+    rec.fiber = null;
   }
 
   private async _mountRecord(rec: LoadedPluginRecord): Promise<void> {
@@ -560,12 +551,13 @@ export class PluginLoaderService extends Service {
       const fiber = this.ctx.agentPlatform.withLoadingContext(manifest.id, compiledIcon, () =>
         this.ctx.use(pluginExport as unknown as Parameters<Context["use"]>[0]),
       );
-      await fiber;
       rec.fiber = fiber;
+      await fiber;
       rec.status = "loaded";
       rec.error = null;
     } catch (err) {
-      rec.fiber = null;
+      // A PENDING Cordis fiber would otherwise activate later, outside loader ownership.
+      await this._unmountRecord(rec);
       rec.status = "error";
       rec.error = err instanceof Error ? err.message : String(err);
     }

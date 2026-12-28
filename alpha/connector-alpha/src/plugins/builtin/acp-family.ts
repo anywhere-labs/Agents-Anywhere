@@ -6,20 +6,15 @@
  * lifecycle to a user-installed third-party ACP plugin.
  */
 
-import type { Context } from "cordis";
-
 import {
   defineAgentPlugin,
   PLUGIN_SDK_API_VERSION,
-  type AgentPluginDefinition,
+  type AgentServiceDefinition,
   type PluginPackageManifest,
   type PluginSkillTarget,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
 import { AGENT_CATALOG, type CatalogAgent } from "../../runtime/agents/agent-catalog.js";
-import type { AcpRuntimePluginService } from "../support/acp-runtime-plugin.js";
-import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
-import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 import { BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
 
@@ -95,12 +90,9 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
     description: `Pre-installed ACP plugin for ${catalogEntry.name}`,
   };
 
-  const plugin = defineAgentPlugin<void>(
+  const plugin = defineAgentPlugin(
     pluginId,
-    (ctx: Context): AgentPluginDefinition => {
-      const acp = (ctx as Context & { acpRuntime: AcpRuntimePluginService }).acpRuntime;
-      const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
-      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
+    ({ acpRuntime, configFs, updateUtils }): AgentServiceDefinition => {
       const configDriver = configFs.createConfigFacet(catalogEntry.id);
       const ops = updateUtils.createOpsFacet(catalogEntry);
       const auth = updateUtils.createAuthFacet(catalogEntry);
@@ -148,35 +140,14 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
           },
           capabilities: {
             supportsArgs: catalogEntry.supportsArgs ?? true,
-            supportsLogin: Boolean(catalogEntry.login?.length),
             supportsLogout: Boolean(catalogEntry.logout?.length),
-            supportsInstall: catalogEntry.install.length > 0,
-            supportsUpdate: updateUtils.supportsUpdateCheck(catalogEntry.id),
-            supportsConfig: Boolean(configDriver),
           },
         },
-        probe: (probeCtx) =>
-          acp.probe(
-            {
-              programs: catalogEntry.programs,
-              ...(catalogEntry.serverPrograms ? { serverPrograms: catalogEntry.serverPrograms } : {}),
-              ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
-            },
-            probeCtx,
-          ),
-        createRuntime: (launchCtx) =>
-          acp.launch(launchCtx, {
-            programs: catalogEntry.programs,
-            ...(catalogEntry.serverPrograms ? { serverPrograms: catalogEntry.serverPrograms } : {}),
-            ...(catalogEntry.folders ? { folders: catalogEntry.folders } : {}),
-            ...(catalogEntry.args ? { defaultArgs: catalogEntry.args } : {}),
-            ...(catalogEntry.adapter ? { adapter: catalogEntry.adapter } : {}),
-            ...(catalogEntry.programEnv ? { programEnv: catalogEntry.programEnv } : {}),
-            ...(catalogEntry.env ? { extraEnv: catalogEntry.env } : {}),
-            ...(catalogEntry.acpPreferredVersion !== undefined
-              ? { acpPreferredVersion: catalogEntry.acpPreferredVersion }
-              : {}),
-          }),
+        agentRuntime: acpRuntime.create({
+          ...catalogEntry,
+          defaultArgs: catalogEntry.args,
+          extraEnv: catalogEntry.env,
+        }),
         ops,
         auth,
         ...(configDriver ? { configDriver } : {}),

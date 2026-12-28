@@ -5,7 +5,7 @@ import test from "node:test";
 import { Context } from "cordis";
 
 import { AgentPlatformService, PluginLoaderService } from "../src/plugin-host/index.js";
-import type { AgentHandle, AgentPluginDefinition } from "../src/plugin-sdk/index.js";
+import { defineAgentPlugin, type AgentHandle, type AgentPluginDefinition } from "../src/plugin-sdk/index.js";
 import { createDeferred, flushTurns } from "./_helpers/test-helpers.js";
 
 const launch = { title: "Example", defaultCwd: os.tmpdir(), args: [], env: {}, settings: {} };
@@ -122,4 +122,52 @@ test("a throwing exit subscription closes the handle that failed startup", async
   await assert.rejects(host.startAgent("bad-exit", launch), /subscription failed/);
   assert.equal(host.isAgentRunning("bad-exit"), false);
   assert.equal(closes, 1);
+});
+
+test("each Agent binds its own runtime and optional services, including direct legacy registration", async (t) => {
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const host = await root.use(AgentPlatformService);
+  const scopes: Context[] = [];
+  const plugin = (id: string) => defineAgentPlugin(id, (ctx) => {
+    scopes.push(ctx);
+    const { manifest, createRuntime } = legacy(id);
+    return {
+      manifest,
+      agentRuntime: { async probe() { return { installed: true, program: id }; }, createRuntime },
+      usage: { async readUsage() { return { available: true, plan: id }; } },
+    };
+  });
+  const a = root.use(plugin("alpha"));
+  await a;
+  await root.use(plugin("beta"));
+  const removeLegacy = host.registerAgent(legacy("flat"));
+  const probe = (id: string) => host.probeAgent(id, { platform: "linux", env: {} });
+  assert.equal((await probe("flat-alias")).program, "flat");
+  assert.equal(root.get("agentRuntime"), undefined);
+  assert.equal(root.get("usage"), undefined);
+  assert.notEqual(scopes[0]!.get("agentRuntime"), scopes[1]!.get("agentRuntime"));
+  assert.equal((await host.readUsage("alpha", { env: {} })).plan, "alpha");
+  // Rebinding in Cordis must change the real dispatch path, even after registration.
+  scopes[0]!.set("agentRuntime", legacy("override"));
+  scopes[0]!.set("usage", { async readUsage() { return { available: true, plan: "live" }; } });
+  assert.equal((await probe("alpha")).program, "override");
+  assert.equal((await host.readUsage("alpha", { env: {} })).plan, "live");
+  assert.equal((await probe("beta")).program, "beta");
+  await a.dispose();
+  assert.equal(scopes[0]!.get("usage"), undefined);
+  assert.equal(scopes[0]!.get("agentRuntime"), undefined);
+  assert.equal(host.hasAgent("alpha-alias"), false);
+  assert.equal((await host.readUsage("beta", { env: {} })).plan, "beta");
+  await removeLegacy();
+});
+
+test("a malformed JS service rolls back earlier provisions", async (t) => {
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const host = await root.use(AgentPlatformService);
+  assert.throws(() => host.registerAgent({ ...legacy("invalid"), usage: {} as never }), /readUsage/);
+  assert.equal(host.hasAgent("invalid"), false);
+  const remove = host.registerAgent(legacy("invalid"));
+  await remove();
 });
