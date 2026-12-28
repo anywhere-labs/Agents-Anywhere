@@ -65,6 +65,7 @@ import { PluginLoaderService, type BuiltinPluginPackage } from "./plugin-loader.
 import type {
   CustomAgentLaunchSpec,
   PluginAgentExitedEvent,
+  RuntimeSettingsResult,
   PluginSummary,
 } from "./schemas.js";
 import type { PluginHostSnapshot } from "./supervisor.js";
@@ -153,7 +154,7 @@ export interface PluginRuntimeBridge {
     agentId: string;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }): Promise<{ restartRequired: boolean } & ActivationResult>;
+  }): Promise<RuntimeSettingsResult>;
   canRestartAgent(agentId: string, runtimeEpoch: number): Promise<boolean>;
   stopAgent(agentId: string, opts?: { expectedEpoch?: number }): Promise<void>;
   createRemoteAapHandler(agentId: string, options?: RemoteAapHandlerOptions): AapHandler;
@@ -268,7 +269,11 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     },
     async updateAgentRuntime(params) {
       const res = await client().updateAgentRuntime(params);
-      return { restartRequired: res.restart_required, ...(res.activation ? { activation: res.activation } : {}) };
+      return {
+        restartRequired: res.restart_required,
+        ...(res.activation ? { activation: res.activation } : {}),
+        ...(res.activation_by_key ? { activationByKey: res.activation_by_key } : {}),
+      };
     },
     canRestartAgent: (id, epoch) => client().canRestartAgent(id, epoch),
     stopAgent: (agentId, opts) => client().stopAgent(agentId, opts),

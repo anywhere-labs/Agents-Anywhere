@@ -585,6 +585,20 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   const replyText = assistantItem.parts.find((p) => p.type === "text")?.text ?? "";
   assert.equal(replyText, "Hola: ping from hub [verbose]", "live hot-updated settings must shape Echo reply");
 
+  // A hot key in a mixed patch must keep working when only the cold override is cleared.
+  const changeEcho = (patch: Record<string, unknown>) => agents.update_settings(
+    "starter-echo", undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch,
+  );
+  assert.equal((await changeEcho({ channel_tier: null, greeting_prefix: null })).restart_required, false);
+  assert.equal((await changeEcho({ channel_tier: "canary", verbose_mode: null })).restart_required, true);
+  assert.equal((await changeEcho({ channel_tier: null })).restart_required, false);
+  await host.hub.send({
+    session_id: starterSid, client_msg_id: "msg-starter-reset", parts: [{ type: "text", text: "again" }],
+  }, {});
+  const resetReply = await host.hub.getSnapshot({ session_id: starterSid }, {});
+  assert.match(JSON.stringify(resetReply.turns.at(-1)), /"Hello: again"/);
+
   const renamed = await host.hub.renameSession({ session_id: starterSid, title: "Renamed Starter Chat" }, {});
   assert.equal(renamed.session.title, "Renamed Starter Chat");
   const listedSessions = await host.hub.getSessions({ agent: "starter-echo" }, {});

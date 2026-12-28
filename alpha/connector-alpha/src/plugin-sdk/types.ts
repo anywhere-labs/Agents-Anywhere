@@ -447,10 +447,14 @@ export interface AgentLifecycleFacet {
     defaultMs: number,
     ctx: { env: NodeJS.ProcessEnv; args?: readonly string[] },
   ) => Promise<number> | number;
+  /**
+   * Receives only changed keys. null deletes the override. Return one activation
+   * for a uniform patch or an entry for each key when effects differ.
+   */
   readonly onSettingsChanged?: (
     handle: AgentHandle,
-    nextSettings: Readonly<Record<string, unknown>>,
-  ) => Promise<Activation | { restartRequired?: boolean } | void>;
+    patch: Readonly<Record<string, unknown>>,
+  ) => Promise<Activation | { activationByKey: Readonly<Record<string, Activation>> } | { restartRequired?: boolean } | void>;
 }
 
 export interface AgentRuntimeService {

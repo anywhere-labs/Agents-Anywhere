@@ -52,7 +52,7 @@ import { isolateAgentServices, provideAgentServices } from "../plugin-sdk/agent-
 import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
 import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
 import type { AcpRuntimePluginService } from "../plugins/support/acp-runtime-plugin.js";
-import type { CustomAgentLaunchSpec, PluginAgentExitedEvent } from "./schemas.js";
+import type { CustomAgentLaunchSpec, PluginAgentExitedEvent, RuntimeSettingsResult } from "./schemas.js";
 
 /**
  * Synchronous in-memory mirror of per-agent session hints pushed from Connector Core.
@@ -700,7 +700,7 @@ export class AgentPlatformService extends Service {
       readonly settings?: Readonly<Record<string, unknown>>;
       readonly hintsPatch?: RuntimeSessionHintsPatch;
     },
-  ): Promise<{ restartRequired: boolean } & ActivationResult> {
+  ): Promise<RuntimeSettingsResult> {
     const resolvedId = this.resolveAgentId(rawId);
     const entry = this._agents.get(resolvedId);
     const id = entry ? entry.normalizedManifest.id : rawId.trim();
@@ -715,7 +715,13 @@ export class AgentPlatformService extends Service {
     if (update.settings !== undefined && entry) {
       const lifecycle = entry.scope.get("lifecycle");
       if (lifecycle?.onSettingsChanged) {
-        const res = await lifecycle.onSettingsChanged(live.handle, update.settings);
+        let res;
+        try {
+          res = await lifecycle.onSettingsChanged(live.handle, update.settings);
+        } catch {
+          // A plugin error can include the complete settings patch, including write-only secrets.
+          throw new AapError("internal", "Plugin settings update failed", { retryable: true });
+        }
         if (this._live.get(id) !== live) {
           throw new AapError("cancelled", `Plugin agent "${id}" changed during update`);
         }
@@ -725,6 +731,17 @@ export class AgentPlatformService extends Service {
         }
         if (res && "ok" in res && res.ok === false) {
           throw new AapError("internal", "Plugin rejected settings update");
+        }
+        if (res && "activationByKey" in res) {
+          const keys = Object.keys(update.settings);
+          const byKey = res.activationByKey;
+          if (!byKey || keys.some(key => !Object.hasOwn(byKey, key) || !ACTIVATIONS.includes(byKey[key]!))) {
+            throw new AapError("internal", "Missing or invalid per-setting activation");
+          }
+          return {
+            activationByKey: Object.fromEntries(keys.map(key => [key, byKey[key]!])),
+            restartRequired: keys.some(key => byKey[key] === "restart"),
+          };
         }
         restartRequired = Boolean(res?.restartRequired);
       } else {

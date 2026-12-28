@@ -625,7 +625,7 @@ export class AgentsSettingsController {
             restartIfRunning: restart_if_running === true,
             ...(hasSettingsDelta ? { settingsDelta: runtimeSettingsDelta } : {}),
           })
-        : { restart_required: false, restarted: false };
+        : { restart_required: this.hub.runtimeInfo(agent_id).restart_required, restarted: false };
 
       if (runtimeChanged || name !== undefined || normalizedScratchDirs !== undefined) {
         this.hub.notifyAgentChanged(agent_id);

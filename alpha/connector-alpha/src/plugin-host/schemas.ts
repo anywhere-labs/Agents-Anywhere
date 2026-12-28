@@ -5,7 +5,7 @@
 
 import { z } from "meshcall";
 
-import { ACTIVATIONS } from "../plugin-sdk/index.js";
+import { ACTIVATIONS, type ActivationResult, type Activation } from "../plugin-sdk/index.js";
 import { AAP_STREAM_METHODS, AAP_UNARY_METHODS } from "./aap-proxy.js";
 
 export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
@@ -90,8 +90,16 @@ export const PluginUpdateAgentRuntimeOutputSchema = z
   .object({
     restart_required: z.boolean(),
     activation: z.enum(ACTIVATIONS).optional(),
+    activation_by_key: z.record(z.string(), z.enum(ACTIVATIONS)).optional(),
   })
   .meta({ id: "PluginUpdateAgentRuntimeOutput" });
+
+export type PluginUpdateAgentRuntimeOutput = z.infer<typeof PluginUpdateAgentRuntimeOutputSchema>;
+
+export interface RuntimeSettingsResult extends ActivationResult {
+  readonly restartRequired: boolean;
+  readonly activationByKey?: Readonly<Record<string, Activation>>;
+}
 
 export const PluginStartupTimeoutOutputSchema = z
   .object({

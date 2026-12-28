@@ -21,10 +21,9 @@ import {
   type DetectedSystemProxy,
 } from "../../../common/network-proxy.js";
 import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
-import type { PluginAgentExitedEvent } from "../../../plugin-host/schemas.js";
+import type { PluginAgentExitedEvent, RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
 import type { PluginHostSnapshot } from "../../../plugin-host/supervisor.js";
 import type {
-  ActivationResult,
   RuntimeSessionHintsPatch,
   RuntimeSessionHintsSnapshot,
 } from "../../../plugin-sdk/index.js";
@@ -306,7 +305,7 @@ export class HubPluginBridge {
   async applyRuntimeSettings(
     agentId: string,
     settingsDelta: Record<string, unknown>,
-  ): Promise<{ restartRequired: boolean } & ActivationResult> {
+  ): Promise<RuntimeSettingsResult> {
     const rt = this.runtimes.get(agentId);
     if (!rt || rt.process.status !== "running") {
       return { restartRequired: false };

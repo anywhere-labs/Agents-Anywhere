@@ -47,6 +47,7 @@ import type {
   CustomAgentLaunchSpec,
   PluginRuntimeHealthOutput,
   PluginStartAgentOutput,
+  PluginUpdateAgentRuntimeOutput,
   PluginSummary,
 } from "./schemas.js";
 
@@ -376,8 +377,8 @@ export class PluginRuntimeClient {
       hintsPatch?: RuntimeSessionHintsPatch;
     },
     timeoutMs = 15_000,
-  ): Promise<{ restart_required: boolean } & ActivationResult> {
-    return this._call<Record<string, unknown>, { restart_required: boolean } & ActivationResult>(
+  ): Promise<PluginUpdateAgentRuntimeOutput> {
+    return this._call<Record<string, unknown>, PluginUpdateAgentRuntimeOutput>(
       "update_agent_runtime",
       {
         agent_id: params.agentId,

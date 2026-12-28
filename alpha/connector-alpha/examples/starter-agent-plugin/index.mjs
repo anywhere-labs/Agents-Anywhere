@@ -553,18 +553,17 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
       },
     },
     lifecycle: {
-      onSettingsChanged: async (handle, nextSettings) => {
+      onSettingsChanged: async (handle, patch) => {
+        // A missing key means "leave it alone". null restores the declared default.
         const state = handle._starterState;
-        if (state && typeof nextSettings.greeting_prefix === "string") {
-          state.prefix = nextSettings.greeting_prefix;
+        if ("greeting_prefix" in patch) state.prefix = patch.greeting_prefix ?? "Hello";
+        if ("verbose_mode" in patch) state.verbose = patch.verbose_mode ?? false;
+        // A uniform update can simply return "applied". This batch can mix hot and cold keys.
+        const activationByKey = {};
+        for (const key of Object.keys(patch)) {
+          activationByKey[key] = key === "channel_tier" ? "restart" : "applied";
         }
-        if (state && typeof nextSettings.verbose_mode === "boolean") {
-          state.verbose = nextSettings.verbose_mode;
-        }
-        if (Object.prototype.hasOwnProperty.call(nextSettings, "channel_tier")) {
-          return { restartRequired: true };
-        }
-        return { restartRequired: false };
+        return { activationByKey };
       },
     },
   };

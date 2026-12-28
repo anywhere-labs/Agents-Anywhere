@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { AapError } from "@anywhere-labs/aap";
 import { ACTIVATIONS, type Activation, type ActivationResult } from "../../../plugin-sdk/index.js";
+import type { RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
+import type { PluginSettingField } from "../../../plugin-sdk/index.js";
 import type { AgentRuntime } from "./hub-types.js";
 
 export interface AgentChange {
@@ -44,16 +46,27 @@ export class RuntimeActivation {
       digest(desired[key]) !== (this.saved.get(key) ?? digest(null))));
   }
 
-  settings(keys: string[], desired: Record<string, unknown>, result: ActivationResult & { restartRequired: boolean }, auto: boolean) {
+  settings(
+    keys: string[], desired: Record<string, unknown>, result: RuntimeSettingsResult,
+    auto: boolean, schema: readonly PluginSettingField[] = [],
+  ) {
+    // API v1 gives one flag for a batch. Attribute it to the cold keys if present,
+    // while honoring a hook that requests a restart for an otherwise hot-only patch.
+    const hot = new Set(schema.filter(field => field.restartRequired === false).map(field => field.key));
+    const hasCold = keys.some(key => !hot.has(key));
     for (const key of keys) {
+      const activation = result.activationByKey?.[key] ?? result.activation;
+      const restart = activation === undefined
+        ? result.restartRequired && (!hasCold || !hot.has(key))
+        : activation === "restart";
       const value = digest(desired[key]);
       const source = "setting:" + key;
       const reverted = value === (this.running.get(key) ?? digest(null));
       this.saved.set(key, value);
-      if (result.activation === "applied") this.running.set(key, value);
-      if (result.activation === "applied" || result.activation === "next-session" || reverted) {
+      if (activation === "applied") this.running.set(key, value);
+      if (activation === "applied" || activation === "next-session" || reverted) {
         this.pending.delete(source);
-      } else if (result.restartRequired) {
+      } else if (restart) {
         this.pending.set(source, auto);
       }
     }

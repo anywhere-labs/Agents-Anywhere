@@ -870,7 +870,7 @@ export class HubRuntimeCoordinator {
         try {
           const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta);
           if (rt.activation !== state || rt.process.status !== "running") return current();
-          state.settings(keys, desired, result, auto);
+          state.settings(keys, desired, result, auto, this.catalogRegistry.manifestOf(agentId)?.settingsSchema);
         } catch {
           throw new AapError("internal", "Settings were saved but the running agent could not apply them. Retry the update.", {
             retryable: true, details: { reason: "settings_activation_failed" },

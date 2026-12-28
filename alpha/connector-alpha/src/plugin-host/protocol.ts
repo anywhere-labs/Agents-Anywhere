@@ -69,6 +69,8 @@ import {
   PluginStartupTimeoutOutputSchema,
   PluginSummarySchema,
   PluginUpdateAgentRuntimeOutputSchema,
+  type PluginUpdateAgentRuntimeOutput,
+  type RuntimeSettingsResult,
   RuntimeSessionHintsPatchSchema,
   RuntimeSessionHintsSnapshotSchema,
   type CustomAgentLaunchSpec,
@@ -264,7 +266,7 @@ export interface PluginRuntimeHandlers {
     agentId: string;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }) => Promise<{ restartRequired: boolean } & ActivationResult>;
+  }) => Promise<RuntimeSettingsResult>;
   readonly canRestartAgent?: (agentId: string, runtimeEpoch: number) => Promise<boolean>;
   readonly stopAgent: (agentId: string, expectedEpoch?: number) => Promise<void>;
   readonly getAddonStatus: (
@@ -753,13 +755,17 @@ export class PluginRuntimeService {
     settings: Record<string, unknown> | undefined,
     hints_patch: RuntimeSessionHintsPatch | undefined,
     _ctx: RpcContext,
-  ): Promise<{ restart_required: boolean } & ActivationResult> {
+  ): Promise<PluginUpdateAgentRuntimeOutput> {
     const res = await this._handlers.updateAgentRuntime({
       agentId: agent_id,
       ...(settings !== undefined ? { settings } : {}),
       ...(hints_patch !== undefined ? { hintsPatch: hints_patch } : {}),
     });
-    return { restart_required: res.restartRequired, ...(res.activation ? { activation: res.activation } : {}) };
+    return {
+      restart_required: res.restartRequired,
+      ...(res.activation ? { activation: res.activation } : {}),
+      ...(res.activationByKey ? { activation_by_key: res.activationByKey } : {}),
+    };
   }
 
   @query({
