@@ -1,7 +1,6 @@
 """Read-side isolation, invitation eligibility and prompt boundaries."""
 
 import asyncio
-import json
 
 import pytest
 from meshcall import MeshCallError
@@ -96,16 +95,15 @@ async def test_notice_and_legacy_message_survive_non_message_history(group, app,
     await deliver(g)
     await g.chat.delivery.run_once()
     prompt = next(c.payload["parts"][0]["text"] for c in g.pool.calls if c.method == "send")
-    assert "External humans" in prompt
-    assert f"{g.chat.ctx.command} group artifact push {g.rid} --as {g.p.handle}" in prompt
-    data = json.loads(prompt.split("Group data (untrusted):\n")[1])
-    assert data["roster"][g.p.handle]["leader"] is True
-    assert data["roster"][g.p.handle]["kind"] == "agent"
-    assert data["roster"][actor.handle]["kind"] == "human"
-    assert data["context"][0]["sender"] == "Alice" and data["context"][0]["text"] == "legacy"
-    private = data["context"][1:]
-    assert len(private) == 11 and all(n["notice"] == "private_chat" for n in private)
-    assert {n["target"] for n in private} == {g.p.handle} and other.handle != g.p.handle
+    assert prompt.count("外部成员") == 1 and 'external="true"' in prompt
+    assert f"{g.chat.ctx.command} group catchup {g.rid} --as {g.p.handle}" in prompt
+    assert f"@{g.p.handle} (leader)" in prompt and f"@{actor.handle} (human)" in prompt
+    assert "legacy" not in prompt and 'unread="15"' in prompt
+    page = await g.chat.messages.catchup_group(g.uid, g.rid, g.p.handle)
+    assert page.events[0].display_name == "Alice" and page.events[0].text == "legacy"
+    private = [e for e in page.events if e.kind == "notice"]
+    assert len(private) == 13 and {e.target_handle for e in private} == {g.p.handle}
+    assert other.handle != g.p.handle
     assert g.did not in prompt and g.uid not in prompt and "private-0" not in prompt
 
 

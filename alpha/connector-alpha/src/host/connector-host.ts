@@ -619,6 +619,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
         if (this.options.enablePresence !== false) {
           this.#ctx.use(PresencePlugin, {
+            channel: this.channel,
             connectorVersion: this.connectorVersion,
             stateDb,
             hub: this.#hubService.hub,

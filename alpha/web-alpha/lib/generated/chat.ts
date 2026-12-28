@@ -367,6 +367,48 @@ export type ListEventsResponse = {
   has_more?: boolean
 }
 
+export type ChatRpcServiceCatchupGroupRequest = {
+  room_id: string
+  as_handle: string
+  limit?: number
+}
+
+export type CatchupEvent = {
+  seq: number
+  kind: "message" | "notice"
+  handle?: string | null
+  display_name?: string | null
+  text?: string | null
+  target_handle?: string | null
+  artifact_id?: string | null
+  reply_to_seq?: number | null
+}
+
+export type CatchupMember = {
+  handle: string
+  display_name: string
+  kind: "human" | "agent" | "system"
+  leader?: boolean
+}
+
+export type PendingReply = {
+  delivery_id: string
+  event_seq: number
+}
+
+export type CatchupResponse = {
+  room_id: string
+  title: string
+  as_handle: string
+  after_seq: number
+  read_seq: number
+  has_more: boolean
+  events: Array<CatchupEvent>
+  members?: Array<CatchupMember> | null
+  artifacts: Array<Artifact>
+  pending_deliveries: Array<PendingReply>
+}
+
 export type AgentSessionRef = {
   device_id: string
   session_id: string
@@ -662,6 +704,7 @@ export interface ChatCalls {
   list_rooms: [ChatRpcServiceListRoomsRequest, ListRoomsResponse]
   get_room: [ChatRpcServiceGetRoomRequest, RoomDetailResponse]
   list_events: [ChatRpcServiceListEventsRequest, ListEventsResponse]
+  catchup_group: [ChatRpcServiceCatchupGroupRequest, CatchupResponse]
   create_room: [ChatRpcServiceCreateRoomRequest, RoomDetailResponse]
   update_room: [ChatRpcServiceUpdateRoomRequest, RoomResponse]
   update_orchestration: [ChatRpcServiceUpdateOrchestrationRequest, RoomResponse]

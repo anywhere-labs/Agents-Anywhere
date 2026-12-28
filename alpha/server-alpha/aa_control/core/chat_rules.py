@@ -37,6 +37,7 @@ class Member(BaseModel):
     activity_updated_at: str | None = None
     activity_revision: int | None = None
     activity_detail: str | None = None
+    last_artifact_id: str | None = None
     last_delivered_seq: int = 0
     last_roster_version: int = 0
     aap_epoch: str | None = None

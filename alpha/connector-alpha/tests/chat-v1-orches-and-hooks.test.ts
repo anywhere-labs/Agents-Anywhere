@@ -433,9 +433,22 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
       ok({ artifacts: [{ artifact_id: "art_123", title: "Build", kind: "drive_file", size_bytes: 42 }], next_cursor: "art_123" });
       return;
     }
+    if (name === "catchup_group") {
+      ok({
+        room_id: room1Id, title: "Release War Room", as_handle: "coder", after_seq: 9, read_seq: 11, has_more: true,
+        members: [{ handle: "coder", kind: "agent", display_name: "前端", leader: true }],
+        events: [
+          { seq: 10, kind: "message", handle: "alice", display_name: "Alice", text: "Please review" },
+          { seq: 11, kind: "notice", display_name: "Alice", target_handle: "coder" },
+        ],
+        artifacts: [{ kind: "github_pr", title: "Build PR", url: "https://github.com/a/b/pull/9" }],
+        pending_deliveries: [{ delivery_id: "dlv_123", event_seq: 10 }],
+      });
+      return;
+    }
     if (name === "post_group_message") {
       ok({
-        event: { id: "ev_99", seq: 14, kind: "message" },
+        event: { id: "ev_99", room_id: args.room_id ?? room1Id, seq: 14, kind: "message" },
         deliveries: [{ id: "dlv_99", target_participant_id: "pt_reviewer", status: "queued" }],
         deduplicated: false,
       });
@@ -475,6 +488,34 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   assert.equal(lsArchParsed.data.rooms[0]?.handle, "g1");
   assert.equal(lsArchParsed.data.rooms[1]?.handle, "g2");
   assert.deepEqual(toolCalls.at(-1)?.args, { include_archived: true });
+
+  await t.test("catchup pulls one bounded page; reply never inherits another room or Agent", async () => {
+    const args = [...baseArgs, "group"];
+    const pull = createMemoryIo();
+    assert.equal(await runOrchesCli([...args, "catchup", "g1", "--as", "@coder", "--limit", "2"], pull), 0, pull.err());
+    assert.equal(toolCalls.at(-1)?.name, "catchup_group");
+    assert.deepEqual(toolCalls.at(-1)?.args, { room_id: room1Id, as_handle: "coder", limit: 2 });
+    for (const part of ["@coder (前端)", "#10", "Please review", "chatted privately", "Build PR", "orches-alpha group reply dlv_123 -", "More:", `aa://groups/${room1Id}`]) {
+      assert.ok(pull.out().includes(part), pull.out());
+    }
+    const viaEnv = createMemoryIo("", { AA_GROUP_ID: room1Id, AA_GROUP_HANDLE: "@coder" });
+    assert.equal(await runOrchesCli([...args, "catchup", "--json"], viaEnv), 0, viaEnv.err());
+    assert.equal(JSON.parse(viaEnv.out()).data.read_seq, 11);
+    const fp = path.join(dataDir, "reply.txt");
+    writeFileSync(fp, "done\nsecond line\n");
+    for (const source of [["-"], ["--stdin"], ["--text", "done\nsecond line"], ["--prompt-file", fp], ["done\nsecond line"]]) {
+      const io = createMemoryIo("done\nsecond line\n", { AA_GROUP_ID: room2Id, AA_GROUP_HANDLE: "wrong" });
+      assert.equal(await runOrchesCli([...args, "reply", "dlv_123", ...source, "--client-msg-id", "r1", "--json"], io), 0, io.err());
+      assert.equal(toolCalls.at(-1)?.name, "post_group_message");
+      assert.deepEqual(toolCalls.at(-1)?.args, { in_reply_to_delivery_ids: ["dlv_123"], client_msg_id: "r1", content: "done\nsecond line" });
+      assert.equal(JSON.parse(io.out()).data.event.room_id, room1Id);
+    }
+    const before = toolCalls.length;
+    for (const bad of [["reply","g1","oops"], ["reply","dlv_123"], ["reply","dlv_123","oops","--as","bob"], ["catchup","g1","--as","coder","-n","0"]]) {
+      assert.equal(await runOrchesCli([...args, ...bad], createMemoryIo()), 2);
+    }
+    assert.equal(toolCalls.length, before);
+  });
 
   await t.test("default Drive output supplies the exact file ID for group artifact push", async () => {
     const saved = createMemoryIo();

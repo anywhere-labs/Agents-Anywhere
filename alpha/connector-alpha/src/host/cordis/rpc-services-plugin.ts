@@ -140,6 +140,7 @@ export class ConnectorRpcServicesService extends Service {
       onDriveUploadProgress: (event) => ctx.hostLifecycle.reportDriveUploadProgress(event),
       lanPeers: ctx.pairing.lanPeers,
       getLanEndpoints: () => ctx.hostLifecycle.advertisedLanEndpoints(),
+      onOrchesCliChecked: () => ctx.hostBus.emit("device:orches_checked"),
       getOrchesInstallerOptions: () => ({ channel: config.channel, dataDir: config.dataDir }),
       ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
     });

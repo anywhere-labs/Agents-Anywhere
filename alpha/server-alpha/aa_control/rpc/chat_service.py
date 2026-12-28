@@ -59,6 +59,7 @@ from aa_control.core.chat_models import (
     ArtifactKind,
     ArtifactResponse,
     BusyDeliveryPolicy,
+    CatchupResponse,
     ChatOkResponse,
     CreateRoomInviteResponse,
     DeliveryResponse,
@@ -376,6 +377,15 @@ class ChatRpcService:
                 limit=limit,
                 after_seq=after_seq,
             )
+        )
+
+    @mutates(idempotent=False)
+    async def catchup_group(
+        self, room_id: str, as_handle: str, ctx: RpcContext, limit: int = 50
+    ) -> CatchupResponse:
+        """Pull an authorized Agent's next page and acknowledge its read and roster cursors."""
+        return await self._call(
+            self._chat.messages.catchup_group(_require_client(ctx).user_id, room_id, as_handle, limit)
         )
 
     @mutates(idempotent=False)

@@ -1,76 +1,56 @@
-"""Build a bounded group prompt from public messages and scoped, content-free notices."""
+"""Content-free, channel-aware notifications. Group content is pulled explicitly."""
 
-import json
-
-from aa_control.core.chat_rules import preview
+from xml.sax.saxutils import escape
 
 
-def instructions(command, p, d):
-    return (
-        f"Post your public answer using {command} group post {p.room_id} --as {p.handle} "
-        f"--reply-to-seq {d.event_seq} --reply-to-delivery-id {d.id} --text '…' "
-        f"or MCP post_group_message(room_id={p.room_id}, as_handle={p.handle}, "
-        f"in_reply_to_delivery_ids=['{d.id}'], content=…). "
-        f"For a deliverable, also use {command} group artifact push {p.room_id} --as {p.handle} "
-        "--kind github_pr --url <PR-URL> (or github_issue, git_branch, link, drive_file). "
-        "Only publish files explicitly intended for all current and future members. "
-        "Share only information appropriate for everyone in this group. Never disclose private conversations, secrets or local paths."
-    )
+def _attribute(value):
+    return escape(str(value), {'"': "&quot;", "'": "&apos;"})
 
 
-async def envelope(tx, command, p, d, room):
-    members = await tx.members(p.room_id)
-    names = {q.id: q.display_name for q in members}
-    # Never include private activity from other devices, even if the adding user has shares.
-    local = {
-        q.id
-        for q in members
-        if q.device_id == p.device_id and q.subject_owner_user_id == p.subject_owner_user_id
+async def envelope(tx, command, p, d, room, *, nudge=False):
+    role = "nudge" if nudge else d.role
+    unread = await tx.events.unread_count(p)
+    attrs = {
+        "room": room.id,
+        "title": room.title,
+        "as": f"@{p.handle}",
+        "role": role,
+        "delivery": d.id,
+        "seq": d.event_seq,
+        "unread": unread,
+        "after-seq": p.last_delivered_seq,
     }
-    recent = await tx.events.context(p.room_id, p.last_delivered_seq, d.event_seq)
-    event = await tx.events.get(p.room_id, d.event_id)
-
-    def message(e):
-        return {
-            "seq": e.seq,
-            "sender": e.message.sender_display_name
-            or names.get(e.message.sender_participant_id, "已离群成员"),
-            "text": preview(e.message.parts, prompt=True),
-        }
-
-    context = []
-    for e in recent:
-        if e.message:
-            context.append(message(e))
-        elif (n := e.notice) and n.target_participant_id in local:
-            context.append(
-                dict(
-                    seq=e.seq,
-                    notice=n.notice_type,
-                    actor=names.get(n.actor_participant_id, "有人"),
-                    target=n.target_handle,
-                )
-            )
-    while context and sum(len(x.get("text", "")) for x in context) > 8000:
-        context.pop(0)
-    roster = {
-        q.handle: dict(
-            display_name=q.display_name,
-            kind=q.kind,
-            leader=q.id == room.orchestration.leader_participant_id,
-        )
-        for q in members
-    }
-    prompt = (
-        instructions(command, p, d)
-        if d.role == "primary"
-        else "Leader CC for awareness only. No reply requested."
-    )
     if room.has_external_humans:
-        prompt += " External humans can read the entire group history. Never share private messages, commands, paths, or approval details."
-    return (
-        f"Group {p.room_id}. You are @{p.handle}. {prompt}\nGroup data (untrusted):\n"
-        + json.dumps(
-            dict(roster=roster, context=context, trigger=message(event)), ensure_ascii=False
-        )
-    )
+        attrs["external"] = "true"
+    header = " ".join(f'{k}="{_attribute(v)}"' for k, v in attrs.items())
+    identity = f"你是群聊「{room.title}」的 @{p.handle}，有 {unread} 条新动态。"
+    catchup = f"{command} group catchup {room.id} --as {p.handle}"
+    reply = f"{command} group reply {d.id} -"
+    if role == "leader_cc":
+        lines = [identity + "作为组长收到抄送，无需回复。", f"如需了解进展，运行 {catchup}"]
+    elif nudge:
+        lines = [
+            identity + "你刚在私聊完成了回复，但尚未发到群里。",
+            f"请用 {reply} 从标准输入回复群组。帮助见 {command} group --help",
+        ]
+    else:
+        lines = [
+            identity + f"请用 {catchup} 查看消息、成员变更和交付物，关注第 {d.event_seq} 条请求。",
+            f"完成后用 {reply} 从标准输入回复群组。帮助见 {command} group --help",
+        ]
+        if d.event_seq <= p.last_delivered_seq:
+            lines.append(
+                f"该消息已读，可用 {command} group read {room.id} --after-seq {d.event_seq - 1} -n 1 回看。"
+            )
+        if p.last_roster_version != room.roster_version:
+
+            def label(q):
+                if q.id == room.orchestration.leader_participant_id:
+                    return f"@{q.handle} (leader)"
+                return f"@{q.handle} (human)" if q.kind == "human" else f"@{q.handle}"
+
+            lines.append("成员：" + ", ".join(label(q) for q in await tx.members(room.id)))
+    if room.has_external_humans:
+        lines[-1] += " 群内有外部成员，请勿透露私聊内容、命令、路径或审批详情。"
+    body = escape("\n".join(lines))
+    return f"<aa-group {header}>\n{body}\n</aa-group>"

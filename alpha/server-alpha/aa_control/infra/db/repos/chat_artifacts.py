@@ -83,6 +83,18 @@ class Artifacts:
         query = query.order_by(A.c.created_at.desc(), A.c.artifact_id.desc()).limit(limit + 1)
         return (await self.c.execute(query)).mappings().all()
 
+    async def sidebar_since(self, rid, cursor, limit):
+        # No-message publications have no event seq. Archived rows remain valid anchors.
+        q = select(A).where(
+            A.c.room_id == rid, A.c.archived_at.is_(None), A.c.source_event_seq.is_(None)
+        )
+        if cursor:
+            anchor = await self.get(rid, cursor)
+            q = q.where(tuple_(A.c.created_at, A.c.artifact_id) > (anchor.created_at, cursor))
+        q = q.order_by(A.c.created_at, A.c.artifact_id).limit(limit + 1)
+        rows = (await self.c.execute(q)).mappings().all()
+        return [self.decode(row) for row in rows[:limit]], len(rows) > limit
+
     async def archive(self, item, event):
         await self.c.execute(
             update(A)

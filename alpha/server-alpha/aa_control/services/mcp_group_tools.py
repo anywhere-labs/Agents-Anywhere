@@ -4,6 +4,7 @@ Shared by ``orches group`` CLI and external Cloud MCP clients via the same ``Cha
 - ``publish_group_artifact`` (``sessions:write``) and ``list_group_artifacts`` (``sessions:read``)
 - ``list_groups`` (``sessions:read``)
 - ``get_group_status`` (``sessions:read``)
+- ``catchup_group`` (``sessions:write`` — consumes an Agent page)
 - ``read_group_messages`` (``sessions:read`` — returns uncollapsed atomic event stream)
 - ``list_group_members`` (``sessions:read``)
 - ``post_group_message`` (``sessions:write`` — validates owner/collaborator + ``grant.device_ids`` when ``as_handle`` is set)
@@ -45,6 +46,7 @@ class Audit(Protocol):
 MCP_GROUP_TOOL_NAMES = frozenset(
     {
         "list_groups",
+        "catchup_group",
         "get_group_status",
         "read_group_messages",
         "list_group_members",
@@ -164,13 +166,29 @@ MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "catchup_group",
+        "description": "Read and acknowledge the next page for an authorized Agent. Returns new messages, same-device private activity notices, artifacts, changed members and pending delivery IDs.",
+        "required_scope": "sessions:write",
+        "annotations": {"readOnlyHint": False, "idempotentHint": False},
+        "inputSchema": {
+            "type": "object",
+            "required": ["room_id", "as_handle"],
+            "properties": {
+                "room_id": {"type": "string"},
+                "as_handle": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "post_group_message",
-        "description": "Post a message to a group as the authenticated human (omit as_handle) or as an authorized Agent participant (set as_handle, enforcing both device access and MCP grant device_ids allowlist).",
+        "description": "Post content to room_id as a human or authorized as_handle. To reply as the targeted Agent, provide just content and delivery_id (or in_reply_to_delivery_ids).",
         "required_scope": "sessions:write",
         "annotations": {"readOnlyHint": False, "idempotentHint": True},
         "inputSchema": {
             "type": "object",
-            "required": ["room_id", "content"],
+            "required": ["content"],
             "properties": {
                 "room_id": {"type": "string", "description": "Target room id (rm_...)."},
                 "content": {
@@ -195,6 +213,7 @@ MCP_GROUP_TOOLS_CATALOG: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional idempotency key for safe retries.",
                 },
+                "delivery_id": {"type": "string"},
                 "in_reply_to_delivery_ids": {"type": "array", "items": {"type": "string"}},
                 "mention_participant_ids": {"type": "array", "items": {"type": "string"}},
                 "reply_to_seq": {
@@ -237,8 +256,33 @@ async def execute_mcp_group_tool(
         return resp.model_dump()
 
     room_id = str(arguments.get("room_id") or "").strip()
+    if tool_name == "post_group_message":
+        ids = arguments.get("in_reply_to_delivery_ids", [])
+        if "delivery_id" in arguments:
+            if ids:
+                raise ValidationError("provide a single delivery source")
+            ids = [arguments["delivery_id"]]
+        if not isinstance(ids, list) or not all(isinstance(x, str) and x.strip() for x in ids):
+            raise ValidationError("invalid delivery ids")
+        if ids and not room_id:
+            room_id = await chat_service.messages.reply_room(grant.user_id, ids[0])
     if not room_id:
         raise ValidationError("room_id is required")
+
+    if tool_name == "catchup_group":
+        handle, limit = arguments.get("as_handle"), arguments.get("limit", 50)
+        if not isinstance(handle, str) or type(limit) is not int:
+            raise ValidationError("as_handle and integer limit required")
+        result = await chat_service.messages.catchup_group(
+            grant.user_id, room_id, handle, limit, grant=allowed_ids
+        )
+        await repo.record_audit(
+            user_id=grant.user_id,
+            actor=actor,
+            action="mcp.catchup_group",
+            metadata={"room_id": room_id},
+        )
+        return result.model_dump(exclude_none=True)
 
     if tool_name in {"publish_group_artifact", "list_group_artifacts"}:
         model = _Publish if tool_name == "publish_group_artifact" else _List
@@ -410,13 +454,9 @@ async def execute_mcp_group_tool(
             if isinstance(as_handle_raw, str) and as_handle_raw.strip()
             else None
         )
-        ids = arguments.get("in_reply_to_delivery_ids", [])
         mentions = arguments.get("mention_participant_ids", [])
-        for values in (ids, mentions):
-            if not isinstance(values, list) or not all(isinstance(x, str) and x for x in values):
-                raise ValidationError("invalid participant or delivery ids")
-        if ids and not as_handle:
-            raise ValidationError("agent replies require as_handle")
+        if not isinstance(mentions, list) or not all(isinstance(x, str) and x for x in mentions):
+            raise ValidationError("invalid participant ids")
         parts.extend(
             MessagePart(type="mention", mention=MentionPartPayload(participant_id=pid))
             for pid in mentions
@@ -438,7 +478,7 @@ async def execute_mcp_group_tool(
             user_id=grant.user_id,
             actor=actor,
             action="mcp.post_group_message",
-            metadata={"room_id": room_id, "as_agent": as_handle is not None},
+            metadata={"room_id": room_id, "as_agent": bool(as_handle or ids)},
         )
         return send_resp.model_dump()
 

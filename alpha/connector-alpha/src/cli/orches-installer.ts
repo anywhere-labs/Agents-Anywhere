@@ -31,6 +31,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -486,36 +487,51 @@ interface PathResolution {
   firstExternal: string | null;
 }
 
-function resolveCommandOnPath(
-  commandName: string,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  channel: AppChannel = DEFAULT_APP_CHANNEL,
-): PathResolution {
+function* commandPaths(commandName: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
   const pathVal = env.PATH ?? env.Path ?? "";
   const dirs = splitPathEnv(pathVal, platform);
   const names =
     platform === "win32"
       ? [`${commandName}.exe`, `${commandName}.cmd`, `${commandName}.bat`]
       : [commandName];
+  for (const dir of dirs) {
+    for (const name of names) yield path.join(dir, name);
+  }
+}
+
+/** Presence checks only the command an Agent can actually run. No shell, profiles or registry. */
+export async function orchesCliOnPath(opts: OrchesInstallerOptions = {}): Promise<boolean> {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const profile = getChannelProfile(opts.channel ?? resolveChannel({ env }));
+  for (const candidate of commandPaths(physicalCommandName("orches", profile), env, platform)) {
+    try {
+      if (!(await stat(candidate)).isFile()) continue;
+      if (platform !== "win32") await access(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      // Not installed or not executable in this PATH entry.
+    }
+  }
+  return false;
+}
+
+function resolveCommandOnPath(
+  commandName: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
+): PathResolution {
   let firstExecutable: { path: string; managed: boolean } | null = null;
   let firstExternal: string | null = null;
 
-  for (const dir of dirs) {
-    for (const name of names) {
-      const candidate = path.join(dir, name);
-      if (!isExecutableFile(candidate, platform)) continue;
-      const inspected = inspectShimFile(candidate, platform, channel);
-      const managed = inspected.state === "managed";
-      if (!firstExecutable) {
-        firstExecutable = { path: candidate, managed };
-      }
-      if (!managed && !firstExternal) {
-        firstExternal = candidate;
-      }
-      if (firstExecutable && firstExternal) {
-        return { firstExecutable, firstExternal };
-      }
+  for (const candidate of commandPaths(commandName, env, platform)) {
+    if (!isExecutableFile(candidate, platform)) continue;
+    const managed = inspectShimFile(candidate, platform, channel).state === "managed";
+    firstExecutable ??= { path: candidate, managed };
+    if (!managed) {
+      firstExternal = candidate;
+      break;
     }
   }
   return { firstExecutable, firstExternal };

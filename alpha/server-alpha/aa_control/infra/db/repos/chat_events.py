@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import JSON, cast, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aa_control.core import chat_models as m
@@ -92,18 +92,32 @@ class Events:
         items = [decode(r) for r in rows[:limit]]
         return (items if after is not None else items[::-1], len(rows) > limit)
 
-    async def context(self, rid, after, before):
-        # Separate budgets: a burst of notices or approvals must not displace messages.
-        events = []
-        for kind in ("message", "notice"):
-            q = (
-                select(E)
-                .where(E.c.room_id == rid, E.c.kind == kind, E.c.seq > after, E.c.seq < before)
-                .order_by(E.c.seq.desc())
-                .limit(12)
-            )
-            events.extend(decode(row) for row in await self.c.execute(q))
-        return sorted(events, key=lambda e: e.seq)
+    def _unread(self, p):
+        # Filter before COUNT and LIMIT, including old notices without indexed participant IDs.
+        local = select(P.c.id).where(
+            P.c.room_id == p.room_id,
+            P.c.removed_at.is_(None),
+            P.c.device_id == p.device_id,
+            P.c.subject_owner_user_id == p.subject_owner_user_id,
+        )
+        target = (
+            func.json_extract(E.c.payload_json, "$.target_participant_id")
+            if self.c.dialect.name == "sqlite"
+            else cast(E.c.payload_json, JSON)["target_participant_id"].as_string()
+        )
+        return (
+            (E.c.room_id == p.room_id)
+            & (E.c.seq > p.last_delivered_seq)
+            & ((E.c.kind == "message") | ((E.c.kind == "notice") & target.in_(local)))
+        )
+
+    async def unread_count(self, p):
+        return await self.c.scalar(select(func.count()).select_from(E).where(self._unread(p)))
+
+    async def unread_page(self, p, limit):
+        q = select(E).where(self._unread(p)).order_by(E.c.seq).limit(limit + 1)
+        rows = (await self.c.execute(q)).all()
+        return [decode(row) for row in rows[:limit]], len(rows) > limit
 
     async def pending(self, pid):
         q = select(E).where(E.c.source_participant_id == pid, E.c.interaction_state == "pending")

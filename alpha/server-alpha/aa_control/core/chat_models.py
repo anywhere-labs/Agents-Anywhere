@@ -25,6 +25,7 @@ CLIENT_CHAT_METHODS: tuple[str, ...] = (
     "list_rooms",
     "get_room",
     "list_events",
+    "catchup_group",
     "create_room",
     "update_room",
     "update_orchestration",
@@ -67,6 +68,7 @@ ERR_ROOM_NOT_FOUND = "aa.chat.v1.room_not_found"
 ERR_PARTICIPANT_NOT_FOUND = "aa.chat.v1.participant_not_found"
 ERR_DEVICE_E2EE_UNSUPPORTED = "aa.chat.v1.device_e2ee_unsupported"
 ERR_SESSION_ALREADY_IN_ROOM = "aa.chat.v1.session_already_in_room"
+ERR_DEVICE_ORCHES_CLI_REQUIRED = "aa.chat.v1.device_orches_cli_required"
 ERR_DEVICE_PERMISSION_REQUIRED = "aa.chat.v1.device_permission_required"
 ERR_DEVICE_OFFLINE = "aa.chat.v1.device_offline"
 ERR_INTERRUPT_HUMAN_ONLY = "aa.chat.v1.interrupt_human_only"
@@ -598,6 +600,42 @@ class ParticipantResponse(BaseModel):
 
     participant: Participant
     room: Room
+
+
+class CatchupMember(BaseModel):
+    handle: str
+    display_name: str
+    kind: ParticipantKind
+    leader: bool = False
+
+
+class CatchupEvent(BaseModel):
+    seq: int
+    kind: Literal["message", "notice"]
+    handle: str | None = None
+    display_name: str | None = None
+    text: str | None = None
+    target_handle: str | None = None
+    artifact_id: str | None = None
+    reply_to_seq: int | None = None
+
+
+class PendingReply(BaseModel):
+    delivery_id: str
+    event_seq: int
+
+
+class CatchupResponse(BaseModel):
+    room_id: str
+    title: str
+    as_handle: str
+    after_seq: int
+    read_seq: int
+    has_more: bool
+    events: list[CatchupEvent]
+    members: list[CatchupMember] | None = None
+    artifacts: list[Artifact]
+    pending_deliveries: list[PendingReply]
 
 
 class ArtifactResponse(BaseModel):

@@ -3883,6 +3883,17 @@
             "title": "Name",
             "type": "string"
           },
+          "orches_cli_installed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orches Cli Installed"
+          },
           "owner_display_name": {
             "anyOf": [
               {

@@ -56,7 +56,7 @@ class Rooms:
             await self.ctx.allowed(user_id)
             if device_id:
                 async with self.ctx.db.transaction() as tx:
-                    await tx.admission(user_id, device_id)
+                    await tx.admission(user_id, device_id, require_cli=True)
                     if session_id and (agents := await tx.agents(device_id, session_id)):
                         rid = agents[0].room_id
                         try:
@@ -104,7 +104,7 @@ class Rooms:
             ) from exc
 
     async def _bind(self, tx, rid, uid, ref, info, taken, **request):
-        dev = await tx.admission(uid, ref.device_id)
+        dev = await tx.admission(uid, ref.device_id, require_cli=True)
         label = (
             clean(ref.display_name)
             if ref.display_name is not None
@@ -216,7 +216,7 @@ class Rooms:
             client_request_id = clean(client_request_id, 128)
         async with self.ctx.db.transaction(room_id) as tx:
             await tx.member(room_id, user_id)
-            await tx.admission(user_id, device_id)
+            await tx.admission(user_id, device_id, require_cli=True)
             pid = await tx.replay(user_id, client_request_id, digest, room_id)
         info = await self._probe(user_id, ref) if not pid else None
         async with self.ctx.write(room_id) as (tx, ch):

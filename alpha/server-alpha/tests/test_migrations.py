@@ -347,6 +347,13 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         assert {index["name"] for index in inspect(conn).get_indexes("chat_artifacts")} == {
             "uq_chat_artifacts_request", "idx_chat_artifacts_room", "idx_chat_artifacts_kind"
         }
+        command.upgrade(cfg, "v3_20")
+        for table, name in [("devices", "orches_cli_installed"), ("chat_participants", "last_artifact_id")]:
+            column = next(col for col in inspect(conn).get_columns(table) if col["name"] == name)
+            assert column["nullable"]
+        command.downgrade(cfg, "v3_19")
+        assert "orches_cli_installed" not in {c["name"] for c in inspect(conn).get_columns("devices")}
+        assert "last_artifact_id" not in {c["name"] for c in inspect(conn).get_columns("chat_participants")}
         command.downgrade(cfg, "v3_18")
         assert not inspect(conn).has_table("chat_artifacts")
         assert conn.execute(text("SELECT id,status,next_attempt_at FROM chat_deliveries")).one()==("old","pending",None)

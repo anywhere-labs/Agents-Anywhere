@@ -34,6 +34,7 @@ export interface ConnectorHostBusEvents {
   "device:paired_clients_changed"(): void;
   "device:projects_changed"(): void;
   "device:update_changed"(): void;
+  "device:orches_checked"(): void;
   "projects:changed"(): void;
   "hub:runtime_changed"(): void;
   "session:notification"(event: SessionNotificationEvent): void;

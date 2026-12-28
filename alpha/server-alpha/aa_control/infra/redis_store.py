@@ -900,6 +900,7 @@ class PresenceSnapshot:
     summary: NormalDeviceSummary | None
     e2e_public_key_hint: str | None
     stream_id: str | None = None
+    orches_cli_installed: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1012,6 +1013,7 @@ class RedisControlStore(RedisPushStoreMixin):
             "mode_hint": snapshot.mode_hint,
             "platform": snapshot.platform,
             "connector_version": snapshot.connector_version,
+            "orches_cli_installed": snapshot.orches_cli_installed,
             "last_seen_at": snapshot.last_seen_at,
             "router_ids": list(snapshot.router_ids),
             "summary": (
@@ -2791,6 +2793,7 @@ def _decode_presence(raw: Any) -> PresenceSnapshot | None:
         mode_hint=mode_hint,
         platform=str(data["platform"]),
         connector_version=str(data["connector_version"]),
+        orches_cli_installed=data.get("orches_cli_installed"),
         last_seen_at=str(data["last_seen_at"]),
         router_ids=tuple(str(r) for r in (data.get("router_ids") or [])),
         summary=summary,

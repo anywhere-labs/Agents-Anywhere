@@ -790,6 +790,7 @@ export interface PresenceSnapshot {
 }
 
 export interface PresenceReport extends PresenceSnapshot {
+  orches_cli_installed: boolean;
   device_id: string;
   platform: DevicePlatform;
   connector_version: string;
@@ -801,6 +802,7 @@ export interface PresenceReport extends PresenceSnapshot {
 }
 
 export interface PresenceLoopOptions {
+  probeOrchesCli?: () => Promise<boolean>;
   deviceId: string;
   platform: DevicePlatform;
   connectorVersion: string;
@@ -889,6 +891,10 @@ export class PresenceLoop {
   #wake: (() => void) | undefined;
   #stopController = new AbortController();
   #reportsSent = 0;
+  #reportRequested = false;
+  #cliInstalled = false;
+  #cliCheckedAt = 0;
+  #cliProbeRevision = 0;
   #lastError: string | undefined;
   #lastRefreshAtMs = 0;
 
@@ -919,6 +925,7 @@ export class PresenceLoop {
     const color = this.#options.getColor?.() ?? null;
     const clearColor = !color && Boolean(this.#options.shouldClearColor?.());
     const report: PresenceReport = {
+      orches_cli_installed: this.#cliInstalled,
       device_id: this.#options.deviceId,
       platform: this.#options.platform,
       connector_version: this.#options.connectorVersion,
@@ -951,8 +958,29 @@ export class PresenceLoop {
     this.#loop = this.#run();
   }
 
+  // Coalesce rapid runtime updates. Owner setup checks always bypass this cache.
+  async refreshOrchesCli(immediate = true): Promise<void> {
+    if (!this.#options.probeOrchesCli || (!immediate && Date.now() - this.#cliCheckedAt < 1000)) return;
+    const revision = ++this.#cliProbeRevision;
+    // A disconnected network PATH entry must not stall the presence stream.
+    let timer: NodeJS.Timeout | undefined;
+    const installed = await Promise.race([
+      this.#options.probeOrchesCli().catch(() => false),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), 500);
+        timer.unref();
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (revision !== this.#cliProbeRevision) return;
+    this.#cliCheckedAt = Date.now();
+    const changed = installed !== this.#cliInstalled;
+    this.#cliInstalled = installed;
+    if (changed && immediate) this.reportNow();
+  }
+
   /** Send a report now (after a mode switch, a rename or a session list change). */
   reportNow(): void {
+    this.#reportRequested = true;
     const wake = this.#wake;
     this.#wake = undefined;
     wake?.();
@@ -1048,9 +1076,13 @@ export class PresenceLoop {
   async *#reports(onSent: () => void): AsyncGenerator<PresenceReport> {
     const interval = this.#options.intervalMs ?? DEFAULT_PRESENCE_INTERVAL_MS;
     while (!this.#stopped) {
+      await this.refreshOrchesCli(false);
+      if (this.#stopped) return;
+      this.#reportRequested = false;
       yield this.buildReport();
       this.#reportsSent++;
       onSent();
+      if (this.#stopped || this.#reportRequested) continue;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(done, interval);
         timer.unref();

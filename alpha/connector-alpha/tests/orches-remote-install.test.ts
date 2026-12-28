@@ -11,6 +11,7 @@ import {
   buildWindowsReadUserPathScript,
   buildWindowsUserPathScript,
   getOrchesSetupStatus,
+  orchesCliOnPath,
   hasActivePathEntryInProfile,
   installOrchesCli,
   installOrchesSkillsOnHost,
@@ -115,6 +116,12 @@ test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, 
     ...opts,
     env: { PATH: `${extBinDir}:/usr/bin`, SHELL: "/bin/zsh" },
   };
+  assert.equal(await orchesCliOnPath(extOpts), true);
+  assert.equal(await orchesCliOnPath({ ...extOpts, env: { PATH: "" } }), false);
+  assert.equal(await orchesCliOnPath({ ...extOpts, channel: DEFAULT_ORCHES_CMD === "orches" ? "alpha" : "release" }), false);
+  chmodSync(extOrches, 0o644);
+  assert.equal(await orchesCliOnPath(extOpts), false);
+  chmodSync(extOrches, 0o755);
   const extStatus = await getOrchesSetupStatus(extOpts);
   assert.equal(extStatus.cli_installed, true);
   assert.equal(extStatus.cli_managed, false);
@@ -154,7 +161,10 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   let activeRole: "owner" | "collaborator" = "owner";
   let activeKind: "remote_plain_client" | "mcp" | "control_plane" = "remote_plain_client";
 
+  const cliChecks: Promise<boolean>[] = [];
+  const env = { PATH: binDir, SHELL: "/bin/bash" };
   const deviceService = new DeviceService({
+    onOrchesCliChecked: () => { cliChecks.push(orchesCliOnPath({ env, platform: "linux" })); },
     stateDb,
     dataDir: root,
     resolveCaller: () => ({
@@ -171,7 +181,7 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
       useElectronNode: false,
       platform: "linux",
       homeDir,
-      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
+      env,
       binDirOverride: binDir,
     }),
   });
@@ -197,11 +207,13 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   const s0 = await call<Record<string, never>, OrchesSetupStatus>("get_orches_setup_status", {});
   assert.equal(s0.cli_installed, false);
   assert.equal(s0.host_kind, "cli");
+  assert.equal(await cliChecks[0], false);
 
   const cliRes = await call<Record<string, never>, OrchesCliInstallResponse>("install_orches_cli", {});
   assert.equal(cliRes.ok, true);
   assert.equal(cliRes.status.cli_installed, true);
   assert.equal(cliRes.status.cli_managed, true);
+  assert.equal(await cliChecks[1], true);
   assert.ok(!readFileSync(path.join(binDir, DEFAULT_ORCHES_CMD), "utf8").includes("ELECTRON_RUN_AS_NODE"));
 
   const skillRes = await call<{ targets?: string[] }, OrchesSkillInstallResponse>("install_orches_skills", {});
@@ -252,6 +264,7 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   assert.equal(uninstallRes.ok, true);
   assert.equal(uninstallRes.status.cli_installed, false);
   assert.equal(uninstallRes.status.cli_managed, false);
+  assert.deepEqual(await Promise.all(cliChecks), [false, true, false]);
 
   // Keep DeviceGate referenced to ensure collaborator ACL contract stays aligned.
   assert.equal(typeof DeviceGate, "function");

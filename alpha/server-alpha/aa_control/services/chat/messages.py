@@ -30,6 +30,91 @@ class Messages:
         self.ctx = ctx
         self.worker = worker
 
+    async def catchup_group(self, user_id, room_id, as_handle, limit=50, *, grant=None):
+        if not as_handle or not as_handle.strip() or not 1 <= limit <= 200:
+            raise ValidationError("agent handle and limit 1..200 required")
+        # Serialize with append, reply and other readers for this room. No watch invalidation:
+        # these cursors belong to the Agent, not a human account or shared timeline.
+        async with self.ctx.db.transaction(room_id, lock=True) as tx:
+            v = await viewer(tx, room_id, user_id, grant)
+            p = await v.sender(tx, as_handle)
+            room = v.room
+            members = None
+            if p.last_artifact_id is None or p.last_roster_version != room.roster_version:
+                members = [
+                    m.CatchupMember(
+                        handle=q.handle,
+                        display_name=q.display_name,
+                        kind=q.kind,
+                        leader=q.id == room.orchestration.leader_participant_id,
+                    )
+                    for q in v.members.values()
+                ]
+            page, more = await tx.events.unread_page(p, limit)
+            read_seq = page[-1].seq if more else room.next_seq - 1
+            sidebar, more_artifacts = await tx.artifacts.sidebar_since(
+                room_id, p.last_artifact_id, limit
+            )
+            artifact_cursor = sidebar[-1].artifact_id if sidebar else p.last_artifact_id or ""
+            events = []
+            artifacts = []
+            for raw in page:
+                e = v.event(raw)
+                if msg := e.message:
+                    sender = v.members.get(msg.sender_participant_id)
+                    if msg.artifact and not msg.artifact.archived_at:
+                        artifacts.append(msg.artifact)
+                    events.append(
+                        m.CatchupEvent(
+                            seq=e.seq,
+                            kind="message",
+                            handle=sender.handle if sender else None,
+                            display_name=msg.sender_display_name
+                            or (sender.display_name if sender else "已离群成员"),
+                            text=preview(msg.parts, prompt=True),
+                            reply_to_seq=msg.reply_to_seq,
+                            artifact_id=msg.artifact.artifact_id if msg.artifact else None,
+                        )
+                    )
+                elif notice := e.notice:
+                    events.append(
+                        m.CatchupEvent(
+                            seq=e.seq,
+                            kind="notice",
+                            display_name=notice.actor_display_name,
+                            target_handle=notice.target_handle,
+                        )
+                    )
+            pending = await tx.deliveries.pending_replies(room_id, p.id)
+            result = m.CatchupResponse(
+                room_id=room_id,
+                title=room.title,
+                as_handle=p.handle,
+                after_seq=p.last_delivered_seq,
+                read_seq=read_seq,
+                has_more=more or more_artifacts,
+                events=events,
+                artifacts=artifacts + sidebar,
+                members=members,
+                pending_deliveries=[
+                    m.PendingReply(delivery_id=did, event_seq=seq) for did, seq in pending
+                ],
+            )
+            await tx.change_member(
+                p.id,
+                last_delivered_seq=read_seq,
+                last_artifact_id=artifact_cursor,
+                last_roster_version=room.roster_version,
+            )
+            return result
+
+    async def reply_room(self, uid, delivery_id):
+        async with self.ctx.db.transaction() as tx:
+            rid = await tx.deliveries.room_for_reply(uid, delivery_id)
+            if not rid:
+                raise NotFoundError("delivery unavailable")
+            return rid
+
     async def send_message(
         self,
         user_id,
@@ -53,6 +138,16 @@ class Messages:
             if v.room.archived_at:
                 raise ConflictError("room archived")
             members = list(v.members.values())
+            # Infer the sender from the live delivery target under the room lock.
+            # Explicit legacy arguments still go through the same source and grant checks.
+            if in_reply_to_delivery_ids and not as_handle:
+                related = await tx.deliveries.list(room_id, ids=[in_reply_to_delivery_ids[0]])
+                if not related:
+                    raise NotFoundError("delivery unavailable")
+                target = member_by_id(members, related[0].target_participant_id)
+                as_handle = target.handle
+                if reply_to_seq is None:
+                    reply_to_seq = related[0].event_seq
             sender = await v.sender(tx, as_handle)
             if as_handle and (busy_policy_override == "interrupt" or source_delivery_id):
                 raise ForbiddenError("human only", code=m.ERR_INTERRUPT_HUMAN_ONLY)
@@ -140,6 +235,10 @@ class Messages:
                         await tx.events.get(room_id, sources[0].reply_event_id), True
                     )
                 sources = unpublished
+            if as_handle and sources:
+                read_seq = max(d.event_seq for d in sources)
+                if read_seq > sender.last_delivered_seq:
+                    await tx.change_member(sender.id, last_delivered_seq=read_seq)
             targets = [] if forwarded else routes(v.room, sender, members, mentions)
             orch = v.room.orchestration
             if busy_policy_override == "interrupt":

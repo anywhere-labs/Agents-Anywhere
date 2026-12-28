@@ -4,6 +4,8 @@
  * - `orches group status [group] [--json]` -> `get_group_status`
  * - `orches group members [group] [--json]` -> `list_group_members`
  * - `orches group read [group] [--after-seq N] [--before-seq N] [-n LIMIT] [--json]` -> `read_group_messages`
+ * - `orches group catchup [group] --as H` -> `catchup_group`
+ * - `orches group reply <delivery_id> -` -> `post_group_message`
  * - `orches group post [group] [text | -] [--text T | --stdin | --prompt-file F] [--as H] [--delivery auto|queue|defer|interrupt] [--reply-to-seq N] [--client-msg-id K] [--json]` -> `post_group_message`
  */
 
@@ -48,6 +50,7 @@ export const CLOUD_ONLY_GROUP_MCP_TOOLS: ReadonlySet<string> = new Set([
   "list_groups",
   "get_group_status",
   "read_group_messages",
+  "catchup_group",
   "list_group_members",
   "post_group_message",
   "publish_group_artifact",
@@ -598,6 +601,29 @@ function formatGroupMessages(
   return `${lines.join("\n")}\n`;
 }
 
+function formatCatchup(command: string, data: Record<string, unknown>, roomId: string, handle: string): string {
+  const rows = (key: string) => Array.isArray(data[key]) ? data[key].map(asRecord) : [];
+  const lines = [`${data.title ?? roomId} · @${handle} · ${groupNavLink(roomId) ?? roomId}`];
+  const members = rows("members");
+  if (members.length) lines.push("Members: " + members.map(m =>
+    memberLabel(String(m.handle), String(m.display_name)) + (m.leader ? " (leader)" : m.kind === "human" ? " (human)" : "")
+  ).join(", "));
+  const events = rows("events");
+  for (const e of events) {
+    const sender = memberLabel(firstNonEmptyString(e.handle), firstNonEmptyString(e.display_name));
+    if (e.kind === "notice") lines.push(`#${e.seq} ${sender} chatted privately with @${e.target_handle}`);
+    else lines.push(`#${e.seq} ${sender}${e.reply_to_seq ? ` → #${e.reply_to_seq}` : ""}: ${e.text}`);
+  }
+  const artifacts = rows("artifacts");
+  for (const item of artifacts) lines.push(`Artifact: ${describeArtifact(item)}`);
+  if (!events.length && !artifacts.length) lines.push("No new messages or artifacts.");
+  for (const d of rows("pending_deliveries")) {
+    lines.push(`Reply to #${d.event_seq}: ${command} group reply ${d.delivery_id} -`);
+  }
+  if (data.has_more) lines.push(`More: ${command} group catchup ${roomId} --as ${handle}`);
+  return lines.join("\n") + "\n";
+}
+
 // ── Main command handler ─────────────────────────────────────────────────────────────────────────────────────────
 
 export async function handleGroupCommand(ctx: OrchesCommandContext,command:string): Promise<number> {
@@ -673,6 +699,23 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     return EXIT_OK;
   }
 
+  if (sub === "catchup") {
+    const handle = senderHandle();
+    const limit = parseIntFlag(lastVal(parsed, "limit"), "--limit", 1, 200);
+    if (!handle || rest.length > 2) {
+      throw new OrchesUsageError(`Usage: ${command} group catchup [group] --as <agent> [--limit N]`);
+    }
+    const target = await resolveGroupTarget(ctx, command, rest[1]);
+    const res = await client.callTool("catchup_group", {
+      room_id: target.roomId, as_handle: handle, ...(limit !== undefined ? { limit } : {}),
+    });
+    const data = asRecord(res.data);
+    recordAndEnrichTarget(dataDir, target, firstNonEmptyString(data.title));
+    if (isJson) emitJson({ mode: res.mode, tool: res.tool, data });
+    else stdout.write(formatCatchup(command, data, target.roomId, handle));
+    return EXIT_OK;
+  }
+
   if (sub === "read") {
     // Validate numeric flags BEFORE any network RPC.
     const afterSeq = parseIntFlag(lastVal(parsed, "after-seq"), "--after-seq", 0, Number.MAX_SAFE_INTEGER);
@@ -712,7 +755,12 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     return EXIT_OK;
   }
 
-  if (sub === "post") {
+  if (sub === "post" || sub === "reply") {
+    const reply = sub === "reply";
+    if (reply && (!/^dlv_[A-Za-z0-9_-]+$/u.test(rest[1] ?? "") ||
+        ["delivery", "as", "reply-to-seq", "reply-to-delivery-id"].some(k => parsed.values.has(k)))) {
+      throw new OrchesUsageError(`Usage: ${command} group reply <delivery_id> [text | -]`);
+    }
     // Validate all flags BEFORE any network RPC.
     const deliveryRaw = lastVal(parsed, "delivery");
     if (
@@ -724,15 +772,21 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
       );
     }
     const delivery = deliveryRaw && deliveryRaw !== "auto" ? deliveryRaw : undefined;
-    const deliveryIds = allVals(parsed,"reply-to-delivery-id");
+    const deliveryIds = reply ? [rest[1]!] : allVals(parsed, "reply-to-delivery-id");
     const replyToSeq = parseIntFlag(lastVal(parsed, "reply-to-seq"), "--reply-to-seq", 1, Number.MAX_SAFE_INTEGER);
     const clientMsgId = resolveIdempotencyKeyFlags(parsed, "grp_");
-    const asHandle = senderHandle();
+    const asHandle = reply ? undefined : senderHandle();
 
     const textFlag = lastVal(parsed, "text");
     const promptFile = lastVal(parsed, "prompt-file");
     const useStdin = parsed.booleans.has("stdin");
     const postPos = rest.slice(1);
+    if (reply) {
+      const sources = [textFlag !== undefined, promptFile !== undefined, useStdin, postPos.length > 1];
+      if (sources.filter(Boolean).length !== 1) {
+        throw new OrchesUsageError("Provide one reply source: text, '-', --text, --stdin, or --prompt-file");
+      }
+    }
 
     let groupRef: string | undefined;
     let content: string | undefined;
@@ -777,9 +831,10 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
       throw new OrchesUsageError("Message text cannot be empty");
     }
 
-    let target = await resolveGroupTarget(ctx, command, groupRef);
+    // Reply must never resolve the last room or inherit an unrelated AA_GROUP_HANDLE.
+    let target = reply ? undefined : await resolveGroupTarget(ctx, command, groupRef);
     const toolArgs: Record<string, unknown> = {
-      room_id: target.roomId,
+      ...(target ? { room_id: target.roomId } : {}),
       content,
       client_msg_id: clientMsgId,
       ...(asHandle ? { as_handle: asHandle } : {}),
@@ -792,17 +847,19 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     try {
       res = await client.callTool("post_group_message", toolArgs);
     } catch (err) {
-      const retryRef = target.handle ?? target.roomId;
+      const retryRef = target?.handle ?? target?.roomId;
       throw withRetryKeyHint(
         err,
         "client-msg-id",
         clientMsgId,
-        `If delivery is uncertain, inspect with '${command} group read ${retryRef}' or`,
+        !retryRef ? "If the reply is uncertain," : `If delivery is uncertain, inspect with '${command} group read ${retryRef}' or`,
       );
     }
 
-    target = recordAndEnrichTarget(dataDir, target);
     const dataObj = asRecord(res.data);
+    const resolvedRoom = firstNonEmptyString(asRecord(dataObj.event).room_id);
+    if (!target && !resolvedRoom) throw new OrchesClientError("invalid_response", "Missing reply room");
+    target = recordAndEnrichTarget(dataDir, target ?? { roomId: resolvedRoom! });
     if (res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
       const mutable = res.data as Record<string, unknown>;
       if (target.handle) mutable.handle = target.handle;
@@ -840,7 +897,7 @@ export async function handleGroupCommand(ctx: OrchesCommandContext,command:strin
     return EXIT_OK;
   }
 
-  const sug = suggestCommand(sub, ["ls", "list", "status", "members", "read", "post", "artifact"]);
+  const sug = suggestCommand(sub, ["ls", "list", "status", "members", "read", "catchup", "reply", "post", "artifact"]);
   throw new OrchesUsageError(
     `Unknown group subcommand: ${sub}`,
     sug ? `Did you mean '${command} group ${sug}'?` : `Run '${command} group --help'.`,

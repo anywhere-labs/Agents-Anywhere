@@ -121,6 +121,7 @@ class DeviceRecord(BaseModel):
     platform: DevicePlatform
     connector_version: str = Field(min_length=1, max_length=64)
     mode_hint: DeviceMode
+    orches_cli_installed: bool | None = None
     presence: PresenceState
     created_at: str
     last_seen_at: str
@@ -141,6 +142,7 @@ class PresenceReport(BaseModel):
     platform: DevicePlatform
     connector_version: str = Field(min_length=1, max_length=64)
     mode_hint: DeviceMode
+    orches_cli_installed: bool | None = Field(default=None, strict=True)
     sent_at: str
     color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     clear_color: bool = False

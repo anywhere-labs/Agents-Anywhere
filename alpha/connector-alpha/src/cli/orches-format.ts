@@ -687,7 +687,7 @@ _orches() {
     'completion:Generate shell completion script (zsh|bash|fish)'
   )
   sessions_cmds=(list ls read wait create send stop approve)
-  group_cmds=(ls list status members read post)
+  group_cmds=(ls list status members read catchup reply post artifact)
   files_cmds=(ls list search read write)
   drive_cmds=(ls list save)
   term_cmds=(ls list open read write close)
@@ -721,7 +721,7 @@ compdef _orches orches
   fi
   case "$cmd" in
     sessions) COMPREPLY=( $(compgen -W "list ls read wait create send stop approve" -- "$cur") ) ;;
-    group|groups) COMPREPLY=( $(compgen -W "ls list status members read post" -- "$cur") ) ;;
+    group|groups) COMPREPLY=( $(compgen -W "ls list status members read catchup reply post artifact" -- "$cur") ) ;;
     files) COMPREPLY=( $(compgen -W "ls list search read write" -- "$cur") ) ;;
     drive) COMPREPLY=( $(compgen -W "ls list save" -- "$cur") ) ;;
     term) COMPREPLY=( $(compgen -W "ls list open read write close" -- "$cur") ) ;;
@@ -737,7 +737,7 @@ complete -F _orches_completions orches
       `complete -c orches -f`,
       ...TOP_COMMANDS.map((c) => `complete -c orches -n "__fish_use_subcommand" -a "${c}"`),
       `complete -c orches -n "__fish_seen_subcommand_from sessions" -a "list ls read wait create send stop approve"`,
-      `complete -c orches -n "__fish_seen_subcommand_from group groups" -a "ls list status members read post"`,
+      `complete -c orches -n "__fish_seen_subcommand_from group groups" -a "ls list status members read catchup reply post artifact"`,
       `complete -c orches -n "__fish_seen_subcommand_from files" -a "ls list search read write"`,
       `complete -c orches -n "__fish_seen_subcommand_from drive" -a "ls list save"`,
       `complete -c orches -n "__fish_seen_subcommand_from term" -a "ls list open read write close"`,

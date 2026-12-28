@@ -14,6 +14,8 @@
 import { Context, Service, type Disposable } from "cordis";
 import { Mesh, Router, type MountOptions, type RunningServer } from "meshcall";
 
+import { orchesCliOnPath } from "../../cli/orches-installer.js";
+import type { AppChannel } from "../../common/channel.js";
 import type { DeviceMode } from "../../contracts/timeline-types.js";
 import { devicePlatform } from "../../runtime/device/device-ops.js";
 import type { MultiAgentAapHub } from "../../runtime/agents/multi-agent-aap-hub.js";
@@ -198,6 +200,7 @@ export class RemoteMeshService extends Service {
 // ---------------------------------------------------------------------------
 
 export interface PresencePluginConfig {
+  readonly channel: AppChannel;
   readonly connectorVersion: string;
   readonly stateDb: StateDb;
   readonly hub: MultiAgentAapHub;
@@ -214,6 +217,7 @@ export const PresencePlugin = {
   apply(ctx: Context, config: PresencePluginConfig) {
     const { profile, binding, initialTokens } = ctx.remoteMesh;
     const presence = new PresenceLoop({
+      probeOrchesCli: () => orchesCliOnPath({ channel: config.channel }),
       deviceId: binding.deviceId,
       platform: devicePlatform(),
       connectorVersion: config.connectorVersion,
@@ -259,6 +263,7 @@ export const PresencePlugin = {
     });
 
     presence.start();
+    ctx.hostBus.on("device:orches_checked", () => { void presence.refreshOrchesCli(); });
 
     ctx.hostBus.on("settings:changed", () => presence.reportNow());
     ctx.hostBus.on("projects:changed", () => presence.reportNow());
