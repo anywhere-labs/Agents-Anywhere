@@ -5,6 +5,8 @@
  * profile apply helpers.
  */
 
+import { isDeepStrictEqual } from "node:util";
+
 import { Context, Service } from "cordis";
 
 import type { AgentConfigFacet } from "../../plugin-sdk/index.js";
@@ -72,8 +74,20 @@ export class ConfigUtilsPluginService extends Service {
       ccSwitchCompatible: ccCaps?.ccSwitchCompatible ?? false,
       inspect: async ({ env }) => engineFor(env).inspect(agentId),
       diff: async (input, { env }) => engineFor(env).diff(agentId, input),
-      apply: async (input, { env }) => engineFor(env).apply(agentId, input),
-      restore: async ({ env }) => engineFor(env).restore(agentId),
+      async apply(input, { env }) {
+        const engine = engineFor(env);
+        const before = engine.activeLaunchEnv(agentId);
+        const result = engine.apply(agentId, input);
+        const changed = result.files_written.length > 0 || !isDeepStrictEqual(before, engine.activeLaunchEnv(agentId));
+        return { ...result, activation: changed ? "restart" : "unchanged" };
+      },
+      async restore({ env }) {
+        const engine = engineFor(env);
+        const before = engine.activeLaunchEnv(agentId);
+        const result = engine.restore(agentId);
+        const changed = result.files_restored.length > 0 || !isDeepStrictEqual(before, engine.activeLaunchEnv(agentId));
+        return { ...result, activation: changed ? "restart" : "unchanged" };
+      },
     };
   }
 }

@@ -1,0 +1,257 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { AapSessionEngine, cap } from "@anywhere-labs/aap";
+import { Mesh, Router } from "meshcall";
+import { AgentsClient } from "../generated/clients/agents.js";
+import { ConnectorHost } from "../src/index.js";
+import { createRestartCheck } from "../src/runtime/agents/drivers/restart-check.js";
+import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
+
+test("ACP and Codex restart checks only revisit a known blocker until it clears", (t) => {
+  const engine = new AapSessionEngine();
+  const now = new Date().toISOString();
+  const no = cap(false, false);
+  for (const id of ["one", "two"]) {
+    engine.registerSession({
+      id, agent: { id: "test" }, title: id, status: "idle", created_at: now, updated_at: now,
+      commands: [], selections: [], actions: [], capabilities: {
+        send: no, steer: no, queue: no, interrupt: no, rename: no, delete: no, fork: no,
+        rewind: no, set_selections: no, run_command: no, input_image: no, input_audio: no, input_file: no,
+      },
+    });
+  }
+  const canRestart = createRestartCheck(engine);
+  const lists = t.mock.method(engine, "listSessions");
+  engine.upsertTimelineSlot("two", {
+    id: "job", kind: "timeline", title: "Job", role: "subagent", status: "running", updated_at: now,
+  });
+  assert.equal(canRestart(), false);
+  assert.equal(canRestart(), false);
+  assert.equal(lists.mock.callCount(), 1);
+  engine.setQueued("one", [{ id: "q", parts: [], created_at: now }]);
+  engine.deleteSlot("two", "job");
+  assert.equal(canRestart(), false, "a different session is queued");
+  engine.setQueued("one", []);
+  assert.equal(canRestart(), true);
+});
+
+async function startHost(t: test.TestContext, dataDir: string) {
+  const host = new ConnectorHost({
+    dataDir, skipLock: true, port: 0, mcpPort: 0, enablePresence: false,
+    lanOptions: { disableMdns: true, allowPortFallback: true },
+    hubOptions: { tickIntervalMs: 0 },
+  });
+  const ready = await host.start();
+  const mesh = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  t.after(async () => { await mesh.close(); await host.stop(); });
+  return { host, agents: new AgentsClient(mesh, ready.local_tunnel.device_id) };
+}
+
+test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart during send or background work",
+  { timeout: 30000 }, async (t) => {
+    const dir = makeTempDir(t, "aa-activation-");
+    const pkg = path.join(dir, "plugins", "local");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, "aa-plugin.json"), JSON.stringify({ id: "local", apiVersion: 1, entry: "index.mjs" }));
+    writeFileSync(path.join(pkg, "index.mjs"), `
+      import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
+      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      import { setTimeout as delay } from "node:timers/promises";
+      const base = ${JSON.stringify(dir)} + "/";
+      const record = name => appendFileSync(base + name, "1");
+      const session = { id: "s", title: "Local", cwd: base, status: "idle", capabilities: {}, selections: [],
+        commands: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString(), agent: { id: "local" } };
+      export default defineAgentPlugin("local", () => ({
+        manifest: {
+          id: "local", name: "Local", protocol: "aap", platforms: ["macos", "linux", "windows"],
+          settingsSchema: [
+            { key: "mode", type: "text", label: "Mode", defaultValue: "default" },
+            { key: "flag", type: "boolean", label: "Flag", defaultValue: false },
+          ],
+          actions: [{ id: "change", label: "Change" }],
+        },
+        agentRuntime: {
+          async probe() { return { installed: true, program: "local" }; },
+          async createRuntime() {
+            record("started");
+            return {
+              handler: {
+                async getAgents() { return { agents: [] }; },
+                async getSessions() { return { sessions: [session] }; },
+                async getSession({session_id}) { return { session: { ...session, id: session_id } }; },
+                async getSlots() { record("hydrated"); throw Error("history must stay cold"); },
+                async *watchAgents() {}, async *watchSessions() {},
+                async send() {
+                  record("sending");
+                  while (!existsSync(base + "sent")) await delay(5);
+                  return { outcome: "started", turn_id: "t" };
+                },
+              },
+              async close() { record("closed"); }, onExit() { return () => {}; },
+              canRestart() { record("checked"); return !existsSync(base + "busy"); },
+            };
+          },
+        },
+        lifecycle: {
+          async onSettingsChanged(handle, patch) {
+            record("changes");
+            if (patch.mode === "retry" && !existsSync(base + "retried")) {
+              record("retried");
+              throw Error("sensitive-config-value");
+            }
+            if (patch.mode === "legacy-failure") return { ok: false };
+            if ("flag" in patch) return patch.flag ? "restart" : "unchanged";
+            return patch.mode === "later" ? "next-session" : "applied";
+          },
+        },
+        actions: { async invoke() { return { ok: true, restartRequired: true }; } },
+        mcpDriver: {
+          supportedTransports: ["stdio"], supportedScopes: ["user", "project"],
+          async list() { return []; },
+          async diff(servers) { return servers.map(s => ({ serverId: s.id, action: "add" })); },
+          async apply(servers, { scope, cwd }) {
+            writeFileSync((cwd || base) + "/" + scope + ".json", JSON.stringify(servers), { mode: 0o600 });
+            return { ok: true, changed: servers.length, activation: "restart" };
+          },
+          async remove(id, { scope, cwd }) {
+            if (id === "error") return { ok: false };
+            writeFileSync((cwd || base) + "/" + scope + ".json", "[]");
+            return { ok: true, activation: "applied" };
+          },
+        },
+      }));
+    `);
+    const { host, agents } = await startHost(t, dir);
+    const file = (name: string) => path.join(dir, name);
+    const count = (name: string) => existsSync(file(name)) ? readFileSync(file(name)).length : 0;
+    const update = (patch: Record<string, unknown>, auto = false) =>
+      agents.update_settings("local", undefined, undefined, undefined, undefined, undefined, auto,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch);
+    const pending = () => host.hub.runtimeInfo("local").restart_required;
+    await update({ mode: "initial" }, true);
+    assert.equal(count("started"), 0);
+    await host.hub.enableAgent("local");
+    await host.hub.ensureStarted("local");
+    await assert.rejects(update({ mode: "retry" }), (e: Error) => {
+      assert.match(e.message, /saved/);
+      assert.doesNotMatch(e.message, /sensitive-config-value/);
+      return true;
+    });
+    assert.equal((await agents.get_settings("local")).settings_values?.mode, "retry");
+    await update({ mode: "retry" });
+    await update({ mode: "retry" });
+    assert.equal(count("changes"), 2);
+    await assert.rejects(update({ mode: "legacy-failure" }), /saved/);
+    assert.equal((await update({ mode: "later" }, true)).restart_required, false);
+    assert.equal((await update({ flag: true })).restart_required, true);
+    assert.equal((await update({ flag: null })).restart_required, false);
+
+    const server = { id: "shared", transport: "stdio", enabled: true, command: "unused" } as const;
+    for (const scope of ["project", "user"] as const) {
+      await host.hub.updateAgentMcp("local", { scope, cwd: dir }, { servers: [server] });
+      assert.deepEqual(JSON.parse(readFileSync(file(scope + ".json"), "utf8")), [server]);
+    }
+    await assert.rejects(host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "error" }));
+    await host.hub.updateAgentMcp("local", { scope: "project", cwd: dir }, { remove: "shared" });
+    assert.equal(pending(), true);
+    await host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "shared" });
+    assert.equal(pending(), false);
+
+    await waitFor(() => host.hub.runtimes.get("local")?.childSessions.has("s"), 3000);
+    const send = host.hub.send({ session_id: "local:unlisted", client_msg_id: "one", parts: [{ type: "text", text: "test" }] }, {});
+    await waitFor(() => count("sending"), 3000);
+    try {
+      assert.equal(host.hub.runtimes.get("local")?.childSessions.has("unlisted"), false);
+      assert.equal((await update({ flag: true }, true)).restart_required, true);
+      assert.equal(count("checked"), 0);
+      assert.equal(count("closed"), 0);
+    } finally {
+      writeFileSync(file("busy"), "yes");
+      writeFileSync(file("sent"), "yes");
+      await send;
+    }
+    host.hub.refreshTick();
+    await waitFor(() => count("checked"), 3000);
+    assert.equal(count("closed"), 0);
+    unlinkSync(file("busy"));
+    await waitFor(() => { host.hub.refreshTick(); return count("started") === 2 && !pending(); }, 3000);
+    assert.equal(count("closed"), 1);
+    assert.equal(count("hydrated"), 0);
+    const action = await agents.invoke_agent_action("local", "change");
+    assert.equal(action.restart_required, true);
+    assert.equal(pending(), true);
+    await update({ mode: "live" }, true);
+    assert.equal(count("closed"), 1);
+  });
+
+test("live Codex settings and provider apply, edit, no-op and restore through real controllers", { timeout: 30000 }, async (t) => {
+  const dir = makeTempDir(t, "aa-activation-codex-");
+  const { host, agents } = await startHost(t, dir);
+  const script = path.join(dir, "server.mjs");
+  const config = path.join(dir, "config.toml");
+  writeFileSync(config, 'model = "original"\n');
+  writeFileSync(script, `
+    import { createInterface } from "node:readline";
+    for await (const line of createInterface({input: process.stdin})) {
+      const { id, method } = JSON.parse(line);
+      if (id !== undefined) console.log(JSON.stringify({ id, result: method.endsWith("/list") ? { data: [] } : {} }));
+    }
+  `);
+  host.stateDb.upsertAgentConfig("codex", {
+    command: process.execPath, args: [script], env: { CODEX_PATH: process.execPath, CODEX_HOME: dir, HOME: dir },
+  });
+  await host.hub.enableAgent("codex");
+  await host.hub.ensureStarted("codex");
+  const toggle = (flag: boolean | null) => agents.update_settings("codex", undefined, undefined, undefined, undefined,
+    undefined, false, undefined, undefined, undefined, undefined, undefined, undefined, flag);
+  assert.equal((await toggle(true)).restart_required, true);
+  assert.equal((await toggle(false)).restart_required, false);
+  const url = "https://example.invalid/v1";
+  const apply = () => agents.apply_agent_config("codex", undefined, "Test", url, "test-only", "openai-responses",
+    undefined, [{ id: "gpt-5" }], "gpt-5", undefined, undefined, undefined, false);
+  assert.equal((await apply()).restart_required, true);
+  assert.match(readFileSync(config, "utf8"), /example.invalid/);
+  await toggle(true);
+  assert.equal((await toggle(null)).restart_required, true, "model is still pending");
+  await host.hub.restartAgent("codex");
+  assert.equal((await apply()).restart_required, false);
+  assert.equal((await agents.restore_agent_config("codex", false)).restart_required, true);
+  assert.match(readFileSync(config, "utf8"), /original/);
+  const provider = await agents.save_provider("codex", undefined, "Test", url, "test-only", "gpt-5", "openai-responses");
+  await agents.switch_provider("codex", provider.id, false);
+  assert.match(readFileSync(config, "utf8"), /example.invalid/);
+  await host.hub.restartAgent("codex");
+  const epoch = () => host.hub.runtimes.get("codex")?.activeRuntimeEpoch;
+  const before = epoch();
+  await agents.save_provider("codex", provider.id, "Test", url, undefined, "gpt-5", "openai-responses");
+  assert.equal(epoch(), before);
+  const check = t.mock.method(host.hub.pluginBridge, "canRestartAgent", async () => false);
+  await agents.save_provider("codex", provider.id, "Test", url, undefined, "gpt-5.1", "openai-responses");
+  assert.equal(check.mock.callCount(), 1);
+  assert.equal(host.hub.runtimeInfo("codex").restart_required, true);
+  assert.equal(epoch(), before);
+  check.mock.restore();
+  await waitFor(() => {
+    host.hub.refreshTick();
+    return host.hub.runtimeInfo("codex").status === "running" && epoch() !== before;
+  }, 3000);
+  assert.match(readFileSync(config, "utf8"), /gpt-5.1/);
+  assert.notEqual(epoch(), before);
+  assert.equal(host.hub.runtimeInfo("codex").status, "running");
+
+  // Exercise the legacy RPC and controller without touching a desktop service.
+  const current = epoch();
+  const action = t.mock.method(host.hub.pluginBridge, "invokeAction", async () => ({
+    ok: true, restartRequired: true,
+    data: { restored: true, status: {
+      enabled: true, bridge_available: false, bridge_running: false, config_patched: false,
+      config_path: config, has_backup: false, stale_backup: false, last_error: null,
+    } },
+  }));
+  assert.equal((await agents.restore_codex_desktop_config()).restored, true);
+  assert.deepEqual(action.mock.calls[0]?.arguments.slice(0, 2), ["codex", "restore_codex_desktop_config"]);
+  assert.equal(host.hub.runtimeInfo("codex").restart_required, true);
+  assert.equal(epoch(), current);
+});

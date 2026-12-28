@@ -126,9 +126,9 @@ export function applyLegacyLiveSettingsToProcess(processHandle: { setCreateAppDa
   if (!Object.prototype.hasOwnProperty.call(settingsDelta, "agy_app_data_dir")) return;
   processHandle.setCreateAppDataDir(settingsDelta.agy_app_data_dir === "antigravity" ? "antigravity" : "antigravity-cli");
 }
-
 export interface LegacyIntegrationDispatchCtx {
   readonly bridge: PluginRuntimeBridge;
+  readonly invoke: (agentId: string, actionId: string) => Promise<unknown>;
   readonly requireKnown: (agentId: string) => void;
   readonly getEnv: (agentId: string) => Record<string, string>;
   readonly getSettings: (agentId: string) => Record<string, unknown>;
@@ -144,5 +144,5 @@ export async function forwardLegacyDesktopAction<T>(
 ): Promise<T> {
   const agentId = kind === "install_agy_sidecar" ? "antigravity" : "codex";
   ctx.requireKnown(agentId);
-  return (await ctx.bridge.invokeAction(agentId, kind, { env: ctx.getEnv(agentId), settings: ctx.getSettings(agentId) })).data as T;
+  return await ctx.invoke(agentId, kind) as T;
 }
