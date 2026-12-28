@@ -15,20 +15,47 @@ export interface DiffFile {
   lines: DiffLine[]
 }
 
+// Git quotes non-ASCII path bytes as octal escapes unless core.quotePath is disabled.
+// git status -z, unlike diff, always returns the literal path.
+function gitPath(path: string) {
+  if (!path.startsWith('"') || !path.endsWith('"')) return path
+  const escapes: Record<string, string> = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" }
+  return path.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\./g, (part) => {
+    if (part.length === 2) return escapes[part[1]] ?? part[1]
+    const bytes = part
+      .split("\\")
+      .slice(1)
+      .map((value) => parseInt(value, 8))
+    return new TextDecoder().decode(new Uint8Array(bytes))
+  })
+}
+
 function stripDiffPrefix(raw: string): string {
-  const cleaned = raw.trim().split("\t")[0]
-  return cleaned.replace(/^[ab]\//, "")
+  return gitPath(raw.split("\t")[0]).replace(/^[ab]\//, "")
+}
+
+function headerPaths(raw: string) {
+  const match = /^diff --git ("a\/(?:[^"\\]|\\.)*"|a\/.+?) ("b\/(?:[^"\\]|\\.)*"|b\/.+)$/.exec(raw)
+  if (!match) return
+  return [stripDiffPrefix(match[1]), stripDiffPrefix(match[2])]
 }
 
 export function parseUnifiedDiff(text: string): DiffFile[] {
   const files: DiffFile[] = []
   let cur: DiffFile | null = null
+  let combined = false
   for (const raw of text.split("\n")) {
+    if (raw.startsWith("diff --cc ") || raw.startsWith("diff --combined ")) {
+      combined = true
+      continue
+    }
+    if (combined && !raw.startsWith("diff --git ")) continue
+    combined = false
     if (raw.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw)
-      cur = { path: m?.[2] ?? raw.slice(11), status: "modified", additions: 0, deletions: 0, lines: [] }
-      if (m && m[1] !== m[2]) {
-        cur.from = m[1]
+      const paths = headerPaths(raw)
+      cur = { path: paths?.[1] ?? raw.slice(11), status: "modified", additions: 0, deletions: 0, lines: [] }
+      if (paths && paths[0] !== paths[1]) {
+        cur.from = paths[0]
         cur.status = "renamed"
       }
       files.push(cur)
@@ -65,7 +92,10 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
       else if (toPath && !cur.path) cur.path = toPath
       continue
     } else if (header && (raw.startsWith("--- ") || raw.startsWith("index "))) continue
-    else if (header && (raw.startsWith("rename from") || raw.startsWith("rename to") || raw.startsWith("similarity index")))
+    else if (
+      header &&
+      (raw.startsWith("rename from") || raw.startsWith("rename to") || raw.startsWith("similarity index"))
+    )
       continue
     else if (raw.startsWith("@@")) cur.lines.push({ kind: "hunk", text: raw })
     else if (raw.startsWith("+")) {

@@ -49,7 +49,7 @@ describe("ChangesTab Git status guard & failure disclosure", () => {
     )
 
     await waitFor(() => {
-      expect(gitStatus).toHaveBeenCalledWith(ONLINE_DEVICE, "/workspace/plain-dir")
+      expect(gitStatus).toHaveBeenCalledWith(ONLINE_DEVICE, "/workspace/plain-dir", { signal: expect.any(AbortSignal) })
     })
     await waitFor(() => {
       expect(screen.getByText("This directory is not a git repository.")).toBeTruthy()

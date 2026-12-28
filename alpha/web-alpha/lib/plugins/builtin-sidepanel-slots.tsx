@@ -122,6 +122,8 @@ const DiffPanelSlotView = memo(function DiffPanelSlotView({
     device: st.device,
     cwd: st.cwd,
     messages: st.messages,
+    edits: st.edits,
+    sessionId: st.sessionId,
     sessionStatus: st.control?.state,
   }))
   const actions = useSidePanelActions()
@@ -131,6 +133,8 @@ const DiffPanelSlotView = memo(function DiffPanelSlotView({
       device={s.device}
       cwd={s.cwd}
       messages={s.messages}
+      edits={s.edits}
+      sessionId={s.sessionId}
       sessionStatus={s.sessionStatus}
       active={active}
       reloadNonce={tabReloadNonce}

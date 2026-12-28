@@ -259,7 +259,7 @@ export interface FileFallbackActionCardProps {
   name: string
   size: number | null
   mtime?: string | null
-  reason: "binary" | "too_large" | "truncated"
+  reason: "binary" | "too_large" | "truncated" | "too_many_lines"
   previewLimit?: number
   loadedBytes?: number
   driveEnabled: boolean
@@ -308,7 +308,9 @@ export function FileFallbackActionCard({
         })
       : reason === "truncated" && loadedBytes !== undefined
         ? t("panel.truncated", { size: formatSize(loadedBytes) })
-        : t("panel.binary")
+        : reason === "too_many_lines"
+          ? t("preview.tooManyLines")
+          : t("panel.binary")
 
   const metadata = [
     name.match(/\.([a-z0-9]{1,12})$/i)?.[1]?.toUpperCase(),
