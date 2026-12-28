@@ -5,6 +5,7 @@
 
 import { z } from "meshcall";
 
+import { ACTIVATIONS } from "../plugin-sdk/index.js";
 import { AAP_STREAM_METHODS, AAP_UNARY_METHODS } from "./aap-proxy.js";
 
 export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
@@ -79,13 +80,16 @@ export const PluginStartAgentOutputSchema = z
   .object({
     agent_id: z.string(),
     protocol_version: z.union([z.literal(1), z.literal(2)]).nullable(),
+    supports_restart_check: z.boolean().optional(),
     runtime_epoch: z.number().int().positive(),
   })
   .meta({ id: "PluginStartAgentOutput" });
+export type PluginStartAgentOutput = z.infer<typeof PluginStartAgentOutputSchema>;
 
 export const PluginUpdateAgentRuntimeOutputSchema = z
   .object({
     restart_required: z.boolean(),
+    activation: z.enum(ACTIVATIONS).optional(),
   })
   .meta({ id: "PluginUpdateAgentRuntimeOutput" });
 

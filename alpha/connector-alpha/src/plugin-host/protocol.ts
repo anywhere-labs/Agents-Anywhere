@@ -10,9 +10,11 @@
 import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
+import type { AgentStartResult } from "./agent-platform-service.js";
 import { serializeAapError } from "./aap-proxy.js";
 import type {
   AgentAuthCheckContext,
+  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateContext,
   AgentBeforeUpdateResult,
@@ -62,6 +64,7 @@ import {
   PluginPayloadOutputSchema,
   PluginRuntimeHealthOutputSchema,
   PluginRuntimeListOutputSchema,
+  type PluginStartAgentOutput,
   PluginStartAgentOutputSchema,
   PluginStartupTimeoutOutputSchema,
   PluginSummarySchema,
@@ -256,12 +259,13 @@ export interface PluginRuntimeHandlers {
     sessionHints?: RuntimeSessionHintsSnapshot;
     customLaunch?: CustomAgentLaunchSpec;
     signal?: AbortSignal;
-  }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
+  }) => Promise<AgentStartResult>;
   readonly updateAgentRuntime: (params: {
     agentId: string;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }) => Promise<{ restartRequired: boolean }>;
+  }) => Promise<{ restartRequired: boolean } & ActivationResult>;
+  readonly canRestartAgent?: (agentId: string, runtimeEpoch: number) => Promise<boolean>;
   readonly stopAgent: (agentId: string, expectedEpoch?: number) => Promise<void>;
   readonly getAddonStatus: (
     agentId: string,
@@ -292,8 +296,8 @@ export interface PluginRuntimeHandlers {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string>,
-  ) => Promise<AgentConfigApplyResult>;
-  readonly restoreConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigRestoreResult>;
+  ) => Promise<AgentConfigApplyResult & ActivationResult>;
+  readonly restoreConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigRestoreResult & ActivationResult>;
   readonly listMcp: (
     agentId: string,
     scope: McpScopeKind,
@@ -313,14 +317,14 @@ export interface PluginRuntimeHandlers {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
-  ) => Promise<{ ok: boolean; changed: number }>;
+  ) => Promise<{ ok: boolean; changed: number } & ActivationResult>;
   readonly removeMcp: (
     agentId: string,
     serverId: string,
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
-  ) => Promise<{ ok: boolean }>;
+  ) => Promise<{ ok: boolean } & ActivationResult>;
   readonly aapUnary: (
     agentId: string,
     method: AapUnaryMethod,
@@ -709,7 +713,7 @@ export class PluginRuntimeService {
     session_hints: RuntimeSessionHintsSnapshot | undefined,
     custom_launch: CustomAgentLaunchSpec | undefined,
     ctx: RpcContext,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
+  ): Promise<PluginStartAgentOutput> {
     const res = await this._handlers.startAgent({
       agentId: agent_id,
       title,
@@ -730,6 +734,7 @@ export class PluginRuntimeService {
       agent_id: res.agentId,
       protocol_version: res.protocolVersion,
       runtime_epoch: res.runtimeEpoch,
+      supports_restart_check: res.supportsRestartCheck === true,
     };
   }
 
@@ -748,13 +753,22 @@ export class PluginRuntimeService {
     settings: Record<string, unknown> | undefined,
     hints_patch: RuntimeSessionHintsPatch | undefined,
     _ctx: RpcContext,
-  ): Promise<{ restart_required: boolean }> {
+  ): Promise<{ restart_required: boolean } & ActivationResult> {
     const res = await this._handlers.updateAgentRuntime({
       agentId: agent_id,
       ...(settings !== undefined ? { settings } : {}),
       ...(hints_patch !== undefined ? { hintsPatch: hints_patch } : {}),
     });
-    return { restart_required: res.restartRequired };
+    return { restart_required: res.restartRequired, ...(res.activation ? { activation: res.activation } : {}) };
+  }
+
+  @query({
+    description: "Check whether the current plugin handle confirms an automatic restart is safe.",
+    input: { agent_id: z.string().min(1), runtime_epoch: z.number().int().positive() },
+    output: z.object({ safe: z.boolean() }).meta({ id: "PluginCanRestartOutput" }),
+  })
+  async can_restart_agent(agent_id: string, runtime_epoch: number, _ctx: RpcContext): Promise<{ safe: boolean }> {
+    return { safe: await this._handlers.canRestartAgent?.(agent_id, runtime_epoch) === true };
   }
 
   @mutates({

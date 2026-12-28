@@ -343,7 +343,8 @@ export interface AgentAuthFacet {
 }
 
 /** Set by the service that observed the change. Absence means a legacy result. */
-export type Activation = "unchanged" | "applied" | "next-session" | "restart";
+export const ACTIVATIONS = ["unchanged", "applied", "next-session", "restart"] as const;
+export type Activation = (typeof ACTIVATIONS)[number];
 export interface ActivationResult {
   readonly activation?: Activation;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -52,20 +52,25 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
   const script = path.join(dataDir, "local.mjs");
   writeFileSync(script, `
     import { createInterface } from "node:readline";
+    import { appendFileSync } from "node:fs";
+    const history = Array.from({ length: 300 }, (_, i) => ({
+      id: "cold-" + i, sessionId: "cold-" + i, cwd: process.cwd(), title: "History " + i,
+    }));
     const thread = { id: "test-thread", cwd: process.cwd(), name: null };
     const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method, params } = JSON.parse(line);
       if (id === undefined) continue;
+      if (JSON.stringify(params)?.includes("cold-")) appendFileSync(${JSON.stringify(path.join(dataDir, "cold-reads"))}, method);
       let result = {};
       if (method === "initialize") result = {
         protocolVersion: 2, info: { name: "local", version: "1" },
         capabilities: { session: { prompt: {} } }, authMethods: [],
       };
-      if (method === "session/list") result = { sessions: [] };
+      if (method === "session/list") result = { sessions: history };
       if (method === "session/new") result = { sessionId: "local-session", configOptions: [] };
       if (method === "session/prompt") result = { messageId: "msg" };
-      if (method.endsWith("/list")) result.data = [];
+      if (method.endsWith("/list")) result.data = method === "thread/list" ? history : [];
       if (method === "thread/start" || method === "thread/read") result = { thread };
       if (method === "turn/start") result = { turn: { id: "first" } };
       send({ id, result });
@@ -82,10 +87,17 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
   for (const agentId of ["example-acp", "amp", "codex"]) {
     const probe = await client.probeAgent(agentId, { customCommand: process.execPath, platform: "linux", env });
     assert.equal(probe.installed, true);
-    await client.startAgent({
+    const started = await client.startAgent({
       agentId, title: agentId, defaultCwd: dataDir, command: process.execPath, args: [script], env,
     }, 5000);
     const handler = client.createRemoteAapHandler(agentId);
+    const { sessions } = await handler.getSessions({ summary_only: true }, {});
+    assert.equal(sessions.filter(s => s.id.startsWith("cold-")).length, 300, agentId);
+    assert.equal(started.supports_restart_check, true);
+    assert.equal(await client.canRestartAgent(agentId, started.runtime_epoch + 1), false);
+    assert.equal(await client.canRestartAgent(agentId, started.runtime_epoch), true);
+    const reads = path.join(dataDir, "cold-reads");
+    assert.equal(existsSync(reads) ? readFileSync(reads, "utf8") : "", "");
     const { session } = await handler.createSession({ cwd: dataDir }, {});
     const session_id = session.id;
     const sent = await handler.send({ session_id, client_msg_id: "local", parts: [{ type: "text", text: "hello" }] }, {});

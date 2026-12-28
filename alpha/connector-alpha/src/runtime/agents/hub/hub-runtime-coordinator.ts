@@ -45,6 +45,7 @@ import {
 import type { SessionInteractionWatcher } from "../session-interaction-watcher.js";
 import type { SessionProgressWatcher } from "../session-progress-watcher.js";
 import type { HubCatalogRegistry, ResolvedHubLaunchPlan } from "./hub-catalog-registry.js";
+import { observedBusy, RuntimeActivation, type AgentChange } from "./hub-activation.js";
 import { HubPluginBridge } from "./hub-plugin-bridge.js";
 import type { HubSessionOverlay } from "./hub-session-overlay.js";
 import {
@@ -282,6 +283,9 @@ export class HubRuntimeCoordinator {
     rt = {
       id: agentId,
       process: proc,
+      activation: new RuntimeActivation(),
+      submissions: 0,
+      submissionRevision: 0,
       startPromise: null,
       startGeneration: 0,
       startLaunchMode: null,
@@ -470,6 +474,7 @@ export class HubRuntimeCoordinator {
         if (rt.startGeneration !== gen) {
           throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
         }
+        rt.activation = new RuntimeActivation(plan.settings);
         this.telemetry?.recordAgentLifecycle({ agentId: rt.id, op: "launch", outcome: "ok" });
       } catch (err) {
         if (!(err instanceof AapError && err.code === "cancelled")) {
@@ -629,6 +634,7 @@ export class HubRuntimeCoordinator {
     const seconds = this.stateDb.getSettings().idleSleepSeconds;
     if (seconds === null || seconds <= 0) return false;
     if (this.activeWatchers > 0 || this.runningTurns() > 0) return false;
+    if ([...this.runtimes.values()].some((rt) => rt.submissions || rt.activation.automatic)) return false;
     const running = [...this.runtimes.values()].filter(
       (rt) => rt.process.status === "running" || rt.process.status === "starting",
     );
@@ -650,6 +656,9 @@ export class HubRuntimeCoordinator {
     if (this.sleeping || this.disposed) return;
     for (const rt of this.runtimes.values()) {
       if (rt.process.status !== "running") continue;
+      if (rt.activation.automatic && !this.writes.has(rt.id)) {
+        void this.withAgentWrite(rt.id, () => this.restartWhenSafe(rt)).catch(noop);
+      }
       if (this.now() - rt.lastRefreshAt < this.refreshIntervalMs) continue;
       void this.onRefreshRuntime(rt, { force: true }).catch((err) =>
         this.log("warn", "periodic refresh failed", { agent_id: rt.id, error: errMessage(err) }),
@@ -798,47 +807,88 @@ export class HubRuntimeCoordinator {
     });
   }
 
+  private readonly writes = new Map<string, Promise<unknown>>();
+
+  /** Order the actual write and its live notification together, including retries after errors. */
+  async withAgentWrite<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.writes.get(agentId);
+    const next = (previous ?? Promise.resolve()).then(work, work);
+    this.writes.set(agentId, next);
+    try {
+      return await next;
+    } finally {
+      if (this.writes.get(agentId) === next) this.writes.delete(agentId);
+    }
+  }
+
+  async duringSubmission<T>(agentId: string, submit: () => Promise<T>): Promise<T> {
+    const rt = this.runtimeFor(agentId);
+    rt.submissions++;
+    rt.submissionRevision++;
+    try {
+      return await submit();
+    } finally {
+      rt.submissions--;
+    }
+  }
+
+  private async restartWhenSafe(rt: AgentRuntime): Promise<boolean> {
+    const state = rt.activation;
+    if (!state.automatic || observedBusy(rt)) return false;
+    const revision = rt.submissionRevision;
+    if (!await rt.process.canRestart().catch(() => false) || revision !== rt.submissionRevision) return false;
+    if (this.disposed || this.sleeping || this.runtimes.get(rt.id) !== rt || rt.activation !== state ||
+        !state.automatic || observedBusy(rt) || rt.process.status !== "running") return false;
+    const info = await this.restartAgent(rt.id);
+    return info.status === "running" && rt.activation !== state;
+  }
+
   async onAgentSettingsChanged(
     agentId: string,
-    options: { restartIfRunning?: boolean; force?: boolean; settingsDelta?: Record<string, unknown> } = {},
+    options: AgentChange = {},
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
+    const rt = this.runtimes.get(agentId);
+    const current = () => ({ restart_required: rt?.process.restartRequired ?? false, restarted: false });
+    if (options.change?.activation === "unchanged") return current();
     this.cacheDb.invalidateAgentCaps(agentId);
     this.lastCapsJson.delete(agentId);
-    this.catalogRegistry.invalidateScanCache();
+    // A driver already evaluated its own write. Only host launch fields need a new executable scan.
+    const checkLaunch = options.checkLaunch ?? !options.change;
+    if (checkLaunch) this.catalogRegistry.invalidateScanCache();
 
-    if (options.settingsDelta && Object.prototype.hasOwnProperty.call(options.settingsDelta, "auto_title")) {
-      const enabled = this.catalogRegistry.effectiveAutoTitle(agentId) === true;
-      this.pushSessionHintsPatch(agentId, { autoTitleEnabled: enabled });
+    if (!rt || rt.process.status !== "running") return current();
+    const state = rt.activation;
+    const auto = options.restartIfRunning === true && rt.process.supportsRestartCheck;
+    if (options.settingsDelta) {
+      const desired = this.catalogRegistry.effectivePluginSettings(agentId);
+      const delta = state.changed(options.settingsDelta, desired);
+      if (Object.hasOwn(delta, "auto_title")) {
+        this.pushSessionHintsPatch(agentId, { autoTitleEnabled: this.catalogRegistry.effectiveAutoTitle(agentId) === true });
+      }
+      const keys = Object.keys(delta);
+      if (keys.length) {
+        try {
+          const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta);
+          if (rt.activation !== state || rt.process.status !== "running") return current();
+          state.settings(keys, desired, result, auto);
+        } catch {
+          throw new AapError("internal", "Settings were saved but the running agent could not apply them. Retry the update.", {
+            retryable: true, details: { reason: "settings_activation_failed" },
+          });
+        }
+      }
     }
+    if (options.change) state.record(options.change.keys, options.change.activation, auto);
+    if (options.force) state.record(["model"], "restart", auto);
 
-    const rt = this.runtimes.get(agentId);
-    if (!rt || rt.process.status !== "running") {
-      return { restart_required: false, restarted: false };
+    if (checkLaunch) {
+      const resolved = await this.catalogRegistry.resolveLaunchPlan(agentId);
+      if (rt.activation !== state || rt.process.status !== "running") return current();
+      state.launch(!resolved.ok || resolved.fingerprint !== rt.process.fingerprint, auto);
     }
-
-    let pluginRestartRequired = false;
-    if (options.settingsDelta && Object.keys(options.settingsDelta).length > 0) {
-      const liveRes = await this.pluginBridgeAdapter
-        .applyRuntimeSettings(agentId, options.settingsDelta)
-        .catch(() => ({ restartRequired: false }));
-      pluginRestartRequired = liveRes.restartRequired;
-    }
-
-    const resolved = await this.catalogRegistry.resolveLaunchPlan(agentId);
-    const changed =
-      options.force === true ||
-      pluginRestartRequired ||
-      !resolved.ok ||
-      resolved.fingerprint !== rt.process.fingerprint;
-    if (!changed) {
-      return { restart_required: false, restarted: false };
-    }
-    if (options.restartIfRunning) {
-      await this.restartAgent(agentId);
-      return { restart_required: false, restarted: true };
-    }
-    rt.process.markRestartRequired();
-    return { restart_required: true, restarted: false };
+    rt.process.setRestartRequired(state.required);
+    if (auto && await this.restartWhenSafe(rt)) return { restart_required: false, restarted: true };
+    return current();
   }
 
   // ── Enable / disable / restart ─────────────────────────────────────────────────────────────────────────────────

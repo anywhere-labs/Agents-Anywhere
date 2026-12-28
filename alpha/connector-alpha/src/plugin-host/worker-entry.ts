@@ -374,6 +374,7 @@ async function main(): Promise<void> {
           ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
         }),
       ),
+    canRestartAgent: (agentId, epoch) => agentPlatform.canRestartAgent(agentId, epoch),
     stopAgent: (agentId, expectedEpoch) =>
       runWithAapErrors(() =>
         agentPlatform.stopAgent(

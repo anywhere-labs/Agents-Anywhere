@@ -24,6 +24,7 @@ import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
 import type { PluginAgentExitedEvent } from "../../../plugin-host/schemas.js";
 import type { PluginHostSnapshot } from "../../../plugin-host/supervisor.js";
 import type {
+  ActivationResult,
   RuntimeSessionHintsPatch,
   RuntimeSessionHintsSnapshot,
 } from "../../../plugin-sdk/index.js";
@@ -305,15 +306,14 @@ export class HubPluginBridge {
   async applyRuntimeSettings(
     agentId: string,
     settingsDelta: Record<string, unknown>,
-  ): Promise<{ restartRequired: boolean }> {
+  ): Promise<{ restartRequired: boolean } & ActivationResult> {
     const rt = this.runtimes.get(agentId);
     if (!rt || rt.process.status !== "running") {
       return { restartRequired: false };
     }
     if (rt.backedByPluginBridge) {
       const bridge = this.getBridge();
-      const res = await bridge.updateAgentRuntime({ agentId, settings: settingsDelta });
-      return { restartRequired: res.restartRequired };
+      return bridge.updateAgentRuntime({ agentId, settings: settingsDelta });
     }
     // Non-bridge injected-factory test runtime fallback: apply live hooks & inspect schema.
     applyLegacyLiveSettingsToProcess(rt.process, settingsDelta);
@@ -436,6 +436,9 @@ export class HubPluginBridge {
       const handle: AgentHandle = {
         handler,
         protocolVersion: started.protocolVersion,
+        ...(started.supportsRestartCheck
+          ? { canRestart: () => bridge.canRestartAgent(spec.agentId, started.runtimeEpoch) }
+          : {}),
         close: async () => {
           exitCallbacks.clear();
           // Guard against stale late closes killing a newer runtime epoch on the Worker.

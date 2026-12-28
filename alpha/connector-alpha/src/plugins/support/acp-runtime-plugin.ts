@@ -6,6 +6,7 @@
  * `inject: ["agentPlatform", "acpRuntime"]`.
  */
 
+import { createRestartCheck } from "../../runtime/agents/drivers/restart-check.js";
 import { Context, Service } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapter-acp";
@@ -166,6 +167,7 @@ export class AcpRuntimePluginService extends Service implements AcpRuntime {
 
     return {
       handler: adapter,
+      canRestart: createRestartCheck(adapter.engine),
       protocolVersion: adapter.negotiatedProtocolVersion,
       close: () => adapter.close(),
       onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),

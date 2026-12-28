@@ -100,7 +100,9 @@ test("an old disposer cannot unpublish an alias or close a replacement runtime",
   const remove = host.registerAgent(legacy("same"));
   await remove();
   const removeNext = host.registerAgent(legacy("same"));
-  await host.startAgent("same", launch);
+  const started = await host.startAgent("same", launch);
+  assert.equal(started.supportsRestartCheck, false);
+  assert.equal(await host.canRestartAgent("same", started.runtimeEpoch), false);
   await remove();
   assert.equal(host.hasAgent("same-alias"), true);
   assert.equal(host.isAgentRunning("same"), true);

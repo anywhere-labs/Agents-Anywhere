@@ -378,11 +378,11 @@ export class HubSessionMutations {
       };
     };
 
-    if (!dedupKey) {
-      return { response: await execute(), deduplicated: false };
-    }
-    const { value, deduplicated } = await this.createIdempotency.run(dedupKey, execute);
-    return { response: value, deduplicated };
+    return this.runtimeCoordinator.duringSubmission(agentId, async () => {
+      if (!dedupKey) return { response: await execute(), deduplicated: false };
+      const { value, deduplicated } = await this.createIdempotency.run(dedupKey, execute);
+      return { response: value, deduplicated };
+    });
   }
 
   async sendWithDedup(
@@ -483,12 +483,15 @@ export class HubSessionMutations {
         return result;
       });
 
-    if (!dedupKey) return { result: await execute(), deduplicated: false };
-    const { value, deduplicated } = await this.sendIdempotency.run(
-      `${params.session_id}\0${params.slot_id ?? ""}\0${dedupKey}`,
-      execute,
-    );
-    return { result: value, deduplicated };
+    const { agentId } = this.sessionIndex.parseSessionId(params.session_id);
+    return this.runtimeCoordinator.duringSubmission(agentId, async () => {
+      if (!dedupKey) return { result: await execute(), deduplicated: false };
+      const { value, deduplicated } = await this.sendIdempotency.run(
+        `${params.session_id}\0${params.slot_id ?? ""}\0${dedupKey}`,
+        execute,
+      );
+      return { result: value, deduplicated };
+    });
   }
 
   async renameSession(

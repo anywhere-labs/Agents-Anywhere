@@ -58,7 +58,7 @@ import {
   createInProcessPluginBridge,
   type PluginRuntimeBridge,
 } from "../../plugin-host/bridge.js";
-import type { AgentPluginManifest } from "../../plugin-sdk/index.js";
+import type { AgentPluginManifest, McpScopeKind, McpServerConfigEntry } from "../../plugin-sdk/index.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { StateDb } from "../../storage/state-db.js";
@@ -76,6 +76,7 @@ import type { AgentHandlerFactory } from "./agent-process.js";
 import type { CcSwitchStore } from "./cc-switch.js";
 import type { AgentDriverRegistryService, AgentSupervisorService } from "./drivers/index.js";
 import { HubEventBus } from "./hub-cordis.js";
+import { activationOf, type AgentChange } from "./hub/hub-activation.js";
 import { HubCatalogRegistry } from "./hub/hub-catalog-registry.js";
 import { HubRuntimeCoordinator } from "./hub/hub-runtime-coordinator.js";
 import { HubSessionIndex } from "./hub/hub-session-index.js";
@@ -616,9 +617,47 @@ export class MultiAgentAapHub implements AapHandler {
     return this.sessionIndex.parseSessionId(composite);
   }
 
+  withAgentWrite<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    return this.runtimeCoordinator.withAgentWrite(agentId, work);
+  }
+
+  /** Host-internal MCP sync. A driver owns the file format and reports activation after persistence. */
+  async updateAgentMcp(
+    agentId: string,
+    target: { scope: McpScopeKind; cwd?: string; restartIfRunning?: boolean },
+    operation: { servers: readonly McpServerConfigEntry[] } | { remove: string },
+  ) {
+    return this.withAgentWrite(agentId, async () => {
+      if (!this.manifestOf(agentId)?.capabilities?.supportsMcp) {
+        throw new AapError("unsupported_capability", "Agent does not support MCP configuration");
+      }
+      if (target.scope === "project" && !target.cwd) {
+        throw new AapError("invalid_argument", "Project MCP configuration needs a working directory");
+      }
+      const { scope, restartIfRunning } = target;
+      const cwd = scope === "project" ? target.cwd : undefined;
+      const env = Object.fromEntries(Object.entries(this.effectiveAgentEnv(agentId))
+        .filter((pair): pair is [string, string] => pair[1] !== undefined));
+      const bridge = this.pluginBridge;
+      await bridge.ready;
+      const options = { cwd, env };
+      const ids = "servers" in operation
+        ? (await bridge.diffMcp(agentId, operation.servers, scope, options))
+            .filter((item) => item.action !== "unchanged").map((item) => item.serverId)
+        : [operation.remove];
+      const result = "servers" in operation
+        ? await bridge.applyMcp(agentId, operation.servers, scope, options)
+        : await bridge.removeMcp(agentId, operation.remove, scope, options);
+      const activation = activationOf(result, "changed" in result && result.changed === 0 ? "unchanged" : "restart");
+      const keys = ids.map((id) => JSON.stringify(["mcp", scope, cwd, id]));
+      const outcome = await this.onAgentSettingsChanged(agentId, { restartIfRunning, change: { keys, activation } });
+      return { ...result, ...outcome };
+    });
+  }
+
   onAgentSettingsChanged(
     agentId: string,
-    options?: { restartIfRunning?: boolean; force?: boolean; settingsDelta?: Record<string, unknown> },
+    options?: AgentChange,
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
     return this.runtimeCoordinator.onAgentSettingsChanged(agentId, options);
   }

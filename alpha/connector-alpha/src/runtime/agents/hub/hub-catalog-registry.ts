@@ -317,7 +317,11 @@ export class HubCatalogRegistry {
     if (this.customAgent(agentId)) return {};
     const manifest = this.manifestsById.get(agentId);
     const config = this.stateDb.getAgentConfig(agentId);
-    return buildEffectivePluginSettings(agentId, manifest, config);
+    const settings = buildEffectivePluginSettings(agentId, manifest, config);
+    for (const field of manifest?.settingsSchema ?? []) {
+      if (field.defaultValue != null && !Object.hasOwn(settings, field.key)) settings[field.key] = field.defaultValue;
+    }
+    return settings;
   }
 
   effectiveProxy(agentId: string): ProxyConfig {
@@ -735,17 +739,7 @@ export class HubCatalogRegistry {
     const settings = this.effectivePluginSettings(agentId);
     const proxy = this.effectiveProxy(agentId);
 
-    // Settings keys with `restartRequired === false` (e.g. hot-updated storage dir) and `auto_title`
-    // (synced live via `RuntimeSessionHints`) must not alter the launch fingerprint.
-    const restartSettings: Record<string, unknown> = {};
-    const schemaByKey = new Map((manifest.settingsSchema ?? []).map((f) => [f.key, f]));
-    for (const [k, v] of Object.entries(settings)) {
-      if (k === "auto_title") continue;
-      const field = schemaByKey.get(k);
-      if (field?.restartRequired === false) continue;
-      restartSettings[k] = v;
-    }
-
+    // Plugin settings are evaluated against the live handle by its lifecycle service.
     const fingerprint = hashLaunchFingerprint({
       kind: "plugin",
       agentId,
@@ -753,7 +747,6 @@ export class HubCatalogRegistry {
       command: resolvedProgram,
       args: extraArgs,
       env: mergedUserEnv,
-      settings: restartSettings,
       proxy,
     });
 

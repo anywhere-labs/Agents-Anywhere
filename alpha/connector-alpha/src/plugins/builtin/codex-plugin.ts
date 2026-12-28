@@ -7,6 +7,7 @@
  * ChatGPT subscription usage, auth, native `config.toml` driver, and Windows daemon pre-update hook.
  */
 
+import { createRestartCheck } from "../../runtime/agents/drivers/restart-check.js";
 import { execFile } from "node:child_process";
 
 import { AapError } from "@anywhere-labs/aap";
@@ -395,6 +396,7 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
             }
             const handle: AgentHandle = {
               handler: adapter,
+              canRestart: createRestartCheck(adapter.engine),
               protocolVersion: null,
               close: () => adapter.close(),
               onExit: exit.onExit,

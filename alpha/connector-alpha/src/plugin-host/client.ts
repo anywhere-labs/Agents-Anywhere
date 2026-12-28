@@ -9,6 +9,7 @@ import type { Mesh } from "meshcall";
 import { PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import { deserializeAapError } from "./aap-proxy.js";
 import type {
+  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateResult,
   AgentLaunchMode,
@@ -45,6 +46,7 @@ import {
 import type {
   CustomAgentLaunchSpec,
   PluginRuntimeHealthOutput,
+  PluginStartAgentOutput,
   PluginSummary,
 } from "./schemas.js";
 
@@ -341,10 +343,10 @@ export class PluginRuntimeClient {
       signal?: AbortSignal;
     },
     timeoutMs: number | null = null,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
+  ): Promise<PluginStartAgentOutput> {
     return this._call<
       Record<string, unknown>,
-      { agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }
+      PluginStartAgentOutput
     >(
       "start_agent",
       {
@@ -374,8 +376,8 @@ export class PluginRuntimeClient {
       hintsPatch?: RuntimeSessionHintsPatch;
     },
     timeoutMs = 15_000,
-  ): Promise<{ restart_required: boolean }> {
-    return this._call<Record<string, unknown>, { restart_required: boolean }>(
+  ): Promise<{ restart_required: boolean } & ActivationResult> {
+    return this._call<Record<string, unknown>, { restart_required: boolean } & ActivationResult>(
       "update_agent_runtime",
       {
         agent_id: params.agentId,
@@ -384,6 +386,13 @@ export class PluginRuntimeClient {
       },
       timeoutMs,
     );
+  }
+
+  async canRestartAgent(agentId: string, runtimeEpoch: number): Promise<boolean> {
+    const result = await this._call<Record<string, unknown>, { safe: boolean }>(
+      "can_restart_agent", { agent_id: agentId, runtime_epoch: runtimeEpoch }, 3000,
+    );
+    return result.safe;
   }
 
   async stopAgent(
@@ -484,16 +493,16 @@ export class PluginRuntimeClient {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string> = {},
-  ): Promise<AgentConfigApplyResult> {
-    const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult }>(
+  ): Promise<AgentConfigApplyResult & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult & ActivationResult }>(
       "apply_config",
       { agent_id: agentId, input: input as unknown as Record<string, unknown>, env },
     );
     return res.payload;
   }
 
-  async restoreConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigRestoreResult> {
-    const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult }>(
+  async restoreConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigRestoreResult & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult & ActivationResult }>(
       "restore_config",
       { agent_id: agentId, env },
     );
@@ -542,10 +551,10 @@ export class PluginRuntimeClient {
     servers: readonly McpServerConfigEntry[],
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
-  ): Promise<{ ok: boolean; changed: number }> {
+  ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
     const res = await this._call<
       Record<string, unknown>,
-      { payload: { ok: boolean; changed: number } }
+      { payload: { ok: boolean; changed: number } & ActivationResult }
     >(
       "apply_mcp",
       {
@@ -564,8 +573,8 @@ export class PluginRuntimeClient {
     serverId: string,
     scope: McpScopeKind,
     opts: { cwd?: string; env?: Record<string, string> } = {},
-  ): Promise<{ ok: boolean }> {
-    const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } }>(
+  ): Promise<{ ok: boolean } & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } & ActivationResult }>(
       "remove_mcp",
       {
         agent_id: agentId,

@@ -20,7 +20,8 @@ import {
   type AgentHandle,
   type AgentDefinition,
   type AgentServices,
-  type Activation,
+  ACTIVATIONS,
+  type ActivationResult,
   type AgentPluginManifest,
   type AgentProbeContext,
   type AgentProbeResult,
@@ -165,6 +166,7 @@ export interface AgentStartResult {
   readonly agentId: string;
   readonly protocolVersion: 1 | 2 | null;
   readonly runtimeEpoch: number;
+  readonly supportsRestartCheck?: boolean;
 }
 
 const AGENT_ID_STRICT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -557,6 +559,7 @@ export class AgentPlatformService extends Service {
           agentId: id,
           protocolVersion: existing.handle.protocolVersion ?? null,
           runtimeEpoch: existing.runtimeEpoch,
+          supportsRestartCheck: typeof existing.handle.canRestart === "function",
         };
       }
 
@@ -677,6 +680,7 @@ export class AgentPlatformService extends Service {
         agentId: id,
         protocolVersion: handle.protocolVersion ?? null,
         runtimeEpoch,
+        supportsRestartCheck: typeof handle.canRestart === "function",
       };
     })();
 
@@ -696,7 +700,7 @@ export class AgentPlatformService extends Service {
       readonly settings?: Readonly<Record<string, unknown>>;
       readonly hintsPatch?: RuntimeSessionHintsPatch;
     },
-  ): Promise<{ restartRequired: boolean; activation?: Activation }> {
+  ): Promise<{ restartRequired: boolean } & ActivationResult> {
     const resolvedId = this.resolveAgentId(rawId);
     const entry = this._agents.get(resolvedId);
     const id = entry ? entry.normalizedManifest.id : rawId.trim();
@@ -715,7 +719,13 @@ export class AgentPlatformService extends Service {
         if (this._live.get(id) !== live) {
           throw new AapError("cancelled", `Plugin agent "${id}" changed during update`);
         }
-        if (typeof res === "string") return { activation: res, restartRequired: res === "restart" };
+        if (typeof res === "string") {
+          if (!ACTIVATIONS.includes(res)) throw new AapError("internal", "Invalid settings activation");
+          return { activation: res, restartRequired: res === "restart" };
+        }
+        if (res && "ok" in res && res.ok === false) {
+          throw new AapError("internal", "Plugin rejected settings update");
+        }
         restartRequired = Boolean(res?.restartRequired);
       } else {
         const schema = entry.normalizedManifest.settingsSchema ?? [];
@@ -727,6 +737,13 @@ export class AgentPlatformService extends Service {
       }
     }
     return { restartRequired };
+  }
+
+  async canRestartAgent(rawId: string, runtimeEpoch: number): Promise<boolean> {
+    const id = this.resolveAgentId(rawId);
+    const live = this._live.get(id);
+    if (live?.runtimeEpoch !== runtimeEpoch || !live.handle.canRestart) return false;
+    return await live.handle.canRestart() === true && this._live.get(id) === live;
   }
 
   async stopAgent(rawId: string, options?: { expectedEpoch?: number }): Promise<void> {
@@ -875,7 +892,7 @@ export class AgentPlatformService extends Service {
     rawId: string,
     input: AgentConfigApplyInput,
     env: NodeJS.ProcessEnv,
-  ): Promise<AgentConfigApplyResult> {
+  ): Promise<AgentConfigApplyResult & ActivationResult> {
     const entry = this._requireEntry(rawId);
     const configDriver = entry.scope.get("configDriver");
     if (!configDriver) {
@@ -884,7 +901,7 @@ export class AgentPlatformService extends Service {
     return configDriver.apply(input, { env });
   }
 
-  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigRestoreResult> {
+  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigRestoreResult & ActivationResult> {
     const entry = this._requireEntry(rawId);
     const configDriver = entry.scope.get("configDriver");
     if (!configDriver) {
@@ -922,7 +939,7 @@ export class AgentPlatformService extends Service {
     rawId: string,
     servers: readonly McpServerConfigEntry[],
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
-  ): Promise<{ ok: boolean; changed: number }> {
+  ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
     const entry = this._requireEntry(rawId);
     const mcpDriver = entry.scope.get("mcpDriver");
     if (!mcpDriver) {
@@ -935,7 +952,7 @@ export class AgentPlatformService extends Service {
     rawId: string,
     serverId: string,
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
-  ): Promise<{ ok: boolean }> {
+  ): Promise<{ ok: boolean } & ActivationResult> {
     const entry = this._requireEntry(rawId);
     const mcpDriver = entry.scope.get("mcpDriver");
     if (!mcpDriver) {

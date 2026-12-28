@@ -507,6 +507,7 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
         const exitListeners = new Set();
         return {
           handler: createStarterHandler(state),
+          canRestart: () => true, // Echo finishes each reply synchronously and has no background jobs.
           protocolVersion: null,
           close: async () => {
             for (const listener of exitListeners) listener("closed");

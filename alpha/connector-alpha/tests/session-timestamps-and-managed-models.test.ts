@@ -12,6 +12,7 @@ import type { CallerIdentity } from "../src/common/caller.js";
 import { AGENT_CATALOG, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
+import { createRestartCheck } from "../src/runtime/agents/drivers/restart-check.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import { AgentsService } from "../src/services/agents-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
@@ -260,6 +261,7 @@ test("MiniMax managed provider clears stale last_session_config, ignores officia
     const handler = await AcpAgentAdapter.connect(adapterConn, { agentId: spec.agentId, probeSettleMs: 0 });
     return {
       handler,
+      canRestart: createRestartCheck(handler.engine),
       close: async () => {
         await handler.close();
         agentConn.close();

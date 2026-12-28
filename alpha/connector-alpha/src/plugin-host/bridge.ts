@@ -16,6 +16,7 @@ import { AapError, type AapHandler } from "@anywhere-labs/aap";
 
 import { inheritedEnv } from "../common/child-env.js";
 import type {
+  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateResult,
   AgentLaunchMode,
@@ -58,7 +59,7 @@ import {
   type AapUnaryMethod,
   type RemoteAapHandlerOptions,
 } from "./aap-proxy.js";
-import { AgentPlatformService } from "./agent-platform-service.js";
+import { AgentPlatformService, type AgentStartResult } from "./agent-platform-service.js";
 import type { PluginRuntimeClient } from "./client.js";
 import { PluginLoaderService, type BuiltinPluginPackage } from "./plugin-loader.js";
 import type {
@@ -147,12 +148,13 @@ export interface PluginRuntimeBridge {
   ): Promise<number>;
   startAgent(
     params: PluginBridgeStartAgentParams,
-  ): Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
+  ): Promise<AgentStartResult>;
   updateAgentRuntime(params: {
     agentId: string;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }): Promise<{ restartRequired: boolean }>;
+  }): Promise<{ restartRequired: boolean } & ActivationResult>;
+  canRestartAgent(agentId: string, runtimeEpoch: number): Promise<boolean>;
   stopAgent(agentId: string, opts?: { expectedEpoch?: number }): Promise<void>;
   createRemoteAapHandler(agentId: string, options?: RemoteAapHandlerOptions): AapHandler;
   getAddonStatus(
@@ -199,8 +201,12 @@ export interface PluginRuntimeBridge {
     agentId: string,
     input: AgentConfigApplyInput,
     env?: Record<string, string>,
-  ): Promise<AgentConfigApplyResult>;
-  restoreConfig(agentId: string, env?: Record<string, string>): Promise<AgentConfigRestoreResult>;
+  ): Promise<AgentConfigApplyResult & ActivationResult>;
+  restoreConfig(agentId: string, env?: Record<string, string>): Promise<AgentConfigRestoreResult & ActivationResult>;
+  listMcp: PluginRuntimeClient["listMcp"];
+  diffMcp: PluginRuntimeClient["diffMcp"];
+  applyMcp: PluginRuntimeClient["applyMcp"];
+  removeMcp: PluginRuntimeClient["removeMcp"];
   onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void;
   onHostStateChange(listener: (snapshot: PluginHostSnapshot) => void): () => void;
   getHostSnapshot(): PluginHostSnapshot;
@@ -257,12 +263,14 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
         agentId: res.agent_id,
         protocolVersion: res.protocol_version,
         runtimeEpoch: res.runtime_epoch,
+        supportsRestartCheck: res.supports_restart_check === true,
       };
     },
     async updateAgentRuntime(params) {
       const res = await client().updateAgentRuntime(params);
-      return { restartRequired: res.restart_required };
+      return { restartRequired: res.restart_required, ...(res.activation ? { activation: res.activation } : {}) };
     },
+    canRestartAgent: (id, epoch) => client().canRestartAgent(id, epoch),
     stopAgent: (agentId, opts) => client().stopAgent(agentId, opts),
     createRemoteAapHandler: (agentId, opts) => client().createRemoteAapHandler(agentId, opts),
     getAddonStatus: (agentId, opts) => client().getAddonStatus(agentId, opts),
@@ -276,6 +284,10 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     diffConfig: (agentId, input, env) => client().diffConfig(agentId, input, env),
     applyConfig: (agentId, input, env) => client().applyConfig(agentId, input, env),
     restoreConfig: (agentId, env) => client().restoreConfig(agentId, env),
+    listMcp: (...args) => client().listMcp(...args),
+    diffMcp: (...args) => client().diffMcp(...args),
+    applyMcp: (...args) => client().applyMcp(...args),
+    removeMcp: (...args) => client().removeMcp(...args),
     onAgentExit: (listener) => options.onAgentExit(listener),
     onHostStateChange: (listener) => options.onHostStateChange(listener),
     getHostSnapshot: () => options.getSnapshot(),
@@ -461,7 +473,7 @@ export function createInProcessPluginBridge(
     },
     async startAgent(params) {
       const { ap } = await ensureReady();
-      const res = await ap.startAgent(params.agentId, {
+      return ap.startAgent(params.agentId, {
         title: params.title,
         defaultCwd: params.defaultCwd,
         ...(params.command !== undefined ? { command: params.command } : {}),
@@ -474,11 +486,6 @@ export function createInProcessPluginBridge(
         ...(params.customLaunch !== undefined ? { customLaunch: params.customLaunch } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      return {
-        agentId: res.agentId,
-        protocolVersion: res.protocolVersion,
-        runtimeEpoch: res.runtimeEpoch,
-      };
     },
     async updateAgentRuntime(params) {
       const { ap } = await ensureReady();
@@ -486,6 +493,10 @@ export function createInProcessPluginBridge(
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
       });
+    },
+    async canRestartAgent(agentId, runtimeEpoch) {
+      const { ap } = await ensureReady();
+      return ap.canRestartAgent(agentId, runtimeEpoch);
     },
     async stopAgent(agentId, opts) {
       if (disposed) return;
@@ -613,6 +624,22 @@ export function createInProcessPluginBridge(
     async restoreConfig(agentId, env) {
       const { ap } = await ensureReady();
       return ap.restoreConfig(agentId, mergeEnv(env));
+    },
+    async listMcp(agentId, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.listMcp(agentId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+    },
+    async diffMcp(agentId, servers, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.diffMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+    },
+    async applyMcp(agentId, servers, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.applyMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+    },
+    async removeMcp(agentId, serverId, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.removeMcp(agentId, serverId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
     },
     onAgentExit(listener) {
       exitListeners.add(listener);

@@ -21,6 +21,7 @@ import {
   type AgentHandlerFactory,
 } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
+import { createRestartCheck } from "../src/runtime/agents/drivers/restart-check.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import type { SubscriptionUsage } from "../src/runtime/agents/subscription-usage.js";
 import { AgentsService } from "../src/services/agents-service.js";
@@ -348,6 +349,7 @@ function makeHarness(t: test.TestContext, options: { stores?: Record<string, Age
     });
     return {
       handler: adapter,
+      canRestart: createRestartCheck(adapter.engine),
       protocolVersion: adapter.negotiatedProtocolVersion,
       close: async () => {
         mock.closed = true;
@@ -2365,6 +2367,8 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
     () => watchEvents.some((e) => e.type === "upsert" && e.agent?.agent_id === "antigravity" && e.agent?.agy_app_data_dir === "antigravity"),
     "agents watch upsert for agy_app_data_dir",
   );
+  watchAbort.abort();
+  await watchDone;
 
   // 3. Passing null clears override back to default "antigravity-cli" and applies live.
   const resetRes = await clientMesh.unary<
@@ -2401,9 +2405,6 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
   );
   await h.hub.restartAgent("antigravity");
   assert.equal(startDirs.at(-1), "antigravity");
-
-  watchAbort.abort();
-  await watchDone;
 });
 
 test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI and rejects missing binary cleanly", async () => {

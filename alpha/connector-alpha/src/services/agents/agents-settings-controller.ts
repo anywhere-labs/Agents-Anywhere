@@ -448,6 +448,10 @@ export class AgentsSettingsController {
     codex_desktop_bridge?: boolean | null | undefined;
     settings?: Record<string, unknown> | undefined;
   }) {
+    return this.hub.withAgentWrite(input.agent_id, () => this.saveSettings(input));
+  }
+
+  private async saveSettings(input: Parameters<AgentsSettingsController["updateSettings"]>[0]) {
     const {
       agent_id,
       name,
@@ -610,23 +614,20 @@ export class AgentsSettingsController {
       }
 
       const hasSettingsDelta = Object.keys(runtimeSettingsDelta).length > 0;
-      const launchChanged =
-        command !== undefined ||
-        args !== undefined ||
-        touchesEnv ||
-        normalizedProxy !== undefined ||
-        hasSettingsDelta;
+      const checkLaunch = command !== undefined || args !== undefined || touchesEnv || normalizedProxy !== undefined;
+      const runtimeChanged = checkLaunch || hasSettingsDelta;
 
       if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
 
-      const outcome = launchChanged
+      const outcome = runtimeChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, {
+            checkLaunch,
             restartIfRunning: restart_if_running === true,
             ...(hasSettingsDelta ? { settingsDelta: runtimeSettingsDelta } : {}),
           })
         : { restart_required: false, restarted: false };
 
-      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined) {
+      if (runtimeChanged || name !== undefined || normalizedScratchDirs !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: await this.settingsOf(agent_id, { includeAddonStatus: true }), ...outcome };

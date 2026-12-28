@@ -18,6 +18,11 @@ export interface AgentHandle {
   protocolVersion?: 1 | 2 | null;
   /** Optional live update when Antigravity's conversation save directory changes (no restart required). */
   setCreateAppDataDir?: (appDataDir: string) => void;
+  /**
+   * Confirm this instance can stop without interrupting turns, background tasks, queues or approvals.
+   * Read live state only. Omission or failure leaves the change pending for a later restart.
+   */
+  canRestart?(): boolean | Promise<boolean>;
   close(): Promise<void>;
   /** The process died or its connection closed. Returns an unsubscribe. */
   onExit(cb: (reason: string) => void): () => void;

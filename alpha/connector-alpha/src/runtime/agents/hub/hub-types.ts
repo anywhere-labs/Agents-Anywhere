@@ -11,6 +11,7 @@ import {
   type SessionCapabilities,
 } from "@anywhere-labs/aap";
 
+import type { RuntimeActivation } from "./hub-activation.js";
 import type { CallerRole } from "../../../common/caller.js";
 import type { AgentProtocol } from "../agent-catalog.js";
 import type { AgentProcess, AgentProcessStatus } from "../agent-process.js";
@@ -108,6 +109,9 @@ export interface SessionRefresh {
 export interface AgentRuntime {
   id: string;
   process: AgentProcess;
+  activation: RuntimeActivation;
+  submissions: number;
+  submissionRevision: number;
   startPromise: Promise<void> | null;
   startGeneration: number;
   startLaunchMode: "interactive" | "background_reconnect" | null;
