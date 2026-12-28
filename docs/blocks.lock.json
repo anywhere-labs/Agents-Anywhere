@@ -257,12 +257,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/development.md",
         "line": 1,
-        "sha256": "783923dd51190988"
+        "sha256": "027418b9fd0b355d"
       },
       "en": {
         "file": "docs/en/development.md",
         "line": 1,
-        "sha256": "6ceef76e86146b73"
+        "sha256": "54b147117c3fa35d"
       }
     },
     "docker-adv.intro": {

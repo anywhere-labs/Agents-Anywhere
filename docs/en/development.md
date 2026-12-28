@@ -6,9 +6,11 @@
 ### Toolchain & Repository Rules
 
 - **Toolchains**: Node.js **≥ 22.5** (CI pins `22.23.2`, Corepack + Yarn 4), Python **3.12+** (`uv`), Go **≥ 1.24**, Docker Compose, Xcode **26+** (iOS), JDK **17** + Android SDK `platforms;android-37.0` / `build-tools;36.0.0` (Android).
-- **No monorepo root build command**: Each of the 7 subprojects installs dependencies and runs checks independently.
+- **No monorepo root build command**: Install dependencies and run checks in each affected module.
 - **Never commit lockfiles**: `yarn.lock`, `uv.lock`, and `package-lock.json` are intentionally `.gitignore`d.
-- **Branches & commits**: Branch from latest `main` as `<type>/<domain>/<topic>` (domains: `fe` / `be` / `con` / `dsk` / `apk` / `ios` / `cli` / `docs` / `all`); use Conventional Commits and update [CHANGELOG.md](../../CHANGELOG.md) in the same PR for user-visible changes.
+- Develop and test in [Alpha](../../alpha/AGENTS.md). The Stable paths and commands below are for release maintenance. Follow the guide in each module for your channel.
+- Start one short-lived branch per independent goal from the latest `main`. Use `<type>/<domain>/<topic>` with `fe` / `be` / `conn` / `dsk` / `apk` / `ios` / `cli` / `docs` / `all`. Join multiple domains with `+`. Use `conn` for Connector because Windows reserves the name `con`.
+- Keep implementation, tests, docs and review revisions in one PR. Use Conventional Commits and update [CHANGELOG.md](../../CHANGELOG.md) in that PR for user-visible changes. Use separate worktrees only for parallel work. Before cleaning up your own temporary worktree and branch, verify that the latest changes landed and the worktree is clean.
 
 ### Local Infrastructure (PostgreSQL 17 + Redis 8)
 

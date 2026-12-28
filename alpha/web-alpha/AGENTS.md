@@ -1,105 +1,45 @@
-# Agents Anywhere v3 Web Workbench (`web-v3`) — Agent Guidelines
+# Web 工作台开发指南
 
-`web-v3/` is the AA v3 Web Workbench built on **Next.js 16 (App Router) + Tailwind CSS v4 + Base UI + Anywhere UI + MeshCall v0.5 (`meshcall/web`)**.
+同一份前端供浏览器、Electron 静态导出和移动端 WebView 使用。先确认改动面向哪些宿主，优先复用现有页面、组件、路由和交互。以下路径和命令均相对本目录。改界面前读 [Anywhere UI](.agents/skills/anywhere-ui/SKILL.md)。
 
-Read [`.agents/skills/anywhere-ui/SKILL.md`](./.agents/skills/anywhere-ui/SKILL.md) before adding or modifying UI components.
+## 功能放在哪里
 
-## Architecture Map
+| 任务 | 从这里开始 |
+| --- | --- |
+| 连接、拓扑、会话订阅和恢复 | [Kernel 服务](lib/kernel/services/)。会话级任务跟随 [session-runtime](lib/kernel/services/session-runtime.ts) 的生命周期，切换或卸载时释放订阅、计时器和旧请求。 |
+| 隧道协议、配对、设备 RPC | [tunnel](lib/mesh/tunnel/) 下按领域拆分的 API 和映射。浏览器只用 `meshcall/web` 或 `meshcall/cordis/web`。 |
+| 导航、侧栏、对话、右侧面板 | [工作台](components/workbench/) 与[对话组件](components/conversation/)。新增页面先看已有的返回路径和面板布局，保留侧栏折叠、宽度记忆与快捷键。 |
+| 桌面专属能力、宿主差异 | [宿主插件](lib/plugins/) 通过 [Slot 类型](lib/plugins/slot-contracts.ts) 提供扩展。Desktop 专属界面从 [desktop-host-plugin](lib/plugins/desktop-host-plugin.tsx) 接入，外壳不反向导入插件视图。 |
+| 移动端嵌入页面 | [mobile-embed](components/mobile-embed/) 和对应宿主插件。不引入桌面、Vault 或 Orches 的宿主依赖。 |
 
-- `lib/types/v3.ts` — Unified TypeScript types matching `contracts/aa-v3/*`, `connector-v3/generated/`, and `server-v3`.
-- `lib/storage/idb.ts` — Browser IndexedDB vault (`aa-v3-vault`) for client X25519 identity, multi-account sessions, immutable E2EE device trusts (`require_e2ee: true`, `trust_tier: "web_browser"`), offline session cache, cached account DEK, synced account providers, and user preferences (retains legacy DB_VERSION=2 stores for backwards compatibility).
-- `lib/api/control-http.ts` — Typed HTTP + SSE client for `server-v3` (`/auth/*`, `/devices/register`, `/drive/*`, `/admin/drive/policies/*`, `/providers/*`, `/mcp/grants`).
-- `lib/auth/oidc.ts` — Browser OAuth 2.0 / OIDC PKCE S256 client (`oidc` auth mode).
-- `lib/mesh/control-client.ts`, `lib/mesh/device-tunnel.ts` & `lib/mesh/tunnel/*` — `meshcall/web` control plane (`aa.v3.Control`), dual-mode device tunnel manager (`Noise_IK_25519_AESGCM_SHA256` + normal tunnels), and decoupled tunnel sub-modules (`types`, `lan-relay`, `mappers`, `sas-pairing`, `sessions-api`, `device-api`, `agents-api`).
-- `lib/mesh/pairing.ts` & `lib/mesh/session-merge.ts` — Commit-Reveal 8-character Crockford Base32 SAS pairing (`../contracts/aa-v3/sas-vectors.json`), SHA-256 key fingerprint formatter, and cross-client session merger (`../contracts/aa-v3/session-merge-vectors.json`).
-- `lib/providers/{crypto,tokens,use-tokens-connection,gateway,sync,vendor-models}.ts` — Account-level Model Providers & Native Model Gateway: arbitrary-password PBKDF2 + AES-256-GCM KEK/DEK encryption (`crypto.ts`), Tokens Anywhere PKCE/Device Flow + managed key & catalog (`tokens.ts`, `use-tokens-connection.ts`), provider sync (`sync.ts`), and vendor model mapping (`gateway.ts`, `vendor-models.ts`).
-- `lib/mcp/local-mcp.ts` — Local loopback MCP availability check and external client (`stdio` / Streamable HTTP) configuration snippets for Device Settings › External Control.
-- `lib/terminal/{session,keys,touch,mesh-transport,bridge-transport}.ts` & `components/terminal/*` — Framework-free `aa.v3.Terminals` client (snapshot/seq resume, controller/generation rules, auto-claim, keep_size), key→sequence map, touch gesture state machine, MeshCall duplex and mobile `term.*` bridge transports, and the xterm.js view.
-- `app/embed/` & `lib/mobile-embed/` — Production mobile WebView static export (`AA_MOBILE_EMBED=1 corepack yarn mobile:build` → `out-mobile/`, protocol `aa.native/3` in `../docs/v3/mobile-bridge-v3.md`). All mobile-only CSS patches stay strictly inside `html[data-mobile-embed="true"]` or `components/mobile-embed/*`. (Legacy Vite bundle under `embed/` is superseded.)
-- `lib/help/` & `app/help/` — Bilingual standalone Help Center (19 pages, offline search, `apple-ux-writing` discipline enforced by `tests/help-docs.test.ts`).
-- `lib/platform/{desktop,export-params,route-params}` & `components/desktop/*` — Desktop (`../desktop-v3`) integration: `window.aaDesktop` bridge (OS-keychain secrets, managed connector), green-lock trust tier, control-plane proxy URLs, and the `AA_DESKTOP_EXPORT=1` static export (dynamic routes pre-rendered for the placeholder `_`; read ids with `useRouteParams`, never `useParams`). All of it is inert in the browser.
-- `lib/aap/*` & `lib/timeline/*` — First-party AAP v0.1 browser client (`web-client`, `timeline-adapter`, `interactions`, `parts`, `session-lock`, `use-slot-watch`) and timeline store/auto-fill helpers.
-- `lib/kernel/` — React-free Cordis v4 Web Kernel (`ObservableStore`, `useStore`, `createScopedStoreContext`, `createStreamCoalescer`, `HostEnvironmentService`, `SlotRegistry` / `SlotRegistryService` with 4 typed cardinalities `single` / `list` / `keyed` / `chain` + typed `meta`, React 19 `<Slot>` / `<SingleSlot>` / `<KeyedSlot>` / `<ChainSlot>` + `SlotErrorBoundary`, `WebKernelProvider` / `useKernelPlugin`) plus `lib/kernel/services/` 4-layer unidirectional domain services (`hostEnv` → `AuthDomainService` → `TopologyDomainService` → `ConnectionDomainService` with per-account child Cordis Fiber & isolated per-device `lib/generated/cordis.ts` + `meshcall/cordis/web` RPC sub-Contexts → `ProjectionDomainService`). Remember: never use ES `#private` fields inside Cordis `Service` subclasses (`private _` only).
-- `lib/plugins/` — Central `SlotMap` contracts (`slot-contracts.ts`) and host/feature Cordis plugins: `builtin-sidepanel-slots.tsx` (shared across Web, Desktop & `AA_MOBILE_EMBED=1`), `builtin-web-slots.tsx` (left sidebar drill panes), `desktop-host-plugin.tsx` (mounted only on Electron Desktop via `useKernelPlugin`), and `mobile-embed-host-plugin.tsx` (mounted only inside `MobileEmbedProviders`).
-- `lib/generated/*` — Synced typed MeshCall clients (`agents`, `device`, `device-admin`, `local-admin`, `logs`, `previews`, `terminals`), browser-safe Cordis RPC glue (`cordis.ts` via `meshcall/cordis/web`), and compiled `changelog.ts` (never hand-edit).
-- `lib/notifications/*` — Live notification policy, 15s manual-interrupt suppression, audio chime, badge & Web Push dispatch.
-- `lib/{crypto,errors,orches,oauth,announcements,qr,ui}/*` — WebCrypto/SHA-256 helpers, structured RPC error mapping, Orches CLI skill bundle, OAuth consent, announcement read state, SVG QR renderer, IME & header blur utilities.
-- `lib/state/{workbench-context,workbench-provider,use-workbench-domains,account-providers-context}.tsx` — Top-level providers wired into `components/web-providers.tsx`; `WorkbenchProvider` consumes the 4-layer Cordis domain stores (`useAuthSlice` / `useTopologySlice` / `useConnectionSlice` / `useProjectionSlice` via `useStore`), while `AccountProvidersProvider` manages Account Model Providers, Tokens Anywhere OAuth/Device Flow, and Sync PIN E2EE (with `components/mobile-embed/account-providers-context-stub.ts` swapped in via `next.config.ts` under `AA_MOBILE_EMBED=1`).
-- `app/(workbench)/` — Every workbench page (home `/`, `/new`, `/sessions/[deviceId]/[sessionId]`, `/devices/[deviceId]`, `/orches`, `/settings`) shares one `WorkbenchShell` from `app/(workbench)/layout.tsx`, so the sidebar and its state survive navigation with instant (`0ms`) route switches (no page-switch animation); pages render only their own content. `/orches` renders `OrchesCliLanding`; legacy `/assistant` and `/orches/[conversationId]` redirect to `/orches`. `/admin/previews` lives inside `AdminLayout`.
-- `components/workbench/*` & `components/conversation/*` — Workbench chrome (`WorkbenchShell`, AA v2-aligned `WorkbenchSidebar` with top actions → flat collapsible `Devices` (semantic `bg-series-1..8` color dots) → `Pinned` (projects + sessions) → top-level `Projects` (Device/Agent filter + Create Project dialog + collapsible folders) → `Unassigned`, ⌘K `CommandPalette`, `SettingsDialog` (⌘, and the account menu, including `Settings › Orches`), `NewConversation`, `FileBrowser`, `E2eeLockBadge`, `Dock` / `ResizeHandle`, dialogs) and the conversation (timeline renderer shared with the mobile bundle, full AAP v0.1 `slots`/`commands`/`capabilities`/`rewind`/`file_refs`, `Composer`, `ConfigPickers`, `ApprovalDock`, `QueueRows`, `SidePanel`, `ConversationHeader`, `ShortcutsDialog`). Unpaired encrypted devices render only a borderless centered pairing prompt.
-- `lib/workbench/*` — AA v2-aligned cross-device sidebar sections (`buildSidebarSections`, `capSidebarSessions`) and per-device Spec §7 `Device → Project → Session` tree (`buildProjectGroups`, `sortDeviceSessions`, `recent | manual` Fractional Indexing ordering), unified `setSessionPinned` & `markSessionRead` sync, per-account local UI memory (pins, section & project expansion, last start, panel), cached device status/settings and drive quota, unified-diff parser.
-- `lib/attachments/*` — Attachment transfer (RPC ≤ device cap, Cloud Drive + `fetch_drive_file` above it, one-time AES-GCM key for encrypted devices) and image preview cache.
-- `lib/drive/*` & `components/drive/*` — The Cloud Drive page (`app/(workbench)/drive/page.tsx`, folder in the query string `?path=` so the static export needs no dynamic route): path helpers mirroring `server-v3` `core/drive.py` (names, joins, the server-created `/Transfers` and `/Orches` folders, `driveHref`), the row model and what each row allows, expiry / retention formatting, the upload pre-check and presigned upload into a folder, and the page components (`DriveBrowser`, entry table, breadcrumbs, name / move dialogs, upload queue). The server stays the authority on paths; client checks only give friendlier messages.
+- Kernel 不反向依赖页面、组件、插件和 `lib/state/`。除 Provider 装配入口外，界面通过领域 Hook 和 Store 取数据，不直接引用 Cordis、`useWebKernel()` 或注册 Slot。Service 子类用 TypeScript `private`，避免 ES `#private`。见[架构测试](tests/architecture-guard.test.ts)。
+- Slot 用于导航、整块面板、对话工具卡和跨宿主扩展。`*SlotProps` 最多 8 个字段，不透传 `render*` 回调。高频列表行直接用稳定的 props 和独立组件。局部订阅可参考 [scoped-store-context](lib/kernel/scoped-store-context.tsx)，流式增量合并可参考 [stream-coalescer](lib/kernel/stream-coalescer.ts)。
 
-## Hard Product & Design Guardrails
+## 设计与宿主差异
 
-- **AA v3 Auth Boundary**: AA only supports simple password login (`local` mode), role permissions (`admin` / `member`), and acting as an OAuth/OIDC client (`oidc` mode + Tokens Anywhere client). Do NOT add IdP or general OAuth provider UI to `web-v3`.
-- **Web Grey Lock**: Encrypted devices in a browser MUST render the grey lock tier (`trust_tier: "web_browser"`), NEVER green lock, and NEVER fall back to plaintext when locally pinned (`require_e2ee: true`). Only the bundle shipped inside Desktop (`isDesktopApp()` in `lib/platform/desktop.ts`) is a verified app and renders the green lock (`verified_app`).
-- **Any-Password Cloud Sync E2EE**: NEVER enforce an artificial minimum password length or block weak passwords on cloud sync encryption (Sync PIN); only show a calm advisory for short passwords.
-- **Anywhere UI Discipline (enforced by `tests/design-discipline.test.ts` & `tests/i18n.test.ts`)**:
-  - Zero hard-coded hex colors in `.tsx` files (except `viewport.themeColor` in `app/layout.tsx`).
-  - Keep `app/globals.css` two-tier `superellipse(1.35)` / `round` geometry and `HarmonyOS Sans SC` CJK-only font stack verbatim.
-  - Keep sidebar wordmark hover-free (`components/console/section-switcher.tsx`) and mobile sidebar trigger standalone (`components/console/collapsed-nav-bar.tsx`).
-  - Language switcher lives ONLY inside Settings › General (never duplicated in the sidebar).
-  - Never expose raw dotted claim keys (like `aa.drive_quota_mb`) to end users; render allowances with `DetailCard` / `DetailList` using rich localized copy.
-  - Keep `lib/locales/en.ts` and `lib/locales/zh-CN.ts` in exact key + placeholder parity, and likewise each page module pair merged in `lib/i18n.ts` (`en-drive.ts` / `zh-CN-drive.ts`).
-- **No Lockfile Commits**: Never commit `yarn.lock`.
+- 用真实数据状态和已有组件看效果。右侧面板复用 [Dock](components/workbench/dock.tsx)，窄窗口检查覆盖、关闭、焦点和返回路径。手机优先沿用已有的底部面板。只要求预览时不要改正式导航。
+- 复用主题变量、两级圆角（`superellipse(1.35)` 与 `round`）和现有中西文字体（HarmonyOS Sans SC 仅覆盖中日韩字符），不在 TSX 里硬编码颜色（页面主题色配置除外）。提示用 `text-xs`，常规控件用 `text-sm`，对话正文用 `text-reading`，手机输入框用 `text-base` 避免 iOS 聚焦放大。次要信息用弱化色，保留可读字号。
+- [中英文资源](lib/locales/) 的键和占位符保持一致。权限和额度写成用户能理解的说明，不显示原始字段名。语言切换只放在「设置 › 通用」。侧栏品牌字不加悬停效果，移动端的侧栏按钮保留独立入口。界面改动检查深浅色、长文本、空状态和失败恢复。
+- **WebView 专用修正**只放在 `components/mobile-embed/` 或 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域，禁止写入 `components/ui/`。涉及键盘、安全区、滚动和嵌套面板时，按同通道 Android 指南验证多版本 WebView，报告实测设备、内核版本和缺口，并回看桌面与浏览器。
+- Desktop 静态导出不能依赖服务端路由、中间件、Server Actions、`headers()` 或 `cookies()`。动态路由由布局的 `generateStaticParams` 返回 `exportPlaceholderParams`，配合 `PathKeyed` 和 `useRouteParams`。验证直接打开、刷新和切换会话。
 
-- **Desktop static export**: `desktop-v3` ships this app as a static export (`AA_DESKTOP_EXPORT=1 corepack yarn build`). Do not add server-only features (route handlers, middleware/proxy, server actions, `cookies()`/`headers()`); new dynamic routes need a `layout.tsx` with `generateStaticParams() { return exportPlaceholderParams(...) }` plus `PathKeyed`, and their pages must use `useRouteParams`.
+## 身份与数据保护
 
-## 字号与层级 (type scale and hierarchy)
+Web 支持本地账号和 OAuth/OIDC 客户端登录，勿添加身份提供方管理功能。浏览器的加密设备显示灰锁（`web_browser`），仅已验证的桌面应用显示绿锁（`verified_app`），按[宿主判断](lib/platform/desktop.ts)处理。已要求端到端加密的设备不能退回明文。同步口令较短时给出提示，不新增长度限制。
 
-Hierarchy comes from a few steps used the same way everywhere, then weight and colour; not from many sizes.
+## 验证
 
-| Size | Token | For |
-| --- | --- | --- |
-| 12px | `text-xs` | Meta only: timestamps, counts, keyboard hints, badges, a hint line under a row. Never text the user must read to act. |
-| 14px | `text-sm` | UI text: sidebar rows, buttons, menus, form labels, settings rows, panel content, thinking and tool output (`Markdown size="compact"`). |
-| 15px | `text-reading` (line height 1.7) | Conversation text: replies (`Markdown`), user bubbles, the composer on wide screens. Headings inside a reply stay within a step of the text (h1 1.25em, h2 1.125em, h3–h6 1em; `.aa-md` in `app/globals.css`). |
-| 16px | `text-base` | Section and dialog titles; the composer on phones (keeps iOS from zooming on focus). |
-| 18px | `text-lg` | Empty-state titles and the like. |
-| 24px | `text-2xl` | Page titles (`PageHeader`). |
-
-- No arbitrary sizes (`text-[11px]`, `text-[13px]`, …). The one exception is avatar initials sized to their circle.
-- Secondary information keeps its size and turns `text-muted-foreground`; it is not shrunk a step.
-- Weight: 400 for text, 500 for row names and bar titles, 600 for page and dialog titles.
-- The brand wordmark is the Agents Anywhere handwriting (pre-shaped Caveat outlines in `components/brand-wordmark.tsx`, the same mark as v2); it is the one place a script face appears and is never swapped for a UI font.
-
-## Panels
-
-- The left sidebar (`components/ui/sidebar.tsx`, offcanvas) folds away with ⌘B or the button in its header; while folded, `SidebarReopen` keeps a sidebar button and a new-conversation button at the top left. Its width comes from the shell (`--sidebar-width`), dragged by the right edge, double-click for the default; both are kept in this browser (`aa.sidebar.*`).
-- Right-hand panels use `Dock` (`components/workbench/dock.tsx`): docked beside the page (pushing it over) or, when there is no room, over it; they slide in and out whole with `DOCK_EASE` and are resized by the left edge. The conversation side panel docks while the thread keeps 520px. Phones use bottom sheets.
-
-## Structural Evolution & Good/Bad Examples
-
-新功能与重构遵循「做对更省事、碰了就搬一块」：
-
-- **Good examples (follow these)**:
-  - Pure protocol / state utilities: `lib/mesh/pairing.ts` (211L), `lib/mesh/session-merge.ts` (471L), `lib/terminal/session.ts` — framework-free, single responsibility, easy unit tests.
-  - Decoupled transport & RPC facades: `lib/mesh/tunnel/{types,lan-relay,mappers,sas-pairing,sessions-api,device-api,agents-api}.ts` behind `TunnelRpcHost` (reduced `lib/mesh/device-tunnel.ts` from 3437L to 1275L).
-  - Layered feature modules: `lib/drive/*` + `components/drive/*` — pure domain logic cleanly separated from React views.
-- **Anti-patterns (do NOT keep expanding)**:
-  - `components/workbench/workbench-sidebar.tsx` (1849L, ratcheted)
-  - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (2042L, ratcheted — session runtime extracted to per-session Cordis child Fiber `lib/kernel/services/session-runtime.ts`)
-  - `lib/state/workbench-provider.tsx` (1750L, ratcheted)
-- **Populated drawer**: `lib/mesh/tunnel/`
-  - Now holds transport/LAN relay helpers, SAS pairing glue, pure mappers, and per-domain RPC facades (`sessions-api`, `device-api`, `agents-api`). Add new device-tunnel RPC helpers or protocol mappers inside `lib/mesh/tunnel/<unit>.ts` rather than expanding `lib/mesh/device-tunnel.ts`.
-- **Touch-and-move rule**: Any PR modifying >50 lines in a `>1500`-line file should move the touched slice into a focused sibling module.
-- **Hard architectural boundaries (machine-enforced by `eslint.config.mjs` & `tests/architecture-guard.test.ts`)**:
-  - **UI never touches Cordis**: `app/**` and `components/**` (except provider roots `web-providers.tsx` & `mobile-embed-providers.tsx`) must never import `"cordis"`, call `useWebKernel()`, call `ctx.slots.register()`, or import host plugins (`desktop-host-plugin` / `mobile-embed-host-plugin`).
-  - **No back-imports into slotted shells or Desktop UI leakage**: `workbench-shell.tsx`, `settings-dialog.tsx`, `workbench-sidebar.tsx`, and `side-panel.tsx` consume Slots and never import plugin-owned Desktop/view components; new Desktop UI must be contributed via `lib/plugins/desktop-host-plugin.tsx`, never imported directly from `@/components/desktop/*`.
-  - **Slot design principles (coarse-grained only)**: Use Slots strictly for **coarse-grained open extension surfaces** (navigation entries `sidebar.nav.top`, drill panes `sidebar.drill.pane`, side-panel views `sidepanel.view`, host dialogs `shell.overlays` / `settings.*`, conversation tool cards `conversation.*`) and **cross-host variation points** (Web / Desktop / Mobile Embed). **NEVER use Slots for per-row rendering inside high-frequency or virtualized lists** (e.g. sidebar project/session/device rows) — render modular row components directly with flat, referentially-stable props + standard `React.memo`. Every `*SlotProps` interface in `lib/plugins/slot-contracts.ts` MUST stay **≤ 8 fields** and MUST NOT carry `render*` callback pass-through closures.
-  - **Scoped state & stream primitives**: Prefer `createScopedStoreContext` (`lib/kernel/scoped-store-context.tsx`) for multi-row containers (gives constant ref-backed `useActions()` + fine-grained `useSlice()` with 0 sibling rerenders and 0 manual callback wrappers) and `createStreamCoalescer` (`lib/kernel/stream-coalescer.ts`) for high-frequency RPC/SSE streams (sync snapshot commit + micro-batched deltas + throttled persistence + `dispose()`).
-  - **Strict one-way Kernel DAG & browser-safe MeshCall**: `lib/kernel/**` never imports `@/components/*`, `@/app/*`, `@/lib/plugins/*`, or `@/lib/state/*`; browser code must use `meshcall/web` / `meshcall/cordis/web`; `lib/plugins/slot-contracts.ts` stays pure types; mobile-embed plugins never pull Desktop/Vault/Orches modules.
-  - **Cordis Service Proxy safety**: Zero ES `#private` fields on any `extends Service` subclass (use TypeScript `private _`).
-  - **Ratchet size walls**: `lib/kernel/** <= 350L`, `lib/plugins/** <= 450L`, refactored shells locked at their reduced ceilings, and **no new source file > 1,000 lines** (legacy `>1000L` files are frozen in `tests/architecture-guard.test.ts` and only ratchet downward).
-- **Hard wall — no vacuous guard tests**: File-scanning guard tests (such as `tests/design-discipline.test.ts` and `tests/architecture-guard.test.ts`) MUST assert that their scanned target set is non-empty (`> 0`). Never keep a regex/AST guard that silently matches 0 call sites and passes vacuously.
-
-## Verification
+首次在本目录运行 `corepack yarn install`。服务契约变动后先用 `corepack yarn contracts:sync` 同步生成物。
 
 ```bash
-corepack yarn typecheck && corepack yarn lint && corepack yarn test && corepack yarn build
+corepack yarn test
+corepack yarn typecheck
+corepack yarn lint:arch
+corepack yarn contracts:check
+corepack yarn changelog:check
 ```
+
+根据宿主验证产物。浏览器用 `corepack yarn build`，桌面用 `AA_DESKTOP_EXPORT=1 corepack yarn build`，移动端用 `AA_MOBILE_EMBED=1 corepack yarn mobile:build`。涉及交互时在对应宿主打开实际页面，静态导出成功只证明构建通过。
 
 <!-- BEGIN:nextjs-agent-rules -->
 
