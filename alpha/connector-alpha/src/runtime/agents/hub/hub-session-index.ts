@@ -48,6 +48,7 @@ import {
   type AgentRuntime,
   type SessionNotificationEvent,
   type SessionPushEventType,
+  type SessionRefresh,
 } from "./hub-types.js";
 
 function isNotFound(err: unknown): boolean {
@@ -235,6 +236,7 @@ export class HubSessionIndex {
     batch = false,
     opts?: { insertAt?: "start" | "end"; promoteAutoProject?: boolean },
   ): void {
+    if (!batch) this.getRuntime(agentId)?.refreshing?.changed.add(raw.id);
     const composite = this.composite(agentId, raw.id);
     const floor = this.overlay.sessionFreshnessFloor.get(composite);
     const s = this.normalizeSessionTimestamps(raw, floor);
@@ -427,6 +429,7 @@ export class HubSessionIndex {
   }
 
   removeSessionLocal(agentId: string, childId: string): void {
+    this.getRuntime(agentId)?.refreshing?.changed.add(childId);
     const composite = this.composite(agentId, childId);
     const meta = this.stateDb.getSessionMeta(composite);
     this.stateDb.deleteSessionMeta(composite);
@@ -449,6 +452,7 @@ export class HubSessionIndex {
   notifySessionMetaChanged(sessionId: string): void {
     const meta = this.stateDb.getSessionMeta(sessionId);
     if (!meta) return;
+    this.getRuntime(meta.agent_id)?.refreshing?.changed.add(meta.native_session_id);
     // Sync auto-title allowlist hint when custom_title changes via `aa.v3.Device` or `renameSession`.
     if (this.stateDb.canAutoTitleSession(sessionId)) {
       this.onHintsPatch(meta.agent_id, { addAutoTitleAllowed: [meta.native_session_id] });
@@ -541,53 +545,72 @@ export class HubSessionIndex {
   }
 
   refreshRuntime(rt: AgentRuntime, _opts: { force: boolean }): Promise<void> {
-    if (rt.refreshing) return rt.refreshing;
-    const promise = this.doRefresh(rt).finally(() => {
-      if (rt.refreshing === promise) rt.refreshing = null;
-    });
-    rt.refreshing = promise;
-    return promise;
+    if (rt.refreshing) return rt.refreshing.promise;
+    // Publish the flight before calling an adapter, including one that emits synchronously.
+    const refresh: SessionRefresh = {
+      changed: new Set(),
+      promise: Promise.resolve()
+        .then(() => this.doRefresh(rt, refresh))
+        .finally(() => {
+          if (rt.refreshing === refresh) rt.refreshing = null;
+        }),
+    };
+    rt.refreshing = refresh;
+    return refresh.promise;
   }
 
-  private async doRefresh(rt: AgentRuntime): Promise<void> {
+  private async doRefresh(rt: AgentRuntime, refresh: SessionRefresh): Promise<void> {
     const handler = rt.process.handler;
-    if (!handler) return;
-    const listed: Session[] = [];
+    const isCurrent = () =>
+      rt.refreshing === refresh && rt.process.handler === handler &&
+      this.getRuntime(rt.id) === rt && !this.isDisposed();
+    if (!handler || !isCurrent()) return;
+    const { changed } = refresh;
+    const previousIds = this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id);
+    const listed = new Map<string, Session>();
     let cursor: string | undefined;
     for (let page = 0; page < SLOW_REFRESH_PAGE_LIMIT; page++) {
       const res = await handler.getSessions({ ...(cursor ? { cursor } : {}) }, {});
-      listed.push(...res.sessions);
-      if (!res.next_cursor) break;
+      if (!isCurrent()) return;
+      for (const s of res.sessions) listed.set(s.id, s);
       cursor = res.next_cursor;
+      if (!cursor) break;
     }
-    const present = new Map(
-      listed
-        .filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)))
-        .map((s) => [s.id, s] as const),
-    );
-    const previousIds = new Set(
-      this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id),
-    );
     rt.lastRefreshAt = this.now();
-    if (listed.length === 0) return;
-    rt.childSessions = new Map(present);
+    // Some adapters only list by cwd. An empty global listing cannot establish deletion.
+    if (!listed.size) return;
+    const complete = !cursor;
+
+    // A watch or local mutation can supersede any page, even with identical timestamps.
+    // Keep its live value (or deletion) in all three stores and emit no stale event.
+    for (const id of listed.keys()) {
+      if (changed.has(id) || this.stateDb.isSessionDismissed(this.composite(rt.id, id))) listed.delete(id);
+    }
+    const missing = (id: string) => !changed.has(id) && !listed.has(id);
+    if (complete) {
+      for (const id of rt.childSessions.keys()) if (missing(id)) rt.childSessions.delete(id);
+    }
     this.stateDb.transaction(() => {
-      for (const s of present.values()) this.persistChildSession(rt.id, s, true);
+      for (const s of listed.values()) {
+        rt.childSessions.set(s.id, s);
+        this.persistChildSession(rt.id, s, true);
+      }
     });
     this.cacheDb.replaceAgentCachedSessions(
       rt.id,
-      [...present.values()].map((s) => ({
+      [...listed.values()].map((s) => ({
         nativeSessionId: s.id,
         cwd: canonicalizePath(s.cwd ?? this.defaultCwd()),
         title: s.title,
         updatedAt: s.updated_at,
       })),
+      { preserveUnlisted: complete ? changed : "all" },
     );
-    for (const id of previousIds) {
-      if (!present.has(id)) this.removeSessionLocal(rt.id, id);
+    if (complete) {
+      for (const id of previousIds) if (missing(id)) this.removeSessionLocal(rt.id, id);
     }
-    for (const s of present.values()) this.broadcastSession(rt.id, s);
-    this.log("debug", "session list refreshed", { agent_id: rt.id, sessions: present.size });
+    for (const s of listed.values()) this.broadcastSession(rt.id, s);
+    this.log("debug", "session list refreshed", { agent_id: rt.id, sessions: listed.size, partial: !complete });
   }
 
   alignSession(
@@ -641,6 +664,7 @@ export class HubSessionIndex {
           );
           let found = false;
           for (const s of res.sessions) {
+            rt.refreshing?.changed.add(s.id);
             rt.childSessions.set(s.id, s);
             if (s.id === childId) found = true;
           }
@@ -669,7 +693,11 @@ export class HubSessionIndex {
         (s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)),
       );
       const next = new Map(visible.map((s) => [s.id, s] as const));
-      for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
+      for (const id of rt.childSessions.keys()) {
+        if (next.has(id)) continue;
+        rt.refreshing?.changed.add(id);
+        rt.childSessions.delete(id);
+      }
       for (const s of visible) this.applyChildSession(rt, s, { fromSnapshot: true });
     } else if (ev.type === "session_upsert") {
       if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;

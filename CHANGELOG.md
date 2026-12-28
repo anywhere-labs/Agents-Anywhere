@@ -14,6 +14,7 @@
 
 ### Web 与 Desktop 界面
 
+- 修复刷新列表时新建的对话或较早的对话可能消失、已删除的对话重新出现、运行中的对话显示为空闲的问题。（[#1464](https://github.com/anywhere-labs/Agents-Anywhere/pull/1464)）
 - 大幅提升桌面端与网页端冷启动、侧边栏动画及多设备场景下的界面流畅度：合并启动期会话更新并避免重复写入本机离线缓存，改为按设备独立启停监听（单台设备离线或切换连接线路不再打断其他设备），减少侧边栏与右侧详情栏不必要的整树重绘。（[#1365](https://github.com/anywhere-labs/Agents-Anywhere/pull/1365)、[#1366](https://github.com/anywhere-labs/Agents-Anywhere/pull/1366)、[#1368](https://github.com/anywhere-labs/Agents-Anywhere/pull/1368)、[#1402](https://github.com/anywhere-labs/Agents-Anywhere/pull/1402)）
 - 下线旧版实验性内置「Orches 聊天助手」界面，多 Agent 编排统一通过 `orches` 命令行、MCP 与官方 Agent Skill 完成，同时完整保留「模型网关」、Tokens Anywhere 账号连接与云端同步密码能力。（[#1367](https://github.com/anywhere-labs/Agents-Anywhere/pull/1367)）
 

@@ -683,6 +683,8 @@ export class HubRuntimeCoordinator {
   }
 
   private onProcessDown(rt: AgentRuntime): void {
+    // Detach an outstanding list even if the old adapter never settles it.
+    rt.refreshing = null;
     this.progressWatcher.untrackAgent(rt.id);
     this.interactionWatcher.untrackAgent(rt.id);
     rt.watchHandle?.dispose();
@@ -700,9 +702,13 @@ export class HubRuntimeCoordinator {
     void (async () => {
       const handler = rt.process.handler;
       if (!handler) return;
+      const generation = rt.startGeneration;
+      const isCurrent = () =>
+        !this.disposed && this.runtimes.get(rt.id) === rt &&
+        rt.startGeneration === generation && rt.process.handler === handler;
       try {
         const { agents } = await handler.getAgents({}, {});
-        if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
+        if (!isCurrent()) return;
         const own = agents.find((a) => a.id === rt.id) ?? agents[0];
         if (own) {
           rt.lastDescriptor = { ...own, id: rt.id };
@@ -715,7 +721,7 @@ export class HubRuntimeCoordinator {
           error: errMessage(err),
         });
       }
-      if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
+      if (!isCurrent()) return;
       await this.onRefreshRuntime(rt, { force: true }).catch((err) =>
         this.log("warn", "initial session refresh failed", {
           agent_id: rt.id,
