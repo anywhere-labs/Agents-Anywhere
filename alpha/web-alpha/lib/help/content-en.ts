@@ -243,7 +243,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 title: "Headless Linux server: connect with anywhere-cli",
-                body: "For servers without a GUI, install `npm install -g anywhere-cli`, then run `anywhere-cli login` and `anywhere-cli serve` to connect. You can also manage local agent model configurations directly with `anywhere-cli config`.",
+                body: "For servers without a GUI, install `npm install -g anywhere-cli`, then run `anywhere-cli login` and `anywhere-cli serve` to connect. Run `anywhere-cli service install` (it asks for your sudo password once) to keep it running in the background, so it comes back online after a reboot without anyone logging in. You can also manage local agent model configurations directly with `anywhere-cli config`.",
               },
             ],
           },

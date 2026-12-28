@@ -243,7 +243,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               },
               {
                 title: "无界面 Linux 服务器：使用 anywhere-cli 接入",
-                body: "对于没有图形界面的远程服务器，可通过 `npm install -g anywhere-cli` 安装命令行工具，运行 `anywhere-cli login` 与 `anywhere-cli serve` 接入工作台，也支持直接用 `anywhere-cli config` 管理本机 Agent 的模型配置。",
+                body: "对于没有图形界面的远程服务器，可通过 `npm install -g anywhere-cli` 安装命令行工具，运行 `anywhere-cli login` 与 `anywhere-cli serve` 接入工作台。运行 `anywhere-cli service install`（会请求一次 sudo 密码）可让它在后台常驻，服务器重启后无需登录即自动上线。也支持直接用 `anywhere-cli config` 管理本机 Agent 的模型配置。",
               },
             ],
           },

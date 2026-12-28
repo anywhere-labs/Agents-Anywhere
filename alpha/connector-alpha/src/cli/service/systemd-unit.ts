@@ -1,0 +1,157 @@
+/**
+ * Pure helpers for the Linux `anywhere-cli service` backend: system-unit rendering (run as the installing user via
+ * `User=`, the same way distro daemons like sshd start at boot), systemd value quoting, the environment snapshot baked
+ * into the unit, and `systemctl show` parsing. No I/O, so every rule is unit-testable.
+ */
+
+import path from "node:path";
+
+export const SYSTEM_UNIT_DIR = "/etc/systemd/system";
+
+/** `serve` exits with this code when another live Connector already holds the data-dir lock (`EXIT_ALREADY_RUNNING`). */
+export const LOCK_CONFLICT_EXIT_CODE = 4;
+
+/** Fallback when the installing shell has no PATH (systemd's own default PATH). */
+const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/**
+ * Variables copied from the installing shell into the unit. systemd services do not read shell rc files, so without
+ * these the service cannot find nvm / fnm / `~/.local/bin` agents or reach the network through a proxy.
+ * Deliberately an allowlist: the unit file must never capture arbitrary secrets from the user's shell.
+ */
+const CAPTURED_ENV_KEYS = [
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+] as const;
+
+/**
+ * PATH entries that only exist for the installing shell (fnm creates one per shell under `$XDG_RUNTIME_DIR`), or
+ * relative entries; both are meaningless for a service started at boot.
+ */
+function isEphemeralPathEntry(entry: string): boolean {
+  return !path.isAbsolute(entry) || /\/fnm_multishells\//u.test(entry);
+}
+
+export interface SystemdUnitSpec {
+  user: string;
+  homeDir: string;
+  execPath: string;
+  entryPath: string;
+  dataDir: string;
+  /** Extra environment for the node process (`ELECTRON_RUN_AS_NODE` when installed from an Electron runtime). */
+  environment: Readonly<Record<string, string>>;
+}
+
+/** One unit per user, so several accounts on one machine can each run their own Connector. */
+export function serviceUnitName(user: string): string {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u.test(user)) {
+    throw new Error(`User name "${user}" cannot be used in a systemd unit name`);
+  }
+  return `agents-anywhere-connector-${user}.service`;
+}
+
+export function assertSystemdSafe(value: string, label: string): void {
+  if (/[\n\r\0]/u.test(value)) {
+    throw new Error(`${label} contains a line break or NUL character and cannot be written to a systemd unit`);
+  }
+}
+
+/** Quotes one `ExecStart=` argument: C-style escapes inside double quotes, `%` specifiers and `$` expansion disabled. */
+export function quoteExecArg(value: string): string {
+  assertSystemdSafe(value, "ExecStart argument");
+  const escaped = value.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"').replace(/%/gu, "%%").replace(/\$/gu, "$$$$");
+  return `"${escaped}"`;
+}
+
+/** Quotes a single-value setting such as `WorkingDirectory=` (only `%` specifiers need escaping). */
+function quotePathSetting(value: string, label: string): string {
+  assertSystemdSafe(value, label);
+  return value.replace(/%/gu, "%%");
+}
+
+/** Quotes one `Environment=` assignment (`Environment=` never expands `$`, but does expand `%` specifiers). */
+export function quoteEnvironmentAssignment(key: string, value: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)) throw new Error(`Invalid environment variable name: ${key}`);
+  assertSystemdSafe(value, `Environment variable ${key}`);
+  const escaped = `${key}=${value}`.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"').replace(/%/gu, "%%");
+  return `"${escaped}"`;
+}
+
+/**
+ * Snapshots the allowlisted variables from the installing shell, drops per-shell PATH entries, and guarantees the node
+ * runtime that runs the service is first on PATH (npm-installed agents are `#!/usr/bin/env node` shims).
+ */
+export function captureServiceEnvironment(env: NodeJS.ProcessEnv, execPath: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const nodeDir = path.dirname(execPath);
+  const rawPath = env.PATH?.trim() ? env.PATH : DEFAULT_PATH;
+  const entries: string[] = [nodeDir];
+  for (const entry of rawPath.split(":")) {
+    if (entry.length === 0 || isEphemeralPathEntry(entry) || entries.includes(entry)) continue;
+    entries.push(entry);
+  }
+  out.PATH = entries.join(":");
+  for (const key of CAPTURED_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined && value !== "" && !/[\n\r\0]/u.test(value)) out[key] = value;
+  }
+  return out;
+}
+
+export function renderSystemdUnit(spec: SystemdUnitSpec): string {
+  assertSystemdSafe(spec.user, "User name");
+  const execStart = [spec.execPath, spec.entryPath, "serve", "--data-dir", spec.dataDir].map(quoteExecArg).join(" ");
+  const envLines = Object.keys(spec.environment)
+    .sort()
+    .map((key) => `Environment=${quoteEnvironmentAssignment(key, spec.environment[key]!)}`);
+  return [
+    "# Generated by `anywhere-cli service install`; re-run it to refresh PATH or the Connector location.",
+    `# Put local overrides in \`sudo systemctl edit ${serviceUnitName(spec.user)}\` instead of editing this file.`,
+    "[Unit]",
+    `Description=Agents Anywhere Connector (${spec.user})`,
+    "Documentation=https://github.com/anywhere-labs/Agents-Anywhere",
+    "Wants=network-online.target",
+    "After=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    // Runs as the installing user, never root: agents, files and credentials stay that user's own.
+    `User=${spec.user}`,
+    `WorkingDirectory=${quotePathSetting(spec.homeDir, "Home directory")}`,
+    `ExecStart=${execStart}`,
+    ...envLines,
+    // Crashes restart; a clean exit (`anywhere-cli stop`, Desktop "replace") is respected until the next boot.
+    "Restart=on-failure",
+    "RestartSec=5",
+    // Another Connector already owns the data dir: retrying every few seconds would only spam the journal.
+    `RestartPreventExitStatus=${LOCK_CONFLICT_EXIT_CODE}`,
+    // SIGTERM only the Connector so it can stop agents and terminals itself; leftovers are killed after the timeout.
+    "KillMode=mixed",
+    "TimeoutStopSec=30",
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
+}
+
+/** Parses `systemctl show -p A -p B` output (`KEY=VALUE` per line). */
+export function parseKeyValueLines(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return out;
+}
