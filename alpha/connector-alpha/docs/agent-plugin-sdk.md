@@ -1,10 +1,25 @@
 # Agent 插件与 SDK 设计 · Alpha
 
-本轮要验证一件事。作者能否只写一个插件，向宿主提供可对话的 Agent，并准确告诉宿主改过的设置什么时候生效？先接通一个普通 ACP 和一个原生 AAP，再根据试用调整接口。下文是设计目标，落地情况见文末。
+以普通 ACP 和原生 AAP 为例，说明如何在 Alpha Connector 里接入 Agent，并告诉宿主配置什么时候生效。现有项目迁移时先保留插件 ID 和 Agent ID，逐个替换运行服务。
+
+## 快速开始
+
+在本通道的 Connector 目录准备好依赖后运行下列命令。示例将创建独立的 ACP 工程并检查类型，目标目录必须为空或尚不存在。
+
+```sh
+corepack yarn new:plugin my-agent ~/code/local/my-agent
+cd ~/code/local/my-agent
+node typecheck.mjs
+npm pack
+```
+
+默认查找与 ID 同名的 `my-agent` 可执行程序。设备上已安装同名标准 ACP 程序时，可将生成的 `.tgz` 直接装到这台设备。若实际命令是 `my-cli acp`，把入口里的 `programs` 改成 `["my-cli"]`，在 `create` 参数中增加 `defaultArgs: ["acp"]`，再检查、打包。
+
+生成的 `index.mjs` 支持 TypeScript 类型检查。开发时借用本机 Connector 的 SDK 声明和编译器，换机器时按[示例说明](../examples/starter-acp-plugin/README.md)重建类型路径。包里不带本机路径与宿主依赖。已有的 `new:agent` 生成配置驱动，和本命令分别使用。
 
 ## 一个插件需要写什么
 
-保留包入口 `package.json#agentsAnywhere` 或 `aa-plugin.json`、API 版本 1 和 `defineAgentPlugin`。包 ID 用于装卸，Agent ID 用于寻址，运行实例有自己的代次。能对话的 Agent 必须有清单、探测和运行时。其他服务按需提供。
+新插件使用 `agentRuntime` 需要本轮 Alpha 宿主。仍要兼容旧宿主的插件请保留顶层 `probe`、`createRuntime` 和旧的变更返回值。保留包入口 `package.json#agentsAnywhere` 或 `aa-plugin.json`、API 版本 1 和 `defineAgentPlugin`。包 ID 用于装卸，Agent ID 用于寻址，运行实例有自己的代次。能对话的 Agent 必须有清单、探测和运行时。其他服务按需提供。
 
 | 职责 | 插件实现 | 宿主负责 |
 | --- | --- | --- |
@@ -18,32 +33,80 @@
 
 ### 服务的边界
 
-Plugin Host 内的共享服务包括 `agentPlatform`、`acpRuntime`、`pluginKv`、`configFs`。每个 Agent 有独立的 Cordis 作用域，里面的同名服务互不可见。使用 `agentRuntime` 等专用名字，避开 Cordis 保留名 `runtime`。由 SDK 或平台注册时统一建立作用域。插件只实现一次服务，宿主调用也要经过这个作用域。不能同时维护两套可变注册表。
+Plugin Host 内的共享服务包括 `agentPlatform`、`acpRuntime`、`pluginKv`、`configFs`。每个 Agent 有独立的 Cordis 作用域，里面的同名服务互不可见。使用 `agentRuntime` 等专用名字，避开 Cordis 保留名 `runtime`。`defineAgentPlugin` 在执行工厂前建立作用域，直接注册的旧插件由平台补齐。插件只实现一次服务，宿主调用也要经过这个作用域。不能同时维护两套可变注册表。
 
 - `inject` 只回答启动时需要哪些服务。不会因为依赖了网关就推断修改网关一定要重启。
 - 卸载时先拒绝新请求，撤销别名与订阅，关闭对应句柄，释放服务。中途注册失败同样清理。慢请求或旧退出事件不能写入新实例。
 - 与现有 `AgentPluginDefinition` 共存。旧对象式插件由宿主适配到同一调用路径，既有安装包无需重写。进程内作用域仅隔离服务名和生命周期，插件仍有本机代码执行权限。
 
-### 第一版调用示意
+## 接入一个插件
+
+### 标准 ACP
+
+下面是[最小可加载包](../examples/starter-acp-plugin/index.mjs)的入口，假设机器上已有 `example-acp` 可执行程序。它需要支持标准 ACP，普通的交互式终端程序不能直接代替。
 
 ```ts
-type Activation = "unchanged" | "applied" | "next-session" | "restart"
-interface AgentRuntimeService {
-  probe(input: AgentProbeContext): Promise<AgentProbeResult>
-  createRuntime(input: AgentRuntimeLaunchContext): Promise<AgentHandle>
-}
+import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk"
 
-// 插件自己知道这个开关在启动时读取。running 是该句柄实际使用的值。
-function bridgeChange(running: boolean, desired: boolean): Activation {
-  return desired === running ? "unchanged" : "restart"
+const id = "example-acp"
+const programs = [id]
+
+export default defineAgentPlugin("starter-acp-plugin", ctx => ({
+  manifest: {
+    id,
+    name: "Example ACP",
+    protocol: "acp",
+    platforms: ["macos", "linux", "windows"],
+    programs,
+  },
+  agentRuntime: ctx.acpRuntime.create({ programs }),
+}), ["acpRuntime"])
+```
+
+`create` 同时提供探测和启动。需要参数时，给它传 `defaultArgs`。如果 CLI 的探测规则有差异，可以直接实现 `probe`，只复用 `ctx.acpRuntime.launch`。内置的 [ACP 插件](../src/plugins/builtin/acp-family.ts) 使用同一入口。
+
+### 原生 AAP
+
+清单的协议填 `aap`，自己实现运行服务。下面的 `detect`、`connect` 由插件提供。连接对象直接交出 AAP 处理器，`onExit` 返回取消订阅的函数，`close` 完成时表示连接已经释放。
+
+```ts
+import type { AgentRuntimeService } from "@anywhere-labs/plugin-sdk"
+
+const agentRuntime: AgentRuntimeService = {
+  probe: input => detect(input),
+  async createRuntime(input) {
+    const connection = await connect(input)
+    return {
+      handler: connection.handler,
+      onExit: listener => connection.onExit(listener),
+      close: () => connection.close(),
+    }
+  },
 }
 ```
 
-最终示例要能从宿主公开的 SDK 入口导入，运行在单独的插件包中。现有 [Starter Echo](../examples/starter-agent-plugin/) 可以作为直接实现 AAP 的参照。先拿真实插件检验类型和注册流程，再确定脚手架模板，不发布独立 npm 包。
+把 `agentRuntime` 与 `manifest` 一起返回。可直接运行的实现见 [Starter Echo](../examples/starter-agent-plugin/index.mjs)，原生适配器接入见 [Codex](../src/plugins/builtin/codex-plugin.ts)。老包继续在顶层返回 `probe` 和 `createRuntime` 即可。
+
+### 本地开发和验证
+
+Plugin Host 在运行时解析 `@anywhere-labs/plugin-sdk`、`cordis`、`@anywhere-labs/aap`。构建时保留这些导入，不要把框架打包进插件。当前 SDK 随 Connector 提供，未独立发布。本地编译与类型提示的配置见 [ACP 插件示例](../examples/starter-acp-plugin/README.md)。安装到宿主的包应包含编译后的 JavaScript 入口及其资源。
+
+以下检查在 Connector 目录运行。用临时数据和模拟进程验证，既不需要模型账号，也不会写入个人 Agent 配置。
+
+```sh
+corepack yarn build
+node --test dist/tests/agent-plugin-services.test.js dist/tests/plugin-sdk-external.test.js dist/tests/plugin-management-p4a.test.js dist/tests/plugin-activation.test.js dist/tests/plugin-legacy-settings.test.js
+```
+
+### 哪些情况下允许重启
+
+原生插件可以在句柄上提供 `canRestart()`，只有能确认当前实例没有未完成工作时才返回 `true`。标准 ACP、Codex、Claude、Pi 和 Antigravity 使用 [AAP 内存中的状态](../src/runtime/agents/drivers/restart-check.ts)，不会为了判断空闲而逐条加载历史对话。宿主还会检查正在创建和发送的请求、运行中和待交互的会话。WorkBuddy 还会核对连接和实时任务。DSH，以及未提供方法、查询失败或状态不明确的插件会保留待重启，用户可以手动重启。这个约定适用于配置触发的重启，手动停止、禁用、卸载和休眠有各自的流程。
 
 ## 一次变更如何生效
 
-前端的值、已保存的值、运行中使用的值是三件事。服务健康状况也单独判断。以用户在运行中切换模型为例，插件写入文件后有可能仅新会话能读到，也可能必须重启。哪个成立，由实际执行变更的服务判断。
+`Activation` 说明本次改动对当前运行实例的影响。设置钩子可以直接返回下表中的值。配置和 MCP 驱动在原来的写入结果上增加可选的 `activation` 字段。举例来说，写入后只有新会话才读取模型的插件返回 `{ ...result, activation: "next-session" }`，宿主会保留正在进行的会话。
+
+期望值、已保存的值、运行中使用的值分别判断。服务健康状况也单独判断。以用户在运行中切换模型为例，插件写入文件后有可能仅新会话能读到，也可能必须重启。哪个成立，由实际执行变更的服务判断。
 
 | 服务返回 | 当次变更的含义 | 宿主动作 |
 | --- | --- | --- |
@@ -56,8 +119,29 @@ function bridgeChange(running: boolean, desired: boolean): Activation {
 
 1. 先校验、比较有效值并保存。未启动的 Agent 不因保存被拉起，下一次启动读取已保存值。对真实运行实例执行插件变更，传递必要的上下文，不向插件暴露整个 Hub。
 2. 同一 Agent 的写入按顺序处理或用版本保护。按变更来源和作用范围区分待生效项。相同写入不重复触发，改回原值可以取消这一项。另一个 MCP 服务或模型配置仍待重启时保留标记。启动命令、参数等宿主拥有的差异仍由宿主判定。
-3. 允许重启且空闲时合并执行。存在前台回合、后台任务、待交互或无法确认安全时保留待重启，不强停。真正停止前重新核实运行代次和忙闲状态。明确禁止自动重启的请求即使进入空闲也不能自动执行。仅在新实例成功加载相应变更后清除标记。
-4. 沿用旧客户端的 `restart_required` 和 `restarted` 语义。细分结果优先在 SDK 和内部桥接中传递。对外扩展时只加可选字段，重新生成契约并验证旧数据。不能用保存成功推断运行健康。
+3. 允许重启且空闲时合并执行。存在前台回合、后台任务、待交互或无法确认安全时保留待重启，不强停。真正停止前重新核实运行代次和忙闲状态。有任一待办不允许自动重启时，保持手动重启。仅在新实例成功加载相应变更后清除标记。
+4. 沿用旧客户端的 `restart_required` 和 `restarted` 语义。本轮细分结果在 SDK 和内部桥接中传递，现有客户端仍只能看到是否需重启和是否已经重启。对外扩展时只加可选字段，重新生成契约并验证旧数据。不能用保存成功推断运行健康。
+
+### 同时改两个设置
+
+`lifecycle.onSettingsChanged(handle, patch)` 只收到变化的键。没有这个键就保留原值，`null` 表示移除个人设置并恢复默认值，`false` 是明确关闭。所有项都能立即生效时返回 `"applied"` 即可。一次写入的效果不同，则为每个变更键返回结果。
+
+例如在 Starter Echo 里，同时切换运行通道并打开详细输出，插件先更新当前实例的详细输出，再返回下面的结果。
+
+```ts
+return {
+  activationByKey: {
+    channel_tier: "restart",
+    verbose_mode: "applied",
+  },
+}
+```
+
+现在单独把运行通道改回启动时的值，详细输出仍然开启，运行通道的待重启提示会消失。如果模型也有尚未生效的改动，模型的重启要求仍然保留。旧插件继续返回 `{ restartRequired }` 时，宿主结合原有声明处理。
+
+### 运行示例时看什么
+
+用 Starter Echo 创建一次对话，再改默认标题、回复前缀和运行通道。当前对话会使用新前缀，标题保持原样。新对话使用新标题。运行通道会要求重启，改回原值可取消这项要求。这个例子把默认值放在一处，设置清单、启动和恢复默认值共用同一份定义。
 
 ## 怎样判断设计可用
 
@@ -68,4 +152,18 @@ function bridgeChange(running: boolean, desired: boolean): Activation {
 
 ## 实施记录
 
-初始基线 `75808ff55`。设置热更新异常曾被转换成无需重启，原生配置通知强制要求重启，MCP 只有写入计数。第一轮先验证作用域、真实调用和兼容，再对照上面的反例走变更链路。
+初始基线 `75808ff55`。设置热更新异常曾被转换成无需重启，原生配置通知强制要求重启，MCP 只有写入计数。
+
+第一轮（`3779736f2`）将调用切到每个 Agent 独立的服务作用域。评审和外部试用都指出，ACP 探测和启动容易填入不同的参数。现在两者可以共用一份规格。用本地模拟程序走通了外部 ACP、内置 Amp 和 Codex。独立 TypeScript 包通过真实 Connector 发消息并收到 ACP 回答，两个旧版 AAP 包可以共存。尚未使用真实厂商账号。
+
+第二轮（`767d992b9`）将设置、模型配置、供应商切换、插件动作和 MCP 写入接到宿主。试用时发现，逐个调用会话接口查询后台任务可能加载历史记录。改为让当前句柄确认是否空闲。外部 ACP、Amp 和 Codex 各列出 300 条模拟历史时，安全检查没有向模拟进程发出读取或恢复历史对话的请求。
+
+交叉评审发现，批量修改可能让已经生效的字段也一直要求重启。用两个独立的旧版 Echo 包复现后，增加按键汇报的方式并保留旧包兼容。模型与 MCP 用测试驱动验证了写入、移除和重启标记。MCP 入口限宿主内部，本轮未引入面向用户的全局 MCP 管理页。
+
+脚手架来自试用反馈。手写插件时需要找到 SDK 声明并配置编辑器。`new:plugin` 现在代为完成。用独立目录从零生成并打包后，在真实 Connector 里用模拟 ACP 程序完成安装、创建会话、接收回复和卸载。
+
+## 试点范围与后续
+
+- 旧安装包能在新宿主运行。新接口尚未承诺支持旧宿主。不会自动替换现有插件，也未更改各端的公共服务契约。
+- 本轮只提供标准 ACP 脚手架。原生插件仍直接交出 AAP Handler。下一步优先补齐 `pluginKv`、`configFs` 等共享服务的独立类型提示，并精简原生 AAP 示例。
+- 宿主会在调用驱动前核对目标运行实例，避免过期请求落到新实例上。驱动已经开始写入的外部文件仍由插件自行保证一致性。旧钩子的 `null` 语义保持不变，未来可另行提供恢复默认值后的有效设置。
