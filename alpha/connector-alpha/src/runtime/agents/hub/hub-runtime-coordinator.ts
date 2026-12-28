@@ -807,17 +807,25 @@ export class HubRuntimeCoordinator {
     });
   }
 
-  private readonly writes = new Map<string, Promise<unknown>>();
+  private readonly writes = new Map<string, { tail: Promise<unknown>; owner?: RuntimeActivation }>();
 
   /** Order the actual write and its live notification together, including retries after errors. */
   async withAgentWrite<T>(agentId: string, work: () => Promise<T>): Promise<T> {
-    const previous = this.writes.get(agentId);
-    const next = (previous ?? Promise.resolve()).then(work, work);
-    this.writes.set(agentId, next);
+    const queue = this.writes.get(agentId) ?? { tail: Promise.resolve() };
+    const run = async () => {
+      const rt = this.runtimes.get(agentId);
+      if (rt?.startPromise) await rt.startPromise.catch(noop);
+      // A manual restart or Worker recovery can replace the owner while a driver is writing.
+      queue.owner = this.runtimes.get(agentId)?.activation;
+      return work();
+    };
+    const next = queue.tail.then(run, run);
+    queue.tail = next;
+    this.writes.set(agentId, queue);
     try {
       return await next;
     } finally {
-      if (this.writes.get(agentId) === next) this.writes.delete(agentId);
+      if (queue.tail === next) this.writes.delete(agentId);
     }
   }
 
@@ -848,7 +856,11 @@ export class HubRuntimeCoordinator {
     options: AgentChange = {},
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
     const rt = this.runtimes.get(agentId);
-    const current = () => ({ restart_required: rt?.process.restartRequired ?? false, restarted: false });
+    const current = () => ({ restart_required: this.runtimes.get(agentId)?.process.restartRequired ?? false, restarted: false });
+    const queue = this.writes.get(agentId);
+    if (queue && queue.owner !== rt?.activation) {
+      throw new AapError("cancelled", "Agent restarted during the change. Retry the update.", { retryable: true });
+    }
     if (options.change?.activation === "unchanged") return current();
     this.cacheDb.invalidateAgentCaps(agentId);
     this.lastCapsJson.delete(agentId);

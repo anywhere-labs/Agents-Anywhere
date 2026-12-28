@@ -373,6 +373,7 @@ export class PluginRuntimeClient {
   async updateAgentRuntime(
     params: {
       agentId: string;
+      expectedEpoch?: number;
       settings?: Record<string, unknown>;
       hintsPatch?: RuntimeSessionHintsPatch;
     },
@@ -383,6 +384,7 @@ export class PluginRuntimeClient {
       {
         agent_id: params.agentId,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.expectedEpoch !== undefined ? { expected_epoch: params.expectedEpoch } : {}),
         ...(params.hintsPatch !== undefined ? { hints_patch: params.hintsPatch } : {}),
       },
       timeoutMs,

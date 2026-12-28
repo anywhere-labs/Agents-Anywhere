@@ -451,6 +451,9 @@ export class PluginHostSupervisor {
     const auth = this._options.router.pluginHostBootstrapAuth();
     const bootstrap: PluginHostBootstrapMessage = {
       v: 1,
+      // The same Router instance ID serves successive Workers. Keep their runtime
+      // epochs disjoint so an outstanding request or exit cannot target a new handle.
+      runtime_epoch_base: (gen - 1) * 2 ** 32,
       router_url: this._options.router.url,
       username: auth.username,
       password: auth.password,

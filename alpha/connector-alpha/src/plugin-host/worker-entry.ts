@@ -232,6 +232,7 @@ async function main(): Promise<void> {
   const agentPlatform = await cordisRoot.use(AgentPlatformService, {
     reservedBuiltinIds: getReservedBuiltinAgentIds(),
     allowBuiltinOverride: bootstrap.allow_builtin_override === true,
+    runtimeEpochBase: bootstrap.runtime_epoch_base,
   });
   agentPlatform.onStderr((agentId, line) => {
     if (line.trim()) {
@@ -370,6 +371,7 @@ async function main(): Promise<void> {
     updateAgentRuntime: (params) =>
       runWithAapErrors(() =>
         agentPlatform.updateAgentRuntime(params.agentId, {
+          expectedEpoch: params.expectedEpoch,
           ...(params.settings !== undefined ? { settings: params.settings } : {}),
           ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
         }),

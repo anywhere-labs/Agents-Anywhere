@@ -167,6 +167,7 @@ export const McpScopeSchema = z.enum(["user", "project"]);
 /** Bootstrap envelope sent once from Connector Core to the Plugin Host over stdin. */
 export interface PluginHostBootstrapMessage {
   readonly v: 1;
+  readonly runtime_epoch_base?: number;
   readonly router_url: string;
   readonly username: string;
   readonly password: string;

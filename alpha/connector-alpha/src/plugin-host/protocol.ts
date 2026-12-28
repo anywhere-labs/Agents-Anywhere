@@ -264,6 +264,7 @@ export interface PluginRuntimeHandlers {
   }) => Promise<AgentStartResult>;
   readonly updateAgentRuntime: (params: {
     agentId: string;
+    expectedEpoch?: number;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
   }) => Promise<RuntimeSettingsResult>;
@@ -747,6 +748,7 @@ export class PluginRuntimeService {
       agent_id: z.string().min(1),
       settings: z.record(z.string(), z.unknown()).optional(),
       hints_patch: RuntimeSessionHintsPatchSchema.optional(),
+      expected_epoch: z.number().int().positive().optional(),
     },
     output: PluginUpdateAgentRuntimeOutputSchema,
   })
@@ -754,12 +756,14 @@ export class PluginRuntimeService {
     agent_id: string,
     settings: Record<string, unknown> | undefined,
     hints_patch: RuntimeSessionHintsPatch | undefined,
+    expected_epoch: number | undefined,
     _ctx: RpcContext,
   ): Promise<PluginUpdateAgentRuntimeOutput> {
     const res = await this._handlers.updateAgentRuntime({
       agentId: agent_id,
       ...(settings !== undefined ? { settings } : {}),
       ...(hints_patch !== undefined ? { hintsPatch: hints_patch } : {}),
+      ...(expected_epoch !== undefined ? { expectedEpoch: expected_epoch } : {}),
     });
     return {
       restart_required: res.restartRequired,

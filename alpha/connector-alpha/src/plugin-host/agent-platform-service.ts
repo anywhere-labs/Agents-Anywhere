@@ -48,6 +48,7 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
+import { AgentConfigError } from "../runtime/agent-config/types.js";
 import { isolateAgentServices, provideAgentServices } from "../plugin-sdk/agent-scope.js";
 import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
 import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
@@ -172,6 +173,7 @@ export interface AgentStartResult {
 const AGENT_ID_STRICT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface AgentPlatformServiceConfig {
+  readonly runtimeEpochBase?: number;
   /** Reserved built-in agent IDs and aliases that third-party plugins may not register. */
   readonly reservedBuiltinIds?: ReadonlySet<string>;
   /** Test-only opt-in matching `PluginLoaderConfig.allowBuiltinOverride`. */
@@ -189,7 +191,7 @@ export class AgentPlatformService extends Service {
   private readonly _live = new Map<string, LiveRuntimeEntry>();
   private readonly _starting = new Map<string, Promise<AgentStartResult>>();
   private readonly _stopping = new Map<string, Promise<void>>();
-  private _nextRuntimeEpoch = 0;
+  private _nextRuntimeEpoch: number;
   private readonly _loadingContext = new AsyncLocalStorage<{
     readonly pluginId: string;
     readonly defaultIcon: CompiledAgentMark | null;
@@ -199,6 +201,7 @@ export class AgentPlatformService extends Service {
 
   constructor(ctx: Context, config: AgentPlatformServiceConfig = {}) {
     super(ctx, "agentPlatform");
+    this._nextRuntimeEpoch = config.runtimeEpochBase ?? 0;
     const reserved = new Set<string>();
     for (const raw of config.reservedBuiltinIds ?? []) {
       const norm = raw.trim().toLowerCase();
@@ -697,6 +700,7 @@ export class AgentPlatformService extends Service {
   async updateAgentRuntime(
     rawId: string,
     update: {
+      readonly expectedEpoch?: number;
       readonly settings?: Readonly<Record<string, unknown>>;
       readonly hintsPatch?: RuntimeSessionHintsPatch;
     },
@@ -707,6 +711,9 @@ export class AgentPlatformService extends Service {
     const live = this._live.get(id);
     if (!live) {
       throw new AapError("not_found", `Plugin agent "${id}" is not running`, { retryable: true });
+    }
+    if (update.expectedEpoch !== undefined && live.runtimeEpoch !== update.expectedEpoch) {
+      throw new AapError("cancelled", "Agent runtime changed before update", { retryable: true });
     }
     if (update.hintsPatch) {
       live.hintsMirror.applyPatch(update.hintsPatch);
@@ -760,7 +767,11 @@ export class AgentPlatformService extends Service {
     const id = this.resolveAgentId(rawId);
     const live = this._live.get(id);
     if (live?.runtimeEpoch !== runtimeEpoch || !live.handle.canRestart) return false;
-    return await live.handle.canRestart() === true && this._live.get(id) === live;
+    try {
+      return await live.handle.canRestart() === true && this._live.get(id) === live;
+    } catch {
+      return false;
+    }
   }
 
   async stopAgent(rawId: string, options?: { expectedEpoch?: number }): Promise<void> {
@@ -883,6 +894,27 @@ export class AgentPlatformService extends Service {
     return usage.readUsage(ctx);
   }
 
+  /** Do not propagate arbitrary driver exceptions (URLs, keys, file contents) across the Worker boundary. */
+  private async runConfigDriver<T>(entry: RegisteredAgentEntry, run: () => Promise<T>): Promise<T> {
+    const id = entry.normalizedManifest.id;
+    const live = this._live.get(id);
+    let result: T;
+    try {
+      result = await run();
+    } catch (error) {
+      if (error instanceof AgentConfigError) {
+        const code = error.code === "profile_not_found" ? "not_found"
+          : error.code === "io_error" ? "internal" : "invalid_argument";
+        throw new AapError(code, "Agent configuration failed", { details: { reason: error.code } });
+      }
+      throw new AapError("internal", "Plugin configuration failed");
+    }
+    if (this._agents.get(id) !== entry || this._live.get(id) !== live) {
+      throw new AapError("cancelled", "Agent changed during configuration. Retry the update.", { retryable: true });
+    }
+    return result;
+  }
+
   async inspectConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigInspection> {
     const entry = this._requireEntry(rawId);
     const configDriver = entry.scope.get("configDriver");
@@ -915,7 +947,7 @@ export class AgentPlatformService extends Service {
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return configDriver.apply(input, { env });
+    return this.runConfigDriver(entry, () => configDriver.apply(input, { env }));
   }
 
   async restoreConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigRestoreResult & ActivationResult> {
@@ -924,7 +956,7 @@ export class AgentPlatformService extends Service {
     if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return configDriver.restore({ env });
+    return this.runConfigDriver(entry, () => configDriver.restore({ env }));
   }
 
   async listMcp(
@@ -949,7 +981,7 @@ export class AgentPlatformService extends Service {
     if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return mcpDriver.diff(servers, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.diff(servers, ctx));
   }
 
   async applyMcp(
@@ -962,7 +994,7 @@ export class AgentPlatformService extends Service {
     if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return mcpDriver.apply(servers, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.apply(servers, ctx));
   }
 
   async removeMcp(
@@ -975,7 +1007,7 @@ export class AgentPlatformService extends Service {
     if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return mcpDriver.remove(serverId, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.remove(serverId, ctx));
   }
 }
 

@@ -152,6 +152,7 @@ export interface PluginRuntimeBridge {
   ): Promise<AgentStartResult>;
   updateAgentRuntime(params: {
     agentId: string;
+    expectedEpoch?: number;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
   }): Promise<RuntimeSettingsResult>;
@@ -495,6 +496,7 @@ export function createInProcessPluginBridge(
     async updateAgentRuntime(params) {
       const { ap } = await ensureReady();
       return ap.updateAgentRuntime(params.agentId, {
+        expectedEpoch: params.expectedEpoch,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
       });

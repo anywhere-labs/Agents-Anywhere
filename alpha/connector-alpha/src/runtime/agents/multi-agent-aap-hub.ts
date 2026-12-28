@@ -649,7 +649,10 @@ export class MultiAgentAapHub implements AapHandler {
         ? await bridge.applyMcp(agentId, operation.servers, scope, options)
         : await bridge.removeMcp(agentId, operation.remove, scope, options);
       const activation = activationOf(result, "changed" in result && result.changed === 0 ? "unchanged" : "restart");
-      const keys = ids.map((id) => JSON.stringify(["mcp", scope, cwd, id]));
+      // Diff is advisory. The write may discover drift, even when the preview was empty.
+      // With no identifiable servers keep a scope-wide reason until the next restart.
+      const affected = ids.length || !("servers" in operation) ? ids : operation.servers.map(s => s.id);
+      const keys = (affected.length ? affected : [null]).map(id => JSON.stringify(["mcp", scope, cwd, id]));
       const outcome = await this.onAgentSettingsChanged(agentId, { restartIfRunning, change: { keys, activation } });
       return { ...result, ...outcome };
     });

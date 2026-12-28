@@ -111,6 +111,19 @@ test("isolated Worker runs external and built-in ACP plus native Codex over loca
       await waitFor(async () => JSON.stringify(await handler.getSnapshot({ session_id }, {})).includes("local reply"), 3000);
     }
   }
+  const prior = await client.startAgent({ agentId: "example-acp", title: "External", defaultCwd: dataDir });
+  await worker.restart();
+  const replacement = await client.startAgent({
+    agentId: "example-acp", title: "External", defaultCwd: dataDir, command: process.execPath, args: [script], env,
+  }, 5000);
+  assert.ok(replacement.runtime_epoch > prior.runtime_epoch);
+  assert.equal(await client.canRestartAgent("example-acp", prior.runtime_epoch), false);
+  await assert.rejects(client.updateAgentRuntime({
+    agentId: "example-acp", expectedEpoch: prior.runtime_epoch, settings: { mode: "stale" },
+  }), /changed/);
+  await client.stopAgent("example-acp", { expectedEpoch: prior.runtime_epoch });
+  assert.equal(await client.canRestartAgent("example-acp", replacement.runtime_epoch), true);
+  await client.startAgent({ agentId: "amp", title: "Amp", defaultCwd: dataDir, command: process.execPath, args: [script], env });
   uninstallPluginPackage({ dataDir, pluginId });
   await client.rescanPlugins({ removePluginId: pluginId });
   await assert.rejects(client.probeAgent("example-acp", { platform: "linux", env }));

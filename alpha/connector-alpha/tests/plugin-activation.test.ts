@@ -79,7 +79,11 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
             return {
               handler: {
                 async getAgents() { return { agents: [] }; },
-                async getSessions() { return { sessions: [session] }; },
+                async getSessions() {
+                  const status = existsSync(base + "running") ? "running" :
+                    existsSync(base + "approval") ? "waiting_interaction" : "idle";
+                  return { sessions: [{...session, status}] };
+                },
                 async getSession({session_id}) { return { session: { ...session, id: session_id } }; },
                 async getSlots() { record("hydrated"); throw Error("history must stay cold"); },
                 async *watchAgents() {}, async *watchSessions() {},
@@ -101,6 +105,13 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
               record("retried");
               throw Error("sensitive-config-value");
             }
+            if (patch.mode === "slow") {
+              record("entered");
+              while (!existsSync(base + "release")) await delay(5);
+              record("finished");
+              return "restart";
+            }
+            if (patch.mode === "after" && !existsSync(base + "finished")) throw Error("writes overlapped");
             if (patch.mode === "legacy-failure") return { ok: false };
             if ("flag" in patch) return patch.flag ? "restart" : "unchanged";
             return patch.mode === "later" ? "next-session" : "applied";
@@ -110,13 +121,21 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
         mcpDriver: {
           supportedTransports: ["stdio"], supportedScopes: ["user", "project"],
           async list() { return []; },
-          async diff(servers) { return servers.map(s => ({ serverId: s.id, action: "add" })); },
+          async diff(servers) {
+            return servers[0]?.id === "drift" ? [] : servers.map(s => ({ serverId: s.id, action: "add" }));
+          },
           async apply(servers, { scope, cwd }) {
             writeFileSync((cwd || base) + "/" + scope + ".json", JSON.stringify(servers), { mode: 0o600 });
             return { ok: true, changed: servers.length, activation: "restart" };
           },
           async remove(id, { scope, cwd }) {
             if (id === "error") return { ok: false };
+            if (id === "throw") throw new Error("private-mcp-error");
+            if (id === "slow") {
+              record("removing");
+              while (!existsSync(base + "removed")) await delay(5);
+              return { ok: true, activation: "restart" };
+            }
             writeFileSync((cwd || base) + "/" + scope + ".json", "[]");
             return { ok: true, activation: "applied" };
           },
@@ -149,6 +168,12 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
     assert.equal((await update({ flag: null })).restart_required, false);
 
     const server = { id: "shared", transport: "stdio", enabled: true, command: "unused" } as const;
+    const drift = await host.hub.updateAgentMcp("local", { scope: "user" }, { servers: [{ ...server, id: "drift" }] });
+    assert.equal(drift.restart_required, true, "actual restart wins over empty diff");
+    await host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "drift" });
+    assert.equal(pending(), false);
+    await assert.rejects(host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "throw" }),
+      (err: Error) => !err.message.includes("private-mcp-error"));
     for (const scope of ["project", "user"] as const) {
       await host.hub.updateAgentMcp("local", { scope, cwd: dir }, { servers: [server] });
       assert.deepEqual(JSON.parse(readFileSync(file(scope + ".json"), "utf8")), [server]);
@@ -160,6 +185,16 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
     assert.equal(pending(), false);
 
     await waitFor(() => host.hub.runtimes.get("local")?.childSessions.has("s"), 3000);
+    for (const status of ["running", "approval"]) {
+      writeFileSync(file(status), "1");
+      await host.hub.refreshSessions({ agentId: "local", force: true });
+      assert.equal((await update({ flag: true }, true)).restart_required, true);
+      assert.equal(count("checked"), 0);
+      assert.equal(count("closed"), 0);
+      assert.equal((await update({ flag: null })).restart_required, false);
+      unlinkSync(file(status));
+    }
+    await host.hub.refreshSessions({ agentId: "local", force: true });
     const send = host.hub.send({ session_id: "local:unlisted", client_msg_id: "one", parts: [{ type: "text", text: "test" }] }, {});
     await waitFor(() => count("sending"), 3000);
     try {
@@ -179,11 +214,26 @@ test("Worker to Hub: retry, dedup, MCP scope, pending actions and no restart dur
     await waitFor(() => { host.hub.refreshTick(); return count("started") === 2 && !pending(); }, 3000);
     assert.equal(count("closed"), 1);
     assert.equal(count("hydrated"), 0);
+    const first = update({ mode: "slow" });
+    await waitFor(() => count("entered"), 3000);
+    const second = update({ mode: "after" });
+    writeFileSync(file("release"), "1");
+    assert.equal((await first).restart_required, true);
+    assert.equal((await second).restart_required, false);
+    assert.equal((await agents.get_settings("local")).settings_values?.mode, "after");
+
     const action = await agents.invoke_agent_action("local", "change");
     assert.equal(action.restart_required, true);
     assert.equal(pending(), true);
     await update({ mode: "live" }, true);
     assert.equal(count("closed"), 1);
+
+    const removing = host.hub.updateAgentMcp("local", { scope: "user" }, { remove: "slow" });
+    await waitFor(() => count("removing"), 3000);
+    await host.hub.restartAgent("local");
+    writeFileSync(file("removed"), "1");
+    await assert.rejects(removing, /changed/);
+    assert.equal(pending(), false, "late result cannot tag the replacement");
   });
 
 test("live Codex settings and provider apply, edit, no-op and restore through real controllers", { timeout: 30000 }, async (t) => {
