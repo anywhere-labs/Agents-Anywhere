@@ -11,6 +11,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
+import { CliGuide } from "@/components/orches/cli-guide"
 import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -48,6 +49,9 @@ export function CreateGroupDialog({
   const [saving, setSaving] = useState(false)
   const [draftInput, setDraft] = useState<AgentDraft>()
   const preferred = draftInput?.device_id ?? commonGroupDevice(addingTo?.members, selected)
+  const blocked = directory.blocked?.devices ?? []
+  const selectedIds = new Set(selected.map((c) => ("session" in c ? c.session : c.create).device_id))
+  const unavailable = [...selectedIds].some((id) => !directory.devices.some((d) => d.id === id))
   const device = directory.devices.find((d) => d.id === preferred) ?? directory.devices[0]
   const { info } = useDevice(step === "newAgent" ? device?.id : undefined)
   const engines = info.status?.runtimes ?? device?.engines ?? []
@@ -69,7 +73,7 @@ export function CreateGroupDialog({
     pick
   )
   const cwd = pick === undefined ? projects.defaultCwd : (pick ?? undefined)
-  const sessions = useMemo(() => availableSessions(directory, addingTo?.members), [directory, addingTo?.members])
+  const sessions = useMemo(() => availableSessions(directory, addingTo?.members, true), [directory, addingTo?.members])
   const choices = sessions.filter((s) =>
     [s.agent, s.title, s.device].join(" ").toLowerCase().includes(query.trim().toLowerCase())
   )
@@ -80,6 +84,7 @@ export function CreateGroupDialog({
     )
   const remove = (idx: number) => setSelected(selected.filter((_, i) => i !== idx))
   async function finish() {
+    if (unavailable) return
     setSaving(true)
     try {
       await onSubmit(title.trim(), selected)
@@ -93,6 +98,18 @@ export function CreateGroupDialog({
     setPicks((current) => new Map(current).set(draft.device_id, cwd ?? null))
   const projectDialog = useGroupProjectDialog(draft.device_id, addingTo?.title ?? title, cwd, pickProject)
   if (projectDialog.content) return projectDialog.content
+
+  const unavailableDevices = (devices: typeof blocked) =>
+    devices.length ? (
+      <div className="max-h-40 divide-y divide-border/60 overflow-auto">
+        {devices.map((d) => (
+          <div key={d.id} className="px-3 py-2">
+            <div aria-disabled="true" className="truncate text-sm">{d.name}</div>
+            <CliGuide device={d} />
+          </div>
+        ))}
+      </div>
+    ) : null
 
   const heading =
     step === "start" ? (
@@ -140,11 +157,12 @@ export function CreateGroupDialog({
               })}
             </div>
           )}
+          {unavailableDevices(blocked.filter((d) => selectedIds.has(d.id)))}
           <div className="rounded-3xl bg-card p-1">
             <Button
               variant="ghost"
               className={rowStyle}
-              disabled={!device}
+              disabled={!device && !blocked.length}
               onClick={() => setStep("newAgent")}
             >
               <MessageSquarePlusIcon />
@@ -165,7 +183,7 @@ export function CreateGroupDialog({
             <Button variant="ghost" onClick={close}>
               {t("group.cancel")}
             </Button>
-            <Button disabled={saving || !selected.length || (!adding && !title.trim())} onClick={finish}>
+            <Button disabled={saving || unavailable || !selected.length || (!adding && !title.trim())} onClick={finish}>
               {t(adding ? "group.add" : "group.create")}
             </Button>
           </div>
@@ -190,6 +208,16 @@ export function CreateGroupDialog({
             {!choices.length && <p className="px-3 py-4 text-muted-foreground">{t("group.noResults")}</p>}
             {choices.slice(0, limit).map((s) => {
               const index = choiceIndex(s)
+              const locked = blocked.find((d) => d.id === s.device_id)
+              if (locked) return (
+                <div key={JSON.stringify([s.device_id, s.id])} className="px-3 py-2">
+                  <button type="button" disabled className="flex w-full items-center gap-2 text-left text-sm text-muted-foreground">
+                    <AgentIcon agent={s.agent} className="size-4 shrink-0" />
+                    <span className="truncate">{s.title} · {s.device}</span>
+                  </button>
+                  <CliGuide device={locked} />
+                </div>
+              )
               return (
                 <Button
                   key={JSON.stringify([s.device_id, s.id])}
@@ -215,7 +243,7 @@ export function CreateGroupDialog({
           </div>
         </>
       ) : (
-        device && (
+        !device ? unavailableDevices(blocked) : (
           <>
             <div className={fieldStyle}>
               {t("group.device")}
@@ -236,6 +264,7 @@ export function CreateGroupDialog({
                 }}
               />
             </div>
+            {unavailableDevices(blocked)}
             <div className={fieldStyle}>
               {t("group.engine")}
               {!engines.length && (

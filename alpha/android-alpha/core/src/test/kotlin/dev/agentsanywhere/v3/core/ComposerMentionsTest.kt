@@ -163,27 +163,21 @@ class ComposerMentionsTest {
         assertTrue(compiled.contains("@[Codex](#r5)"))
         assertTrue(compiled.contains("@[MateBook](#r6)"))
         assertTrue(compiled.contains("\n\n<aa-refs>\n"))
-        assertTrue(compiled.contains("当前设备可直接读取本地路径，或 orches files read dev1 \"/repo/README.md\""))
-        assertTrue(compiled.contains("orches sessions read dev1 s-99 --max-turns 6"))
-        assertTrue(compiled.contains("orches sessions create dev1 codex"))
-        assertTrue(compiled.contains("端到端加密设备（云端 orches MCP 不可访问"))
-
-        // Verify duplicate fileSame only appears once in <aa-refs>.
-        val refsSection = compiled.substringAfter("\n\n<aa-refs>\n")
-        val firstIdx = refsSection.indexOf("README.md")
-        assertTrue(firstIdx >= 0 && refsSection.indexOf("label=\"README.md\"", firstIdx + 1) < 0)
-
-        // Verify lossless parse round-trip
+        assertTrue(compiled.contains("orches --help"))
+        assertTrue(compiled.contains("端到端加密设备仅可在该设备本地访问"))
+        assertTrue(!compiled.contains("--max-turns") && !compiled.contains("client_msg_id"))
+        val refs = compiled.substringAfter("\n\n<aa-refs>\n")
+        assertEquals(1, refs.split("README.md").size - 1)
         val parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
-        assertEquals(ComposerMentions.normalizeSegments(segments), parsed?.segments)
+        assertEquals(6, parsed?.mentions?.size)
+        assertEquals(ComposerMentions.segmentsToDisplayText(segments), parsed?.displayText)
 
-        // Verify Orches Assistant mode switches guidance to built-in MCP tool names.
         val orchesCompiled = ComposerMentions.compileComposerPrompt(
             listOf(ComposerSegment.Text("帮我看 "), ComposerSegment.Mention(sessionMention)),
             CompilePromptContext(currentDeviceId = "dev1", isOrchesAssistant = true, locale = "zh-CN"),
         )
         assertTrue(orchesCompiled.contains("Agents Anywhere 工具"))
-        assertTrue(orchesCompiled.contains("read_session / send_message"))
+        assertTrue(!orchesCompiled.contains("orches CLI"))
     }
 
     @Test
@@ -196,7 +190,8 @@ class ComposerMentionsTest {
         val cases = root["compile_and_parse_cases"] as kotlinx.serialization.json.JsonArray
         assertTrue(cases.size >= 5)
 
-        for (rawCase in cases) {
+        val legacy = root["legacy_parse_cases"] as kotlinx.serialization.json.JsonArray
+        for (rawCase in cases + legacy) {
             val c = rawCase as kotlinx.serialization.json.JsonObject
             val name = (c["name"] as kotlinx.serialization.json.JsonPrimitive).content
             val ctxObj = c["context"] as kotlinx.serialization.json.JsonObject
@@ -215,19 +210,42 @@ class ComposerMentionsTest {
             val expectedCompiled = (c["expected_compiled"] as kotlinx.serialization.json.JsonPrimitive).content
             val expectedDisplay = (c["expected_display_text"] as kotlinx.serialization.json.JsonPrimitive).content
 
+            if (rawCase in legacy) {
+                val parsed = ComposerMentions.parseCompiledComposerPrompt(expectedCompiled)
+                assertEquals(ComposerMentions.normalizeSegments(segs), parsed?.segments, name)
+                assertEquals(expectedDisplay, parsed?.displayText, name)
+                continue
+            }
             val compiled = ComposerMentions.compileComposerPrompt(segs, ctx)
             assertEquals(expectedCompiled, compiled, "compile mismatch on vector $name")
 
-            val parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
-            assertEquals(ComposerMentions.normalizeSegments(segs), parsed?.segments, "segments mismatch on vector $name")
-            assertEquals(expectedDisplay, parsed?.displayText, "displayText mismatch on vector $name")
-            assertEquals(ComposerMentions.normalizeSegments(segs), ComposerMentions.decodeComposerDraft(compiled))
+            val deviceName = (ctxObj["current_device_name"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+            val parsed = requireNotNull(ComposerMentions.parseCompiledComposerPrompt(compiled, curDev, deviceName))
+            assertEquals(compiled, ComposerMentions.compileComposerPrompt(parsed.segments, ctx), name)
+            assertEquals(expectedDisplay, parsed.displayText, name)
+            val draft = ComposerMentions.decodeComposerDraft(compiled, curDev, deviceName)
+            assertEquals(parsed.segments, draft, name)
+            assertEquals(draft, ComposerMentions.appendPromptToSegments(emptyList(), compiled, curDev, deviceName), name)
         }
 
         val nonMatching = root["non_matching_raw_inputs"] as kotlinx.serialization.json.JsonArray
         for (raw in nonMatching) {
             val text = (raw as kotlinx.serialization.json.JsonPrimitive).content
             assertEquals(null, ComposerMentions.parseCompiledComposerPrompt(text))
+        }
+    }
+
+    @Test
+    fun missingOriginIsNeverLocalToAnotherDevice() {
+        val wire = ComposerMentions.compileComposerPrompt(
+            listOf(ComposerSegment.Mention(fileSame)), CompilePromptContext(currentDeviceId = "dev1"),
+        )
+        val restored = ComposerMentions.decodeComposerDraft(wire)
+        for (assistant in listOf(false, true)) {
+            val context = CompilePromptContext(currentDeviceId = "dev2", isOrchesAssistant = assistant)
+            val compiled = ComposerMentions.compileComposerPrompt(restored, context)
+            assertFalse(compiled.contains("引用的本机资源"))
+            assertTrue(compiled.contains(" device="))
         }
     }
 
@@ -263,9 +281,14 @@ class ComposerMentionsTest {
 
         val appended = ComposerMentions.appendPromptToSegments(
             listOf(ComposerSegment.Text("补充：")),
-            compiled,
+            compiled, deviceId = "dev1", deviceName = "mac",
         )
+        val localFile = ComposerSegment.Mention(fileSame.copy(deviceColor = null))
+        assertEquals(localFile, appended[3])
+        assertEquals(localFile, ComposerMentions.decodeComposerDraft(compiled, "dev1", "mac")[3])
         assertEquals(ComposerSegment.Text("补充：\n请看 "), appended[0])
-        assertEquals(ComposerSegment.Mention(sessionMention), appended[1])
+        val restored = (appended[1] as ComposerSegment.Mention).mention
+        assertEquals(sessionMention.key, restored.key)
+        assertEquals(sessionMention.label, restored.label)
     }
 }

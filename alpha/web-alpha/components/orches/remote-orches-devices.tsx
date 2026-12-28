@@ -4,7 +4,7 @@
 // Works uniformly across Desktop (other devices), Web, and Mobile Embed (`aa.native/3`)
 // over `tunnelManager` (Cloud + LAN direct + 1-hop LAN relay), strictly excluding shared devices.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import {
   DownloadIcon,
@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { cliReady } from "@/lib/orches/access"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
@@ -53,16 +54,16 @@ function shortenHomeDir(dir: string): string {
 export type RemoteOrchesActionMode = "ready" | "install_cli" | "sync_skills" | "cli_unavailable"
 
 export function isOrchesStatusFullyReady(status: OrchesSetupStatus): boolean {
-  const cliReady = status.cli_installed && status.cli_up_to_date
+  const commandReady = cliReady(status) && status.cli_up_to_date
   const targets = Array.isArray(status.skill_targets) ? status.skill_targets : []
   const installedCount = targets.filter((s) => s.installed).length
   const hasOutdated = targets.some((s) => s.detected && (!s.installed || !s.up_to_date))
-  return cliReady && installedCount > 0 && !hasOutdated
+  return commandReady && installedCount > 0 && !hasOutdated
 }
 
 export function classifyRemoteOrchesActionMode(status: OrchesSetupStatus): RemoteOrchesActionMode {
   if (isOrchesStatusFullyReady(status)) return "ready"
-  const needsCli = !status.cli_installed || (status.cli_managed && !status.cli_up_to_date)
+  const needsCli = !cliReady(status) || (status.cli_managed && !status.cli_up_to_date)
   if (needsCli) {
     return status.can_install_cli ? "install_cli" : "cli_unavailable"
   }
@@ -132,6 +133,7 @@ export function useRemoteOrchesDevices({
   )
   const tunnelManager = useHostTunnelManager()
   const optionalWorkbench = useOptionalWorkbench()
+  const setInstalled = optionalWorkbench?.setOrchesCliInstalled
   const deviceTrusts = optionalWorkbench?.deviceTrusts
   const workbenchIsLocalDevice = optionalWorkbench?.isLocalDevice
 
@@ -171,7 +173,7 @@ export function useRemoteOrchesDevices({
   const deviceSeqRef = useRef<Record<string, number>>({})
   const lastProbeSigRef = useRef<Record<string, string>>({})
   const statesRef = useRef(states)
-  statesRef.current = states
+  useLayoutEffect(() => { statesRef.current = states }, [states])
 
   const bumpDeviceSeq = useCallback((id: string): number => {
     const next = ++opSeqRef.current
@@ -226,6 +228,7 @@ export function useRemoteOrchesDevices({
       try {
         const status = await tunnelManager.getOrchesSetupStatus(device)
         if (!aliveRef.current || deviceSeqRef.current[id] !== seq) return
+        setInstalled?.(id, cliReady(status))
         setStates((prev) => ({
           ...prev,
           [id]: {
@@ -249,8 +252,16 @@ export function useRemoteOrchesDevices({
         }))
       }
     },
-    [bumpDeviceSeq, enabled, isDevicePaired, tunnelManager]
+    [bumpDeviceSeq, enabled, isDevicePaired, setInstalled, tunnelManager]
   )
+
+  // A removed device must not leave stale install actions visible when it is added again.
+  if (enabled) {
+    const ids = new Set(remoteDevices.map((d) => d.id))
+    if (Object.keys(states).some((id) => !ids.has(id))) {
+      setStates(Object.fromEntries(Object.entries(states).filter(([id]) => ids.has(id))))
+    }
+  }
 
   // Automatically probe whenever the set of devices, presence, or trust state changes.
   useEffect(() => {
@@ -263,19 +274,6 @@ export function useRemoteOrchesDevices({
         bumpDeviceSeq(key)
       }
     }
-    setStates((prev) => {
-      let pruned = false
-      const next: Record<string, RemoteOrchesDeviceState> = {}
-      for (const [id, st] of Object.entries(prev)) {
-        if (activeIds.has(id)) {
-          next[id] = st
-        } else {
-          pruned = true
-        }
-      }
-      return pruned ? next : prev
-    })
-
     for (const dev of remoteDevices) {
       const paired = isDevicePaired(dev.id)
       const sig = `${Boolean(tunnelManager)}:${dev.presence}:${dev.mode_hint}:${paired}:${Boolean(isLanDevice(dev))}`
@@ -323,13 +321,14 @@ export function useRemoteOrchesDevices({
         const needsCliInstall =
           !currentStatus ||
           (currentStatus.can_install_cli &&
-            (!currentStatus.cli_installed ||
+            (!cliReady(currentStatus) ||
               (currentStatus.cli_managed && !currentStatus.cli_up_to_date)))
 
         if (needsCliInstall) {
           const cliRes = await tunnelManager.installOrchesCli(device)
           if (!aliveRef.current || deviceSeqRef.current[id] !== seq) return false
           latestStatus = cliRes.status
+          setInstalled?.(id, cliReady(cliRes.status))
           setStates((prev) => ({
             ...prev,
             [id]: {
@@ -339,8 +338,10 @@ export function useRemoteOrchesDevices({
               actionError: null,
             },
           }))
-          if (!cliRes.ok) {
-            const msg = cliRes.error || t("orches.cliInstallFailed")
+          if (!cliRes.ok || !cliReady(cliRes.status)) {
+            const msg = cliRes.status.cli_installed && !cliRes.status.in_path
+              ? t("orches.pathNotReady")
+              : cliRes.error || t("orches.cliInstallFailed")
             setStates((prev) => ({
               ...prev,
               [id]: { kind: "ready", status: cliRes.status, busy: null, actionError: msg },
@@ -353,8 +354,11 @@ export function useRemoteOrchesDevices({
         const skillRes = await tunnelManager.installOrchesSkills(device)
         if (!aliveRef.current || deviceSeqRef.current[id] !== seq) return false
         latestStatus = skillRes.status
-        if (!skillRes.ok) {
-          const msg = skillRes.error || t("orches.skillInstallFailed")
+        setInstalled?.(id, cliReady(latestStatus))
+        if (!skillRes.ok || !cliReady(latestStatus)) {
+          const msg = latestStatus.cli_installed && !latestStatus.in_path
+            ? t("orches.pathNotReady")
+            : skillRes.error || t("orches.skillInstallFailed")
           setStates((prev) => ({
             ...prev,
             [id]: { kind: "ready", status: skillRes.status, busy: null, actionError: msg },
@@ -367,7 +371,6 @@ export function useRemoteOrchesDevices({
           ...prev,
           [id]: { kind: "ready", status: latestStatus, busy: null, actionError: null },
         }))
-        const readyAfter = latestStatus !== null && isOrchesStatusFullyReady(latestStatus)
         if (!opts?.silentToast) {
           const label = device.name || device.id
           if (skillRes.entries.length > 0) {
@@ -386,7 +389,7 @@ export function useRemoteOrchesDevices({
             )
           }
         }
-        return readyAfter || Boolean(latestStatus?.cli_installed)
+        return true
       } catch (err) {
         if (!aliveRef.current || deviceSeqRef.current[id] !== seq) return false
         const classified = classifyRemoteOrchesError(err)
@@ -411,7 +414,7 @@ export function useRemoteOrchesDevices({
         return false
       }
     },
-    [bumpDeviceSeq, t, tunnelManager]
+    [bumpDeviceSeq, t, tunnelManager, setInstalled]
   )
 
   const syncSkillsDevice = useCallback(
@@ -502,6 +505,7 @@ export function useRemoteOrchesDevices({
           ...prev,
           [id]: { kind: "ready", status: res.status, busy: null, actionError: null },
         }))
+        setInstalled?.(id, cliReady(res.status))
         toast.success(t("orches.remoteUninstallSuccess", { device: device.name || device.id }))
         return true
       } catch (err) {
@@ -520,7 +524,7 @@ export function useRemoteOrchesDevices({
         return false
       }
     },
-    [bumpDeviceSeq, t, tunnelManager]
+    [bumpDeviceSeq, t, tunnelManager, setInstalled]
   )
 
   const installableDevices = useMemo(
@@ -613,11 +617,7 @@ export function RemoteOrchesDevicesSection({
     return dev
   }, [confirmUninstallDeviceId, remote.remoteDevices, remote.states])
 
-  useEffect(() => {
-    if (confirmUninstallDeviceId && !confirmUninstallDevice) {
-      setConfirmUninstallDeviceId(null)
-    }
-  }, [confirmUninstallDevice, confirmUninstallDeviceId])
+  if (confirmUninstallDeviceId && !confirmUninstallDevice) setConfirmUninstallDeviceId(null)
 
   const confirmingState = confirmUninstallDevice
     ? remote.states[confirmUninstallDevice.id]
@@ -700,6 +700,8 @@ export function RemoteOrchesDevicesSection({
               statusText = t("orches.remoteUnsupported")
             } else if (st.kind === "error" || !status) {
               statusText = t("orches.remoteStatusError")
+            } else if (status.cli_installed && !status.in_path) {
+              statusText = t("orches.pathNotReady")
             } else if (actionMode === "ready") {
               if (!status.cli_managed) {
                 statusText =
@@ -899,7 +901,7 @@ export function RemoteOrchesDevicesSection({
                   </div>
                 )}
 
-                {st.actionError && (
+                {st.actionError && st.actionError !== statusText && (
                   <p role="alert" className="mt-2 text-xs leading-relaxed text-destructive">
                     {st.actionError}
                   </p>

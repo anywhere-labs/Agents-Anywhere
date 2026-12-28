@@ -122,6 +122,9 @@ export const ConversationHeader = memo(function ConversationHeader({
   const { state: sidebarState, isMobile } = useSidebar()
   const { devices, preferences } = useWorkbench()
   const deviceRecord = devices.find((d) => d.id === deviceId) ?? null
+  const groupHint = deviceRecord?.presence === "offline" ? t("group.disconnected") :
+    deviceRecord?.mode_hint === "normal" && !deviceRecord.is_lan && deviceRecord.orches_cli_installed !== true ? t("orches.missing") : null
+  const groupLabel = [t("group.newChatGroup"), groupHint].filter(Boolean).join(" · ")
   const deviceLabel = deviceName ?? deviceRecord?.name ?? deviceId
   const deviceColor = resolveDeviceColor(deviceId, deviceRecord?.color ?? preferences.deviceColors?.[deviceId])
   const [editing, setEditing] = useState<string | null>(null)
@@ -256,7 +259,7 @@ export const ConversationHeader = memo(function ConversationHeader({
                     onSelect: actions.reload,
                   },
                   { type: "separator" },
-                  actions.createGroup ? { id: "create-group", label: t("group.newChatGroup"), onSelect: actions.createGroup } : null,
+                  actions.createGroup ? { id: "create-group", label: groupLabel, onSelect: actions.createGroup } : null,
                   {
                     id: "details",
                     label: t("conv.details"),
@@ -355,7 +358,7 @@ export const ConversationHeader = memo(function ConversationHeader({
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {actions.createGroup && <DropdownMenuItem onClick={actions.createGroup}>
-                <MessagesSquareIcon />{t("group.newChatGroup")}
+                <MessagesSquareIcon />{groupLabel}
               </DropdownMenuItem>}
               <DropdownMenuItem onClick={actions.details}>
                 <InfoIcon />

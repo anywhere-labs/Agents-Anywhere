@@ -24,6 +24,7 @@ import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { useDeviceImageRevision } from '@/lib/attachments/previews'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
+import { parseGroupPrompt } from '@/lib/workbench/group-prompt'
 import { parseCompiledComposerPrompt } from '@/lib/workbench/composer-mentions'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
@@ -271,7 +272,8 @@ function measureTextElementLineHeight(el: HTMLElement, fallbackFontSize: number)
 }
 
 function QueuedUserTurn({ content, hint }: { content: string; hint: string }) {
-  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(content), [content])
+  const { mentionOrigin } = useThreadEnv()
+  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(content, mentionOrigin), [content, mentionOrigin])
   const displayText = parsedMentions ? parsedMentions.displayText : content
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
@@ -334,7 +336,8 @@ function UserTurn({
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
-  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(text), [text])
+  const group = useMemo(() => parseGroupPrompt(text), [text])
+  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(text, env.mentionOrigin), [text, env.mentionOrigin])
   const displayText = parsedMentions ? parsedMentions.displayText : text
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
@@ -381,15 +384,21 @@ function UserTurn({
     })
   }
   const expandedRef = useRef(expanded)
-  expandedRef.current = expanded
+  useLayoutEffect(() => { expandedRef.current = expanded }, [expanded])
 
   useLayoutEffect(() => {
-    if (!text) return
+    const el = textMeasureRef.current
+    if (!text || !el) return
+    // The group notice owns its disclosure. Never apply the long-message clamp to it,
+    // even if the same DOM node previously displayed a folded plain message.
+    if (group) {
+      el.style.maxHeight = ''
+      el.style.overflow = ''
+      return
+    }
     const needsMobileSingleLineCheck =
       isMobileEmbed && !hasExplicitNewline && !threadMemory.userSingleLine.has(foldCacheKey)
     if (isMobileEmbed && !mayNeedMobileFold && !needsMobileSingleLineCheck) return
-    const el = textMeasureRef.current
-    if (!el) return
     const measure = () => {
       const lineHeight = measureTextElementLineHeight(el, isMobileEmbed ? 17 : 15)
       if (!hasExplicitNewline) {
@@ -445,10 +454,10 @@ function UserTurn({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [desktopHeuristicLong, expanded, foldCacheKey, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
+  }, [desktopHeuristicLong, expanded, foldCacheKey, group, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
 
-  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
-  const isSingleLine = !hasExplicitNewline && !long && singleLine
+  const long = !group && (isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong)
+  const isSingleLine = !group && !hasExplicitNewline && !long && singleLine
   const fromOtherUser = !outgoing && Boolean(env.isOtherUser?.(message.author, message.author_user_id))
   const align: 'start' | 'end' = fromOtherUser ? 'start' : 'end'
   const authorName =
@@ -547,6 +556,7 @@ function UserTurn({
                 <UserMessageContent
                   text={text}
                   parsed={parsedMentions}
+                  group={group}
                   onOpenMention={env.openMention}
                   canOpenMention={env.canOpenMention}
                 />

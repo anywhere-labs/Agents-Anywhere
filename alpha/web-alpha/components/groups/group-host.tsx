@@ -18,6 +18,9 @@ import { MembershipDraft, groupDirectory, groupError } from "@/lib/groups/member
 import type { GroupDirectory, JoinChoice, SessionChoice } from "@/lib/groups/model"
 import { reduceRooms } from "@/lib/groups/reducer"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { CliGuide } from "@/components/orches/cli-guide"
+import { Button } from "@/components/ui/button"
+import { GroupOverlay } from "./group-details"
 import { CreateGroupDialog } from "./group-dialogs"
 import type { GroupMemberSummary } from "./group-mark"
 import { GroupNavigation } from "./group-navigation"
@@ -47,6 +50,8 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
   const router = useRouter()
   const { t } = useI18n()
   const [summaries, setSummaries] = useState<RoomSummary[]>([])
+  const [pending, setPending] = useState<SessionChoice>()
+  const target = pending && devices.find((d) => d.id === pending.device_id)
   const [selection, setSelection] = useState<JoinChoice[] | null>(null)
   const [draft] = useState(() => new MembershipDraft())
   const [rosters, setRosters] = useState(new Map<string, GroupMemberSummary[]>())
@@ -103,6 +108,10 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
     members: rosters.get(room.id + ":" + (room.roster_version ?? null)) ?? [],
   }))
   async function start(session?: SessionChoice) {
+    if (session && directory.blocked?.devices.some((d) => d.id === session.device_id)) {
+      setPending(session)
+      return
+    }
     try {
       const eligibility = await client.call("get_eligibility", {
         device_id: session?.device_id,
@@ -124,6 +133,18 @@ function AccountGroups({ client, children }: { client: ChatPlaneClient; children
     <GroupContext.Provider value={{ client, directory, start, bind }}>
       <GroupNavigation.Provider value={{ rooms, onCreate: () => void start() }}>
         {children}
+        {pending && (
+          <GroupOverlay title={t("group.newChatGroup")} close={() => setPending(undefined)}>
+            <p className="truncate">{pending.title} · {pending.device}</p>
+            {target?.orches_cli_installed && target.presence === "online" ? (
+              <Button type="button" onClick={() => { setPending(undefined); void start(pending) }}>
+                {t("group.continue")}
+              </Button>
+            ) : (
+              <CliGuide device={target} />
+            )}
+          </GroupOverlay>
+        )}
         {selection && (
           <CreateGroupDialog
             directory={directory}

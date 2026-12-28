@@ -41,6 +41,7 @@ import {
 import { isAppUrl } from "../app-protocol.js";
 import type { DesktopChannel, DesktopChannelProfile } from "../channel.js";
 import {
+  desktopOrchesReady,
   getDesktopCliStatus,
   installDesktopCli,
   installDesktopCliSkill,
@@ -533,8 +534,26 @@ export function DesktopIpcPlugin(ctx: Context, config: DesktopIpcPluginConfig): 
     };
   };
   handleIpc(IPC.cliGetStatus, () => getDesktopCliStatus(cliInstallerOpts()));
-  handleIpc(IPC.cliInstall, () => installDesktopCli(cliInstallerOpts()));
-  handleIpc(IPC.cliUninstall, () => uninstallDesktopCli(cliInstallerOpts()));
+  const changeCli = async (change: typeof installDesktopCli) => {
+    const options = cliInstallerOpts();
+    const result = await change(options);
+    if (result.ok) {
+      const { localConnection } = supervisor.getState();
+      if (localConnection) {
+        try {
+          windowSvc.broadcast(IPC.cliChanged, {
+            deviceId: localConnection.deviceId,
+            installed: desktopOrchesReady(result.status, options),
+          });
+        } catch {
+          // A window closing during install must not turn success into an IPC error.
+        }
+      }
+    }
+    return result;
+  };
+  handleIpc(IPC.cliInstall, () => changeCli(installDesktopCli));
+  handleIpc(IPC.cliUninstall, () => changeCli(uninstallDesktopCli));
   handleIpc(IPC.cliInstallSkill, (targets) =>
     installDesktopCliSkill(
       cliInstallerOpts(),

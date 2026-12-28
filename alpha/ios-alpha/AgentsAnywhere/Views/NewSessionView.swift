@@ -198,7 +198,10 @@ final class NewSessionController {
         self.lastStart = NewSessionLastStartStore.load(from: settings)
         let savedDraft = workspace.kernel.draftStore.load(for: ComposerDraftStore.newSessionKey)
         if !savedDraft.isEmpty {
-            self.draft.restore(fromEncoded: savedDraft)
+            self.draft.restore(
+                fromEncoded: savedDraft, deviceID: lastStart.deviceID,
+                deviceName: lastStart.deviceID.map { workspace.resolveDeviceDisplayName(deviceID: $0) }
+            )
         }
     }
 

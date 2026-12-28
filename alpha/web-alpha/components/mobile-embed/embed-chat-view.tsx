@@ -108,7 +108,6 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
 
   const deviceId = route.device_id ?? ""
   const sessionId = route.session_id ?? ""
-  const readonly = Boolean(route.readonly)
 
   useEffect(() => {
     if (deviceId && sessionId) {
@@ -197,6 +196,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
     onOpenPreview: openMobilePreviewLink,
     onNotifyExisting: (name) => toast.success(t("loopbackPrompt.openedExisting", { device: name })),
   })
+  const { openUrl } = remoteLoopback
   const sessionMetaId = state.session?.id
   const sessionMetaAgent = state.session?.agent
   const sessionMetaCwd = state.session?.cwd
@@ -205,6 +205,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const env = useMemo<ThreadEnv>(
     () => ({
       me: route.me ?? "",
+      mentionOrigin: { deviceId, deviceName: deviceDisplayName },
       whoIs: (author, authorPlatform, authorUserId, authorName) =>
         resolveMessageAuthorLabel({
           author,
@@ -314,7 +315,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
             unsupportedMessage: t("nav.updateAppForLink"),
           })
         } else if (resolved.kind === "url") {
-          remoteLoopback.openUrl(resolved.url)
+          openUrl(resolved.url)
         } else if (resolved.kind === "drive") {
           bridge.navOpenDrive(resolved.ref)
         } else if (deviceId && resolved.path) {
@@ -366,6 +367,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       controller,
       currentPlatform,
       deviceId,
+      deviceDisplayName,
       route.me,
       route.user_id,
       sessionId,
@@ -374,10 +376,9 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaId,
       sessionMetaTitle,
       t,
-      theme,
       sharedDevice,
       sharedOwnerName,
-      remoteLoopback.openUrl,
+      openUrl,
       tunnelDevice,
       tunnelManager,
     ]
@@ -648,18 +649,7 @@ function useDocumentChatScroller({
 
   // Keep reactive inputs in a ref so `captureAnchor`, `settle`, `ResizeObserver`, and window
   // scroll/touch listeners stay referentially stable across inset updates and streaming chunks.
-  const latestPropsRef = useRef({
-    sessionKey,
-    firstMessageSeq,
-    loadingOlder,
-    loaded,
-    hasMore,
-    stale,
-    historyLoading,
-    insetTop,
-    reduceMotion,
-  })
-  latestPropsRef.current = {
+  const latestProps = {
     sessionKey,
     firstMessageSeq,
     loadingOlder,
@@ -670,6 +660,10 @@ function useDocumentChatScroller({
     insetTop,
     reduceMotion,
   }
+  const latestPropsRef = useRef(latestProps)
+  useLayoutEffect(() => {
+    latestPropsRef.current = latestProps
+  })
 
   const cancelAnchorCapture = useCallback(() => {
     if (anchorRafRef.current !== null && typeof cancelAnimationFrame === "function") {

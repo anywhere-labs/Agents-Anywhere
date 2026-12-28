@@ -11,6 +11,7 @@ import {
   getDesktopChannelProfile,
 } from "../src/main/channel.js";
 import {
+  desktopOrchesReady,
   getDesktopCliStatus,
   installDesktopCli,
   installDesktopCliSkill,
@@ -31,6 +32,36 @@ const CONNECTOR_DIR =
 const CONNECTOR_CLI_ENTRY = path.join(CONNECTOR_DIR, "dist", "src", "cli.js");
 const DEFAULT_CHANNEL_PROFILE = getDesktopChannelProfile(DEFAULT_DESKTOP_CHANNEL);
 const ALPHA_FLAG_RE = DEFAULT_DESKTOP_CHANNEL === "alpha" ? " --alpha" : "";
+
+test("Desktop readiness checks the live PATH and preserves an external CLI after uninstall", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "aa-orches-path-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = path.join(root, "managed");
+  const external = path.join(root, "external");
+  mkdirSync(external);
+  const opts = {
+    execPath: process.execPath, cliEntry: path.join(root, "cli.js"),
+    homeDir: root, binDirOverride: bin, platform: "linux" as const,
+    channel: DEFAULT_DESKTOP_CHANNEL, env: { PATH: external, HOME: root },
+  };
+  const installed = await installDesktopCli(opts);
+  assert.equal(installed.status.commands.orches.installed, true);
+  assert.equal(desktopOrchesReady(installed.status, opts), false);
+  opts.env.PATH = bin + ":" + external;
+  assert.equal(desktopOrchesReady(await getDesktopCliStatus(opts), opts), true);
+  const filename = path.join(external, DEFAULT_CHANNEL_PROFILE.cliCommandNames.orches);
+  writeFileSync(filename, "#!/bin/sh\n", { mode: 0o755 });
+  const removed = await uninstallDesktopCli(opts);
+  assert.equal(removed.status.commands.orches.installed, false);
+  assert.equal(desktopOrchesReady(removed.status, opts), true);
+  rmSync(filename);
+  assert.equal(desktopOrchesReady(removed.status, opts), false);
+  writeFileSync(filename, "no execute bit", { mode: 0o600 });
+  assert.equal(desktopOrchesReady(removed.status, opts), false);
+  const winOpts = { ...opts, platform: "win32" as const, env: { PATH: external, HOME: root } };
+  writeFileSync(filename + ".cmd", "");
+  assert.equal(desktopOrchesReady(removed.status, winOpts), true);
+});
 
 test("renderPosixShim and renderWindowsShim safely quote paths with spaces and carry managed markers", () => {
   const posix = renderPosixShim(

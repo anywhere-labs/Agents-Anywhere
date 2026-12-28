@@ -14,6 +14,9 @@ import {
   ShieldCheckIcon,
   UserRoundIcon,
 } from "lucide-react"
+import { CliGuide } from "@/components/orches/cli-guide"
+import { useOptionalWorkbench } from "@/lib/state/workbench-context"
+import { groupError } from "@/lib/groups/membership"
 import { SidePanel } from "@/components/conversation/side-panel"
 import { SessionWorkspace } from "@/components/conversation/session-workspace"
 import { useI18n } from "@/components/i18n-provider"
@@ -70,6 +73,22 @@ type Tab = { id: string; invite?: boolean }
 
 function Home({ room, actions, open, add }: ViewProps & { open: (id: string, invite?: boolean) => void }) {
   const { t } = useI18n()
+  const devices = useOptionalWorkbench()?.devices
+  const needsCli = new Set<string>()
+  for (const row of room.rows) {
+    if (row.kind !== "message") continue
+    for (const receipt of row.receipts) {
+      const id = receipt.target_participant_id
+      const needsInstall = [receipt.error_code, receipt.reason_code].some(
+        (code) => code && groupError(Error(code)) === "group.cliRequired"
+      )
+      if (needsInstall) needsCli.add(id)
+      else if (
+        receipt.status === "delivered" || receipt.status === "replied" || receipt.status === "steered" ||
+        receipt.execution_status === "running" || receipt.execution_status === "completed"
+      ) needsCli.delete(id)
+    }
+  }
   const agents = room.members.filter((m) => m.kind === "agent")
   const people = room.members.filter((m) => m.kind === "human")
   const section = (
@@ -124,50 +143,57 @@ function Home({ room, actions, open, add }: ViewProps & { open: (id: string, inv
         {section(BotIcon, t("group.agents"), agents.length, t("group.shortAdd"), add)}
         <div className="divide-y divide-border/60">
           {agents.map((m) => {
+            const device = devices?.find((d) => d.id === m.subject?.aap_session?.device_id)
             const waiting = room.rows.some(
               (row) =>
                 row.kind === "interaction" && row.sender === m.id && row.interaction.status === "pending"
             )
             return (
-              <button
-                type="button"
-                key={m.id}
-                disabled={!m.can_open_session}
-                className="flex h-[52px] items-center gap-2.5 px-2 text-left w-full text-sm enabled:hover:bg-surface-hover/60"
-                onClick={() => open(m.id)}
-              >
-                <span className="size-6 shrink-0 flex items-center justify-center">
-                  <MemberIcon member={m} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2 font-medium">
-                    <span className="truncate">{m.display_name}</span>
-                    {m.is_leader && (
-                      <span className="rounded-full shrink-0 bg-muted px-2 py-0.5 text-xs font-normal leading-none text-muted-foreground">
-                        {t("group.leader")}
-                      </span>
-                    )}
+              <div key={m.id}>
+                <button
+                  type="button"
+                  disabled={!m.can_open_session}
+                  className="flex h-[52px] items-center gap-2.5 px-2 text-left w-full text-sm enabled:hover:bg-surface-hover/60"
+                  onClick={() => open(m.id)}
+                >
+                  <span className="size-6 shrink-0 flex items-center justify-center">
+                    <MemberIcon member={m} />
                   </span>
-                  <span className="block truncate text-xs text-muted-foreground mt-0.5">{m.agent_label}</span>
-                </span>
-                <span className="flex max-w-[46%] text-xs items-center gap-1.5 text-muted-foreground">
-                  {waiting ? (
-                    <>
-                      <ShieldCheckIcon className="size-3.5" />
-                      {t("group.pendingMember")}
-                    </>
-                  ) : m.activity ? (
-                    <>
-                      <AudioLinesIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">{m.activity.label}</span>
-                      <span className="tabular-nums">{m.activity.elapsed}</span>
-                    </>
-                  ) : m.offline ? (
-                    t("group.disconnected")
-                  ) : null}
-                </span>
-                {m.can_open_session && <ChevronRightIcon className="size-3.5 text-muted-foreground" />}
-              </button>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2 font-medium">
+                      <span className="truncate">{m.display_name}</span>
+                      {m.is_leader && (
+                        <span className="rounded-full shrink-0 bg-muted px-2 py-0.5 text-xs font-normal leading-none text-muted-foreground">
+                          {t("group.leader")}
+                        </span>
+                      )}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground mt-0.5">{m.agent_label}</span>
+                  </span>
+                  <span className="flex max-w-[46%] text-xs items-center gap-1.5 text-muted-foreground">
+                    {waiting ? (
+                      <>
+                        <ShieldCheckIcon className="size-3.5" />
+                        {t("group.pendingMember")}
+                      </>
+                    ) : m.activity ? (
+                      <>
+                        <AudioLinesIcon className="size-3.5 shrink-0" />
+                        <span className="truncate">{m.activity.label}</span>
+                        <span className="tabular-nums">{m.activity.elapsed}</span>
+                      </>
+                    ) : m.offline ? (
+                      t("group.disconnected")
+                    ) : null}
+                  </span>
+                  {m.can_open_session && <ChevronRightIcon className="size-3.5 text-muted-foreground" />}
+                </button>
+                {device && device.orches_cli_installed !== true ? (
+                  <div className="pb-2 pl-10 pr-2"><CliGuide device={device} /></div>
+                ) : needsCli.has(m.id) ? (
+                  <p className="pb-2 pl-10 text-xs text-muted-foreground">{t("group.cliRequired")}</p>
+                ) : null}
+              </div>
             )
           })}
         </div>

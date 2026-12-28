@@ -12,6 +12,7 @@ import { openContextMenu } from "@/lib/platform/context-menu"
 import type { QueuedMessage } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { parseCompiledComposerPrompt } from "@/lib/workbench/composer-mentions"
+import { useThreadEnv } from "./env"
 import { UserMessageContent } from "./mention-pill"
 
 export function QueueRows({
@@ -35,6 +36,7 @@ export function QueueRows({
   className?: string
 }) {
   const { t } = useI18n()
+  const { mentionOrigin } = useThreadEnv()
   if (!queued.length) return null
 
   const action = (
@@ -87,7 +89,7 @@ export function QueueRows({
       </div>
       <div className="max-h-40 divide-y divide-border/50 overflow-y-auto">
         {queued.map((q) => {
-          const parsed = q.content ? parseCompiledComposerPrompt(q.content) : null
+          const parsed = q.content ? parseCompiledComposerPrompt(q.content, mentionOrigin) : null
           const copyableText = parsed ? parsed.displayText : q.content
           return (
           <div

@@ -230,6 +230,20 @@ function isDirInPath(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platf
   return splitPathEnv(pathVal, platform).some((entry) => normalizePathForCompare(entry, platform) === target);
 }
 
+/** Mirror Connector command lookup, including unmanaged copies left after uninstall.
+ * The profile/registry may already be updated even though the running host cannot see it yet. */
+export function desktopOrchesReady(status: DesktopCliStatus, opts: CliInstallerOptions): boolean {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+  const cli = status.commands.orches;
+  if (cli.installed && status.inPath && isExecutableFile(cli.path, platform)) return true;
+  const name = physicalCommandName("orches", getDesktopChannelProfile(resolveInstallerChannel(opts)));
+  const names = platform === "win32" ? [name + ".exe", name + ".cmd", name + ".bat"] : [name];
+  return splitPathEnv(env.PATH ?? env.Path, platform).some((dir) =>
+    names.some((file) => isExecutableFile(path.join(dir, file), platform)),
+  );
+}
+
 function posixCandidateDirs(
   homeDir: string,
   env: NodeJS.ProcessEnv,

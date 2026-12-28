@@ -1,17 +1,21 @@
 {
   "contract": "aa-v3",
-  "version": "1.0",
-  "description": "Shared cross-client compile & parse vectors for self-contained composer @-mentions (@[label](#rN) + <aa-refs>...</aa-refs>) verified across web-v3, ios-v3, and android-v3.",
+  "version": "2.0",
+  "description": "Compact v2 references with a single contextual hint. Legacy v1 prompts are read-only fixtures.",
   "compile_and_parse_cases": [
     {
       "name": "all_five_kinds_zh_dedup",
       "context": {
         "current_device_id": "mac",
         "is_orches_assistant": false,
-        "locale": "zh-CN"
+        "locale": "zh-CN",
+        "current_device_name": "MacBook Pro"
       },
       "segments": [
-        { "type": "text", "text": "请参考" },
+        {
+          "type": "text",
+          "text": "请参考"
+        },
         {
           "type": "mention",
           "mention": {
@@ -27,7 +31,10 @@
             "cwd": "/Users/me/Agents-Anywhere"
           }
         },
-        { "type": "text", "text": "和" },
+        {
+          "type": "text",
+          "text": "和"
+        },
         {
           "type": "mention",
           "mention": {
@@ -40,7 +47,10 @@
             "cwd": "C:\\code\\dsh-desktop"
           }
         },
-        { "type": "text", "text": "，修改" },
+        {
+          "type": "text",
+          "text": "，修改"
+        },
         {
           "type": "mention",
           "mention": {
@@ -52,7 +62,10 @@
             "path": "/Users/me/Agents-Anywhere/web-v3/composer.tsx"
           }
         },
-        { "type": "text", "text": "以及" },
+        {
+          "type": "text",
+          "text": "以及"
+        },
         {
           "type": "mention",
           "mention": {
@@ -64,7 +77,10 @@
             "path": "C:\\My Projects\\README.md"
           }
         },
-        { "type": "text", "text": "，必要时让" },
+        {
+          "type": "text",
+          "text": "，必要时让"
+        },
         {
           "type": "mention",
           "mention": {
@@ -77,7 +93,10 @@
             "agentName": "Codex"
           }
         },
-        { "type": "text", "text": "在" },
+        {
+          "type": "text",
+          "text": "在"
+        },
         {
           "type": "mention",
           "mention": {
@@ -90,7 +109,369 @@
             "presence": "online"
           }
         },
-        { "type": "text", "text": "上复核" },
+        {
+          "type": "text",
+          "text": "上复核"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "session",
+            "key": "session:mac:antigravity:abc-123",
+            "label": "修复自动更新",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "deviceColor": "blue",
+            "sessionId": "antigravity:abc-123",
+            "agent": "antigravity",
+            "agentName": "Antigravity",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "请参考@[修复自动更新](#r1)和@[dsh-desktop](#r2)，修改@[composer.tsx](#r3)以及@[README.md](#r4)，必要时让@[Codex · HUAWEI-MateBook-Pro](#r5)在@[HUAWEI-MateBook-Pro](#r6)上复核@[修复自动更新](#r1)\n\n<aa-refs>\n<!-- 引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同 -->\n<ref id=\"r1\" kind=\"session\" device=\"mac\" device_name=\"MacBook Pro\" session=\"antigravity:abc-123\" agent=\"antigravity\" cwd=\"/Users/me/Agents-Anywhere\" />\n<ref id=\"r2\" kind=\"project\" device=\"win\" device_name=\"HUAWEI-MateBook-Pro\" cwd=\"C:\\code\\dsh-desktop\" />\n<ref id=\"r3\" kind=\"file\" path=\"/Users/me/Agents-Anywhere/web-v3/composer.tsx\" />\n<ref id=\"r4\" kind=\"file\" device=\"win\" device_name=\"HUAWEI-MateBook-Pro\" path=\"C:\\My Projects\\README.md\" />\n<ref id=\"r5\" kind=\"agent\" device=\"win\" device_name=\"HUAWEI-MateBook-Pro\" agent=\"codex\" />\n<ref id=\"r6\" kind=\"device\" device=\"win\" device_name=\"HUAWEI-MateBook-Pro\" platform=\"windows\" />\n</aa-refs>",
+      "expected_display_text": "请参考@修复自动更新和@dsh-desktop，修改@composer.tsx以及@README.md，必要时让@Codex · HUAWEI-MateBook-Pro在@HUAWEI-MateBook-Pro上复核@修复自动更新"
+    },
+    {
+      "name": "special_chars_and_code_fence_en",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "en",
+        "current_device_name": "Mac & Pro"
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "session",
+            "key": "session:mac:codex:s-1",
+            "label": "Fix [urgent] \"A&B\" <xml> \\ path",
+            "deviceId": "mac",
+            "deviceName": "Mac & Pro",
+            "sessionId": "codex:s-1",
+            "agent": "codex",
+            "agentName": "Codex"
+          }
+        },
+        {
+          "type": "text",
+          "text": "\n```md\n@[Not A Pill](#r1)\n```\nDone."
+        }
+      ],
+      "expected_compiled": "Inspect @[Fix [urgent\\] \"A&B\" <xml> \\\\ path](#r1)\n```md\n@[Not A Pill](#r1)\n```\nDone.\n\n<aa-refs>\n<!-- Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate -->\n<ref id=\"r1\" kind=\"session\" device=\"mac\" device_name=\"Mac &amp; Pro\" session=\"codex:s-1\" agent=\"codex\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Fix [urgent] \"A&B\" <xml> \\ path\n```md\n@[Not A Pill](#r1)\n```\nDone."
+    },
+    {
+      "name": "encrypted_remote_device_en",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "en",
+        "current_device_name": null
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Check "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "device",
+            "key": "device:secret-mac",
+            "label": "Secret Mac",
+            "deviceId": "secret-mac",
+            "deviceName": "Secret Mac",
+            "deviceEncrypted": true,
+            "presence": "online"
+          }
+        }
+      ],
+      "expected_compiled": "Check @[Secret Mac](#r1)\n\n<aa-refs>\n<!-- Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate; refs with encrypted=\"true\" are E2EE and only accessible locally on that device -->\n<ref id=\"r1\" kind=\"device\" device=\"secret-mac\" device_name=\"Secret Mac\" encrypted=\"true\" />\n</aa-refs>",
+      "expected_display_text": "Check @Secret Mac"
+    },
+    {
+      "name": "orches_assistant_mcp_en",
+      "context": {
+        "current_device_id": null,
+        "is_orches_assistant": true,
+        "locale": "en",
+        "current_device_name": null
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:mac:/Users/me/Agents-Anywhere",
+            "label": "Agents-Anywhere",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "Inspect @[Agents-Anywhere](#r1)\n\n<aa-refs>\n<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->\n<ref id=\"r1\" kind=\"project\" device=\"mac\" device_name=\"MacBook Pro\" cwd=\"/Users/me/Agents-Anywhere\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Agents-Anywhere"
+    },
+    {
+      "name": "mention_only_dir_file",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "en",
+        "current_device_name": "MacBook Pro"
+      },
+      "segments": [
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "file",
+            "key": "file:mac:/Users/me/docs",
+            "label": "docs",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "path": "/Users/me/docs",
+            "isDir": true
+          }
+        }
+      ],
+      "expected_compiled": "@[docs](#r1)\n\n<aa-refs>\n<!-- Referenced local resources on this device; access paths directly -->\n<ref id=\"r1\" kind=\"file\" path=\"/Users/me/docs\" is_dir=\"true\" />\n</aa-refs>",
+      "expected_display_text": "@docs"
+    },
+    {
+      "name": "local_project_zh",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "zh-CN",
+        "current_device_name": "MacBook Pro"
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:mac:/Users/me/Agents-Anywhere",
+            "label": "Agents-Anywhere",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "Inspect @[Agents-Anywhere](#r1)\n\n<aa-refs>\n<!-- 引用的本机资源，可直接访问本地路径 -->\n<ref id=\"r1\" kind=\"project\" cwd=\"/Users/me/Agents-Anywhere\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Agents-Anywhere"
+    },
+    {
+      "name": "assistant_zh",
+      "context": {
+        "current_device_id": null,
+        "is_orches_assistant": true,
+        "locale": "zh-CN",
+        "current_device_name": null
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:mac:/Users/me/Agents-Anywhere",
+            "label": "Agents-Anywhere",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "Inspect @[Agents-Anywhere](#r1)\n\n<aa-refs>\n<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问 -->\n<ref id=\"r1\" kind=\"project\" device=\"mac\" device_name=\"MacBook Pro\" cwd=\"/Users/me/Agents-Anywhere\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Agents-Anywhere"
+    },
+    {
+      "name": "encrypted_remote_zh",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "zh-CN",
+        "current_device_name": null
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Check "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "device",
+            "key": "device:secret-mac",
+            "label": "Secret Mac",
+            "deviceId": "secret-mac",
+            "deviceName": "Secret Mac",
+            "deviceEncrypted": true,
+            "presence": "online"
+          }
+        }
+      ],
+      "expected_compiled": "Check @[Secret Mac](#r1)\n\n<aa-refs>\n<!-- 引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问 -->\n<ref id=\"r1\" kind=\"device\" device=\"secret-mac\" device_name=\"Secret Mac\" encrypted=\"true\" />\n</aa-refs>",
+      "expected_display_text": "Check @Secret Mac"
+    },
+    {
+      "name": "assistant_with_same_device_project",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": true,
+        "locale": "en",
+        "current_device_name": "MacBook Pro"
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:mac:/Users/me/Agents-Anywhere",
+            "label": "Agents-Anywhere",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        }
+      ],
+      "expected_compiled": "Inspect @[Agents-Anywhere](#r1)\n\n<aa-refs>\n<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->\n<ref id=\"r1\" kind=\"project\" device=\"mac\" device_name=\"MacBook Pro\" cwd=\"/Users/me/Agents-Anywhere\" />\n</aa-refs>",
+      "expected_display_text": "Inspect @Agents-Anywhere"
+    }
+  ],
+  "legacy_parse_cases": [
+    {
+      "name": "all_five_kinds_zh_dedup",
+      "context": {
+        "current_device_id": "mac",
+        "is_orches_assistant": false,
+        "locale": "zh-CN"
+      },
+      "segments": [
+        {
+          "type": "text",
+          "text": "请参考"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "session",
+            "key": "session:mac:antigravity:abc-123",
+            "label": "修复自动更新",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "deviceColor": "blue",
+            "sessionId": "antigravity:abc-123",
+            "agent": "antigravity",
+            "agentName": "Antigravity",
+            "cwd": "/Users/me/Agents-Anywhere"
+          }
+        },
+        {
+          "type": "text",
+          "text": "和"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "project",
+            "key": "project:win:C:\\code\\dsh-desktop",
+            "label": "dsh-desktop",
+            "deviceId": "win",
+            "deviceName": "HUAWEI-MateBook-Pro",
+            "deviceColor": "emerald",
+            "cwd": "C:\\code\\dsh-desktop"
+          }
+        },
+        {
+          "type": "text",
+          "text": "，修改"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "file",
+            "key": "file:mac:/Users/me/Agents-Anywhere/web-v3/composer.tsx",
+            "label": "composer.tsx",
+            "deviceId": "mac",
+            "deviceName": "MacBook Pro",
+            "path": "/Users/me/Agents-Anywhere/web-v3/composer.tsx"
+          }
+        },
+        {
+          "type": "text",
+          "text": "以及"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "file",
+            "key": "file:win:C:\\My Projects\\README.md",
+            "label": "README.md",
+            "deviceId": "win",
+            "deviceName": "HUAWEI-MateBook-Pro",
+            "path": "C:\\My Projects\\README.md"
+          }
+        },
+        {
+          "type": "text",
+          "text": "，必要时让"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "agent",
+            "key": "agent:win:codex",
+            "label": "Codex · HUAWEI-MateBook-Pro",
+            "deviceId": "win",
+            "deviceName": "HUAWEI-MateBook-Pro",
+            "agentId": "codex",
+            "agentName": "Codex"
+          }
+        },
+        {
+          "type": "text",
+          "text": "在"
+        },
+        {
+          "type": "mention",
+          "mention": {
+            "kind": "device",
+            "key": "device:win",
+            "label": "HUAWEI-MateBook-Pro",
+            "deviceId": "win",
+            "deviceName": "HUAWEI-MateBook-Pro",
+            "platform": "windows",
+            "presence": "online"
+          }
+        },
+        {
+          "type": "text",
+          "text": "上复核"
+        },
         {
           "type": "mention",
           "mention": {
@@ -118,7 +499,10 @@
         "locale": "en"
       },
       "segments": [
-        { "type": "text", "text": "Inspect " },
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
         {
           "type": "mention",
           "mention": {
@@ -132,7 +516,10 @@
             "agentName": "Codex"
           }
         },
-        { "type": "text", "text": "\n```md\n@[Not A Pill](#r1)\n```\nDone." }
+        {
+          "type": "text",
+          "text": "\n```md\n@[Not A Pill](#r1)\n```\nDone."
+        }
       ],
       "expected_compiled": "Inspect @[Fix [urgent\\] \"A&B\" <xml> \\\\ path](#r1)\n```md\n@[Not A Pill](#r1)\n```\nDone.\n\n<aa-refs>\n<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->\n<ref id=\"r1\" kind=\"session\" label=\"Fix [urgent] &quot;A&amp;B&quot; &lt;xml&gt; \\ path\" device=\"mac\" device_name=\"Mac &amp; Pro\" session=\"codex:s-1\" agent=\"codex\" agent_name=\"Codex\">orches sessions read mac codex:s-1 --max-turns 6 | orches sessions send mac codex:s-1 - --delivery auto --wait</ref>\n</aa-refs>",
       "expected_display_text": "Inspect @Fix [urgent] \"A&B\" <xml> \\ path\n```md\n@[Not A Pill](#r1)\n```\nDone."
@@ -145,7 +532,10 @@
         "locale": "en"
       },
       "segments": [
-        { "type": "text", "text": "Check " },
+        {
+          "type": "text",
+          "text": "Check "
+        },
         {
           "type": "mention",
           "mention": {
@@ -170,7 +560,10 @@
         "locale": "en"
       },
       "segments": [
-        { "type": "text", "text": "Inspect " },
+        {
+          "type": "text",
+          "text": "Inspect "
+        },
         {
           "type": "mention",
           "mention": {

@@ -45,6 +45,8 @@ import {
   type MentionCategory,
   type MentionContext,
 } from "@/components/conversation/mention-picker"
+import { cliBlock } from "@/lib/orches/access"
+import { CliGuide, useCliGuideDismiss } from "@/components/orches/cli-guide"
 import { useI18n } from "@/components/i18n-provider"
 import { DeviceFilePickerDialog } from "@/components/workbench/device-file-picker"
 import { isDeviceEncrypted } from "@/components/workbench/device-status"
@@ -241,6 +243,12 @@ export const Composer = memo(function Composer({
 }) {
   const { t, locale } = useI18n()
   const workbench = useOptionalWorkbench()
+  const currentDevice = workbench?.devices.find((d) => d.id === mentionContext?.deviceId)
+  const origin = { deviceId: mentionContext?.deviceId, deviceName: currentDevice?.name }
+  const block = mentionContext?.isOrchesAssistant ? undefined : cliBlock(currentDevice)
+  const needsCli = block !== undefined
+  const awaitingDevice = needsCli && (!mentionContext?.deviceId || (!currentDevice && !workbench?.devicesLoaded))
+  const mentionDisabled = awaitingDevice || (disabled && block !== "install")
   const form = useRef<HTMLFormElement>(null)
   const editorRef = useRef<MentionEditorHandle>(null)
   const commandListRef = useRef<HTMLDivElement>(null)
@@ -248,11 +256,11 @@ export const Composer = memo(function Composer({
   const fileInput = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState<{ key?: string; segments: ComposerSegment[] }>(() => ({
     key: draftKey,
-    segments: decodeComposerDraft(readDraft(draftKey)),
+    segments: decodeComposerDraft(readDraft(draftKey), origin),
   }))
   // Another conversation: its own draft (adjusting state while rendering, not in an effect).
-  if (draft.key !== draftKey) setDraft({ key: draftKey, segments: decodeComposerDraft(readDraft(draftKey)) })
-  const segments = draft.key === draftKey ? draft.segments : decodeComposerDraft(readDraft(draftKey))
+  if (draft.key !== draftKey) setDraft({ key: draftKey, segments: decodeComposerDraft(readDraft(draftKey), origin) })
+  const segments = draft.key === draftKey ? draft.segments : decodeComposerDraft(readDraft(draftKey), origin)
   const setSegments = useCallback(
     (next: ComposerSegment[]) => setDraft({ key: draftKey, segments: next }),
     [draftKey]
@@ -274,6 +282,7 @@ export const Composer = memo(function Composer({
   // `@` resource mention picker state.
   const [atTrigger, setAtTrigger] = useState<ActiveAtTrigger | null>(null)
   const atTriggerRef = useRef<ActiveAtTrigger | null>(null)
+  const [guideRequested, setGuideRequested] = useState(false)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionCategory, setMentionCategory] = useState<MentionCategory>("all")
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -284,7 +293,7 @@ export const Composer = memo(function Composer({
   const [injected, setInjected] = useState<number | null>(null)
   if (inject && inject.nonce !== injected) {
     setInjected(inject.nonce)
-    setDraft({ key: draftKey, segments: appendPromptToSegments(segments, inject.text) })
+    setDraft({ key: draftKey, segments: appendPromptToSegments(segments, inject.text, origin) })
   }
 
   // Focus the editor and move the caret to the end whenever text is restored/injected (e.g. rewind or unqueue).
@@ -388,7 +397,29 @@ export const Composer = memo(function Composer({
   const menuOpen = !menuClosed && (matches.length > 0 || (commandsLoading && (token !== null || menuForced)))
   const active = Math.min(menuIndex, Math.max(0, matches.length - 1))
 
-  const mentionOpen = !disabled && !menuOpen && atTrigger !== null && !mentionDismissed && Boolean(workbench)
+  const mentionRequested = !menuOpen && !mentionDismissed && Boolean(workbench) && (atTrigger !== null || guideRequested)
+  const mentionOpen = !disabled && !needsCli && mentionRequested
+  const showInstall = needsCli && !mentionDisabled && mentionRequested
+  const dismissGuide = useCallback(() => {
+    setGuideRequested(false)
+    setMentionDismissed(true)
+  }, [])
+  const composerRoot = useCliGuideDismiss(showInstall, dismissGuide)
+  const requestMention = () => {
+    if (mentionDisabled) return
+    if (showInstall) return dismissGuide()
+    setMenuClosed(true)
+    setMenuForced(false)
+    setMentionDismissed(false)
+    if (needsCli) {
+      // Opening the installer from a button must never alter the draft.
+      editorRef.current?.saveCaretSnapshot()
+      setGuideRequested(true)
+      requestAnimationFrame(() => editorRef.current?.focus())
+      return
+    }
+    requestAnimationFrame(() => editorRef.current?.insertAtTrigger())
+  }
   const mentionCandidates = useMentionCandidates({
     open: mentionOpen,
     query: atTrigger?.query ?? "",
@@ -419,6 +450,7 @@ export const Composer = memo(function Composer({
     const prev = atTriggerRef.current
     if (prev?.query === next?.query && Boolean(prev) === Boolean(next)) return
     atTriggerRef.current = next
+    setGuideRequested(false)
     setAtTrigger(next)
     if (next === null) {
       setMentionDismissed(false)
@@ -435,6 +467,8 @@ export const Composer = memo(function Composer({
   }, [])
 
   const pickMention = useCallback((mention: ComposerMention) => {
+    if (needsCli) return
+    setGuideRequested(false)
     editorRef.current?.replaceActiveTrigger(mention)
     atTriggerRef.current = null
     setAtTrigger(null)
@@ -442,7 +476,7 @@ export const Composer = memo(function Composer({
     setMentionCategory("all")
     setMentionIndex(0)
     setMentionSelectedKey(null)
-  }, [])
+  }, [needsCli])
 
   const removeMentionLabel = useCallback((label: string) => t("composer.mentionRemove", { name: label }), [t])
 
@@ -462,6 +496,11 @@ export const Composer = memo(function Composer({
   const submit = async (delivery: Delivery) => {
     if (!canSend) {
       editorRef.current?.focus()
+      return
+    }
+    if (needsCli && containsMentions) {
+      setMentionDismissed(false)
+      setGuideRequested(true)
       return
     }
     let resolvedCommands: readonly ComposerCommand[] = commands
@@ -508,6 +547,7 @@ export const Composer = memo(function Composer({
       if (ok) {
         setSegments([])
         atTriggerRef.current = null
+        setGuideRequested(false)
         setAtTrigger(null)
         setMentionSelectedKey(null)
         unsaved.current = null
@@ -609,7 +649,7 @@ export const Composer = memo(function Composer({
   ])
 
   return (
-    <div className={cn("group/composer-dock relative", className)}>
+    <div ref={composerRoot} className={cn("group/composer-dock relative", className)}>
       {drafts && <DraftChips drafts={drafts} />}
       {above}
       <div className="relative z-10">
@@ -670,6 +710,7 @@ export const Composer = memo(function Composer({
             </div>
           </div>
         )}
+        {showInstall && <CliGuide onDismiss={dismissGuide} device={currentDevice} />}
         <MentionPicker
           open={mentionOpen}
           query={atTrigger?.query ?? ""}
@@ -733,6 +774,7 @@ export const Composer = memo(function Composer({
             disabled={disabled}
             autoFocus={autoFocus}
             onSegmentsChange={(next) => {
+              setGuideRequested(false)
               setSegments(next)
               setMenuClosed(false)
               setMenuForced(false)
@@ -760,6 +802,10 @@ export const Composer = memo(function Composer({
             onKeyDown={(e) => {
               // Safari ends the composition before the Enter that confirms a candidate; that Enter has keyCode 229.
               if (isImeComposing(e)) return
+              if (showInstall && e.key === " ") {
+                dismissGuide()
+                return
+              }
               if (mentionOpen) {
                 const count = mentionCandidates.items.length
                 if ((e.key === "ArrowDown" || e.key === "ArrowUp") && count > 0) {
@@ -874,14 +920,7 @@ export const Composer = memo(function Composer({
                         </DropdownMenuItem>
                       )}
                       {workbench && (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            setMenuClosed(true)
-                            setMenuForced(false)
-                            setMentionDismissed(false)
-                            requestAnimationFrame(() => editorRef.current?.insertAtTrigger())
-                          }}
-                        >
+                        <DropdownMenuItem disabled={mentionDisabled} onClick={requestMention}>
                           <AtSignIcon />
                           {t("composer.mentionAction")}
                         </DropdownMenuItem>
@@ -929,6 +968,13 @@ export const Composer = memo(function Composer({
                 compact={chipLayout.compactMode}
               />
               <div ref={rightFixedRef} className="flex shrink-0 items-center gap-0.5">
+                {workbench && (
+                  <InputGroupButton type="button" size="icon-sm" variant="ghost"
+                    className="size-8 rounded-full text-muted-foreground" disabled={mentionDisabled} aria-expanded={showInstall || mentionOpen}
+                    aria-label={t("composer.mentionAction")} onClick={requestMention}>
+                    <AtSignIcon className="size-4" />
+                  </InputGroupButton>
+                )}
                 {context && <div className="flex shrink-0 items-center">{context}</div>}
                 <div className="ml-1 flex shrink-0 items-center gap-1.5">
                 {showStopButton && (
@@ -1042,7 +1088,7 @@ export const Composer = memo(function Composer({
           />
         </>
       )}
-      {mentionBrowseTarget && workbench?.tunnelManager && (
+      {!needsCli && mentionBrowseTarget && workbench?.tunnelManager && (
         <DeviceFilePickerDialog
           open
           onOpenChange={(open) => {

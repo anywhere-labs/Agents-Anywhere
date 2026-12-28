@@ -187,13 +187,15 @@ describe("group artifacts", () => {
 it("offers only online cloud sessions not already bound to this room, keyed by device and session", () => {
   const device = (id: string): DeviceRecord => ({
     id, name: "Machine " + id, mode_hint: "normal", presence: "online", platform: "macos",
-    connector_version: "3", created_at: "", last_seen_at: "",
+    connector_version: "3", created_at: "", last_seen_at: "", orches_cli_installed: true,
   })
   const devices: DeviceRecord[] = [
     device("first"), device("second"),
     { ...device("encrypted"), mode_hint: "encrypted" },
     { ...device("lan"), is_lan: true },
     { ...device("offline"), presence: "offline" },
+    { ...device("owner"), orches_cli_installed: false },
+    { ...device("shared"), ownership: "shared", orches_cli_installed: undefined },
   ]
   const session = (device_id: string): SessionSummary => ({
     device_id, title: "Session " + device_id, id: "same", agent: "codex", cwd: "/",
@@ -225,6 +227,48 @@ it("offers only online cloud sessions not already bound to this room, keyed by d
   expect(screen.queryByText("Session first")).toBeNull()
   expect(screen.getByText("Session second")).toBeTruthy()
   expect(screen.getByText("Another session")).toBeTruthy()
+  expect(screen.getByText(t("group.offline"))).toBeTruthy()
+  expect(screen.getByText(t("orches.askOwner"))).toBeTruthy()
+  expect(screen.getByText(t("orches.missing"))).toBeTruthy()
+  expect(screen.getAllByText(t("orches.installShort"))).toHaveLength(1)
+  for (const id of ["owner", "offline", "shared"]) {
+    expect(screen.getByText(new RegExp("Session " + id)).closest("button")?.disabled).toBe(true)
+  }
+})
+
+it("explains a missing CLI in the roster even when the device record is unavailable", () => {
+  const members: RoomView["members"] = [{ id: "a", display_name: "Reviewer", kind: "agent" }]
+  const failure: RoomView["rows"][number] = {
+    id: "e", kind: "message", created_at: "", sender: "p", parts: [], files: [], replies: [],
+    author: { id: "p", kind: "human", display_name: "Alice" },
+    receipts: [{
+      id: "d", room_id: room.id, event_id: "e", event_seq: 1, target_participant_id: "a",
+      role: "primary", requested_policy: "queue", status: "failed", updated_at: "",
+      error_code: "aa.chat.v1.device_orches_cli_required",
+    }],
+  }
+  function Roster({ rows }: Pick<RoomView, "rows">) {
+    return useGroupPanel({ room: { ...room, members, rows }, actions: {} as GroupActions, mobile: false }).panel
+  }
+  const view = render(<Roster rows={[failure]} />)
+  expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
+  const next: typeof failure = {
+    ...failure, id: "next", receipts: failure.receipts.map((r) => ({
+      ...r, id: "retry", event_seq: 2, error_code: "device_offline", status: "deferred",
+    })),
+  }
+  view.rerender(<Roster rows={[failure, next]} />)
+  expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
+  const queued: typeof failure = {
+    ...next, receipts: next.receipts.map((r) => ({ ...r, error_code: undefined, status: "queued" })),
+  }
+  view.rerender(<Roster rows={[failure, queued]} />)
+  expect(screen.getByText(t("group.cliRequired"))).toBeTruthy()
+  const running: typeof failure = {
+    ...queued, receipts: queued.receipts.map((r) => ({ ...r, execution_status: "running" })),
+  }
+  view.rerender(<Roster rows={[failure, running]} />)
+  expect(screen.queryByText(t("group.cliRequired"))).toBeNull()
 })
 
 it("unmounts inactive member workspaces when switching tabs or closing the panel", () => {

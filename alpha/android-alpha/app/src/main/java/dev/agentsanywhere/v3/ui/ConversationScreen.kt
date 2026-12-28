@@ -1094,6 +1094,7 @@ fun ConversationScreen(
                                     }
                                 },
                                 deviceId = deviceId,
+                                deviceName = assembly.deviceTopology.resolveDeviceName(deviceId),
                                 sessionId = sessionId,
                                 agentId = session?.agent?.id,
                                 cwd = session?.cwd,

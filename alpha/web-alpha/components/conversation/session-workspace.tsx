@@ -1161,6 +1161,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
       me: myName,
+      mentionOrigin: { deviceId, deviceName: device?.name },
       whoIs: (author, authorPlatform, authorUserId, authorName) =>
         resolveMessageAuthorLabel({
           author,
@@ -1288,7 +1289,7 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [openUrl, openPathInPanel, openSubagentInPanel, call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, navigateAppRoute, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
+    [openUrl, openPathInPanel, openSubagentInPanel, call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, device?.name, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, navigateAppRoute, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
   )
 
   const buildComposerCommands = useSessionCommands({
