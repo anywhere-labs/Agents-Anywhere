@@ -19,7 +19,7 @@ import { HIGHLIGHT_MAX_LINES, useHighlightedDiff } from "@/hooks/use-highlighted
 import { cn } from "@/lib/utils"
 import { languageForPath } from "@/lib/workbench/file-lang"
 import { PREVIEW_HIGHLIGHT_MAX_CHARS, PREVIEW_HIGHLIGHT_MAX_LINE_LENGTH } from "@/lib/workbench/file-preview-utils"
-import type { Change } from "@/lib/workbench/change-files"
+import { isFresh, type Change } from "@/lib/workbench/change-files"
 import { codeRows, type CodeLine } from "@/lib/workbench/change-lines"
 import { useCopyText, type FileActions } from "./file-actions"
 
@@ -148,7 +148,7 @@ export function CodeView({
   navigation: ReactNode
 }) {
   const { t } = useI18n()
-  const fresh = file.source === "new" || file.status === "added"
+  const fresh = isFresh(file)
   const { rows, starts } = useMemo(() => codeRows(file.lines, split, fresh), [file.lines, split, fresh])
   const lang = useMemo(() => language(file), [file])
   const tokens = useHighlightedDiff(file.lines, lang)
@@ -201,8 +201,8 @@ export function CodeView({
     if (!root) return
     let index = Math.floor(root.scrollTop / lineHeight)
     if (!win.virtualized) {
-      for (const el of root.children) {
-        if (el instanceof HTMLElement && el.offsetTop + el.offsetHeight > root.scrollTop) {
+      for (const el of root.querySelectorAll<HTMLElement>("[data-diff-row]")) {
+        if (el.offsetTop + el.offsetHeight > root.scrollTop) {
           index = Number(el.dataset.diffRow)
           break
         }
@@ -269,7 +269,13 @@ export function CodeView({
             {!fresh && (add ? "+" : del ? "−" : "")}
           </span>
         </button>
-        <span className={cn("min-w-0 pr-2", canWrap ? "wrap-anywhere whitespace-pre-wrap" : "whitespace-pre")}>
+        <span
+          className={cn(
+            "min-w-0 pr-2",
+            canWrap ? "wrap-anywhere whitespace-pre-wrap" : "whitespace-pre",
+            split && !canWrap && "overflow-x-auto overflow-y-hidden [scrollbar-width:none]"
+          )}
+        >
           {highlighted(tokens[line.index], line)}
         </span>
       </div>
@@ -278,7 +284,7 @@ export function CodeView({
   return (
     <>
       {split && labels && (
-        <div className="grid shrink-0 grid-cols-2 text-xs font-medium text-muted-foreground">
+        <div className="grid shrink-0 grid-cols-2 overflow-hidden [scrollbar-gutter:stable] text-xs font-medium text-muted-foreground">
           {labels.map((key) => (
             <span key={key} className="border-border/80 px-5 py-2 last:border-l">
               {key === "HEAD" ? key : t(key)}
@@ -292,41 +298,43 @@ export function CodeView({
         onWheel={() => setJump(false)}
         onTouchStart={() => setJump(false)}
         onPointerDown={() => setJump(false)}
-        className="relative min-h-0 flex-1 overflow-auto overscroll-contain pb-4"
+        className={cn(
+          "relative min-h-0 flex-1 overflow-auto overscroll-contain pb-4",
+          split && "[scrollbar-gutter:stable]"
+        )}
         data-slot="diff-code"
       >
-        <div style={{ height: win.topSpacerPx }} />
-        {rows.slice(win.startIndex, win.endIndex).map(({ left, right, block, gap }, offset) => {
-          const index = win.startIndex + offset
-          const focus = jump && block === point
-          return (
-            <div
-              key={index}
-              data-diff-row={index}
-              className={cn(
-                split && gap === undefined && "grid grid-cols-2",
-                !canWrap && gap === undefined && "min-w-max"
-              )}
-            >
-              {gap !== undefined ? (
-                <div className="flex h-6 items-center gap-2 bg-card/90 text-xs text-muted-foreground select-none">
-                  <span className={cn("flex w-20 justify-center", (split || compact) && "w-14")}>
-                    <Ellipsis className="size-4" />
-                  </span>
-                  {gap ? t(gap === 1 ? "changes.skip" : "changes.gap", { count: gap }) : t("changes.record")}
-                </div>
-              ) : split ? (
-                <>
-                  {cell(left, "old", focus)}
-                  {cell(right, "now", focus)}
-                </>
-              ) : (
-                cell(left ?? right, undefined, focus)
-              )}
-            </div>
-          )
-        })}
-        <div style={{ height: win.bottomSpacerPx }} />
+        <div className={cn(!split && !canWrap && "min-w-full w-max")}>
+          <div style={{ height: win.topSpacerPx }} />
+          {rows.slice(win.startIndex, win.endIndex).map(({ left, right, block, gap }, offset) => {
+            const index = win.startIndex + offset
+            const focus = jump && block === point
+            return (
+              <div
+                key={index}
+                data-diff-row={index}
+                className={cn(split && gap === undefined && "grid w-full grid-cols-2")}
+              >
+                {gap !== undefined ? (
+                  <div className="flex h-6 items-center gap-2 bg-card/90 text-xs text-muted-foreground select-none">
+                    <span className={cn("flex w-20 justify-center", (split || compact) && "w-14")}>
+                      <Ellipsis className="size-4" />
+                    </span>
+                    {gap ? t(gap === 1 ? "changes.skip" : "changes.gap", { count: gap }) : t("changes.record")}
+                  </div>
+                ) : split ? (
+                  <>
+                    {cell(left, "old", focus)}
+                    {cell(right, "now", focus)}
+                  </>
+                ) : (
+                  cell(left ?? right, undefined, focus)
+                )}
+              </div>
+            )
+          })}
+          <div style={{ height: win.bottomSpacerPx }} />
+        </div>
       </div>
       {selection ? (
         <SelectionFooter

@@ -13,6 +13,14 @@ export type Change = DiffFile & {
   partial?: boolean
 }
 
+// A file created, then edited again in this conversation still has a before side.
+export function isFresh(file: Change) {
+  return (
+    file.source === "new" ||
+    (file.status === "added" && file.deletions === 0 && !file.lines.some((line) => line.kind === "same"))
+  )
+}
+
 export function change(file: DiffFile, source: Source, cwd?: string): Change {
   const fullPath = resolveDevicePath(file.path, cwd)
   const key = fileKey(fullPath)
@@ -33,6 +41,7 @@ export function toolChanges(edits: readonly DiffFile[], cwd?: string) {
     const prev = seen.get(next.key)
     if (!prev) seen.set(next.key, next)
     else {
+      if (next.from) prev.from ??= next.from
       prev.additions += next.additions
       prev.deletions += next.deletions
       prev.lines = prev.lines.concat(next.lines)
@@ -66,19 +75,27 @@ export function workspaceChanges(
     const parsed = parseUnifiedDiff(res.diff ?? "")
     for (const f of parsed) {
       if (!f.path || conflicts.has(f.path)) continue
+      const partial = res.truncated && f === parsed.at(-1)
+      // The byte limit can bisect a path. Don't show a phantom entry next to
+      // the complete name from git status when the last header is incomplete.
+      if (partial && !f.lines.length && paths.length && !paths.includes(f.path)) continue
       const row = change(f, source, cwd)
-      if (res.truncated && f === parsed.at(-1)) row.partial = true
+      if (partial) row.partial = true
       files.set(f.path, row)
     }
     for (const path of paths) {
-      if (files.has(path) || conflicts.has(path)) continue
+      if (conflicts.has(path)) continue
+      const existing = files.get(path)
+      if (existing && !existing.partial) continue
       const entry = entries.get(path)
       const kind = source === "staged" ? entry?.index : entry?.worktree
-      const file = placeholder(
-        path,
-        kind === "D" ? "deleted" : kind === "A" ? "added" : kind === "R" ? "renamed" : "modified"
-      )
-      files.set(path, { ...change(file, source, cwd), partial: !!res.truncated })
+      const row = existing ?? change(placeholder(path, "modified"), source, cwd)
+      if (kind === "D") row.status = "deleted"
+      if (kind === "A" || kind === "C") row.status = "added"
+      if (kind === "R") row.status = "renamed"
+      if ((kind === "R" || kind === "C") && entry?.orig_path) row.from = entry.orig_path
+      row.partial = !!res.truncated
+      files.set(path, row)
     }
     return [...files.values()]
   }

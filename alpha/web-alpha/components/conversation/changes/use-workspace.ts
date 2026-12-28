@@ -33,7 +33,8 @@ export function useWorkspace({
   reloadNonce = 0,
   onMissingCwd,
 }: GitProps) {
-  const [snapshot, set] = useState<Snapshot>({ kind: "loading" })
+  const [result, commit] = useState<{ path: string; snapshot: Snapshot }>()
+  const snapshot: Snapshot = result && result.path === cwd ? result.snapshot : { kind: "loading" }
   const [version, refresh] = useState(0)
   const revision = version + ":" + reloadNonce
   const [busy, setBusy] = useState(false)
@@ -42,8 +43,8 @@ export function useWorkspace({
   useEffect(() => {
     const wasRunning = previous.current === "running"
     previous.current = sessionStatus
-    if (wasRunning && sessionStatus === "idle" && active) refresh((n) => n + 1)
-  }, [sessionStatus, active])
+    if (wasRunning && sessionStatus === "idle") refresh((n) => n + 1)
+  }, [sessionStatus])
 
   const fresh = useRef({ version, reloadNonce })
   useEffect(() => {
@@ -56,6 +57,7 @@ export function useWorkspace({
       fresh.current = { version, reloadNonce }
     }
     async function load(manager: DeviceTunnelManager, target: TunnelDeviceRef, path: string) {
+      const set = (snapshot: Snapshot) => commit({ path, snapshot })
       try {
         if (signal.aborted) return
         setBusy(true)
@@ -98,7 +100,10 @@ export function useWorkspace({
       }
     }
     queueMicrotask(() => void load(tunnelManager, device, cwd))
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      setBusy(false)
+    }
   }, [active, device, cwd, tunnelManager, reloadNonce, version, revision])
   const state: Snapshot = !cwd
     ? { kind: "noFolder" }
@@ -107,7 +112,7 @@ export function useWorkspace({
       : snapshot
   return {
     state,
-    busy: busy && state === snapshot,
+    busy: active && busy && state === snapshot,
     refresh: () => refresh((n) => n + 1),
     reloading: state.kind === "ready" && state.revision !== revision,
   }

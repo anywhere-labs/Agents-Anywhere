@@ -20,7 +20,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { PanelAction } from "@/components/workbench/panel-controls"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { cn } from "@/lib/utils"
-import type { Change } from "@/lib/workbench/change-files"
+import { isFresh, type Change } from "@/lib/workbench/change-files"
 import { devicePathBaseName, devicePathDirName } from "@/lib/workbench/tree"
 import { Counts, sourceKeys, useChangeActions, type FileActions } from "./file-actions"
 import { CodeView, FileFooter, virtualThreshold } from "./code-view"
@@ -134,11 +134,12 @@ export function ChangeReader({
   const actions = useChangeActions({ device, onOpenPath })(file)
   const [side, toggle] = useState(true)
   const [wrap, setWrap] = useState(true)
-  const compact = width < 430
+  const [untrackedWrap, setUntrackedWrap] = useState(false)
+  const compact = width > 0 && width < 430
   const peers = files.filter((f) => f.source === file.source)
   const index = peers.findIndex((f) => f.id === file.id)
   const move = (delta: number) => select(peers[(index + delta + peers.length) % peers.length])
-  const canSplit = width >= 800 && file.status === "modified" && file.lines.length > 0
+  const canSplit = width >= 800 && !isFresh(file) && file.status !== "deleted" && file.lines.length > 0
   const split = canSplit && side
   const navigation = (
     <div className="flex items-center gap-1">
@@ -159,7 +160,8 @@ export function ChangeReader({
       />
     </div>
   )
-  const canWrap = file.lines.length > 0 && file.lines.length <= virtualThreshold
+  const canWrap =
+    file.source === "new" ? untrackedWrap : file.lines.length > 0 && file.lines.length <= virtualThreshold
   const conflict = file.source === "conflict"
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -173,7 +175,7 @@ export function ChangeReader({
         {!rail && <PanelAction icon={ArrowLeft} title={t("changes.back")} onClick={back} />}
         <FileTitle file={file} links={links} select={select} />
         <span className="grow" />
-        {!file.partial && width >= 350 && (
+        {!file.partial && (width === 0 || width >= 350) && (
           <div className="pr-2">
             <Counts file={file} />
           </div>
@@ -205,6 +207,8 @@ export function ChangeReader({
               file={file}
               device={device}
               manager={tunnelManager}
+              wrap={wrap}
+              onWrapAvailable={setUntrackedWrap}
               compact={compact}
               navigation={navigation}
               onOpenPath={onOpenPath}

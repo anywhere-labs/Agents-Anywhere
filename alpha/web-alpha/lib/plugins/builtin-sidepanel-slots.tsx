@@ -121,7 +121,6 @@ const DiffPanelSlotView = memo(function DiffPanelSlotView({
     tunnelManager: st.tunnelManager,
     device: st.device,
     cwd: st.cwd,
-    messages: st.messages,
     edits: st.edits,
     sessionId: st.sessionId,
     sessionStatus: st.control?.state,
@@ -132,7 +131,6 @@ const DiffPanelSlotView = memo(function DiffPanelSlotView({
       tunnelManager={s.tunnelManager}
       device={s.device}
       cwd={s.cwd}
-      messages={s.messages}
       edits={s.edits}
       sessionId={s.sessionId}
       sessionStatus={s.sessionStatus}

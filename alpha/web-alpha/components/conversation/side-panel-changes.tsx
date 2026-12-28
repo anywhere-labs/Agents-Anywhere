@@ -29,11 +29,11 @@ import type { DiffFile } from "@/lib/workbench/unified-diff"
 import { ChangeList } from "./changes/change-list"
 import { ChangeReader } from "./changes/change-reader"
 import { Counts, useCopyText, type FileActions } from "./changes/file-actions"
-import { conversationEdits } from "./changes/tool-edits"
+import { conversationEdits, useConversationEdits } from "./changes/tool-edits"
 import { useWorkspace, type GitProps } from "./changes/use-workspace"
 
 export { conversationEdits }
-type Props = GitProps & FileActions & { sessionId?: string; messages: Message[]; edits?: readonly DiffFile[] }
+type Props = GitProps & FileActions & { sessionId?: string; messages?: Message[]; edits?: readonly DiffFile[] }
 type Snapshot = ReturnType<typeof useWorkspace>["state"]
 const empty: Change[] = []
 
@@ -172,10 +172,14 @@ function Review({
     reloadNonce,
     onMissingCwd: main ? undefined : onMissingCwd,
   })
-  const tools = useMemo(() => toolChanges(edits ?? conversationEdits(messages), cwd), [edits, messages, cwd])
+  const fallback = useConversationEdits(edits ? undefined : messages)
+  const inputs = edits ?? fallback
+  const tools = useMemo(() => toolChanges(inputs, cwd), [inputs, cwd])
   const workspace = state.kind === "ready" ? state.files : empty
+  // Follow the first tool edit until the user starts browsing a scope.
   const [scope, setScope] = useState<boolean>()
   const chat = scope ?? tools.length > 0
+  const lockScope = () => setScope(chat)
   const files = chat ? tools : workspace
   const [tree, setTree] = useState(false)
   const [query, setQuery] = useState<string | null>(null)
@@ -196,6 +200,7 @@ function Review({
     panel.current?.focus({ preventScroll: true })
   }
   const search = (value: string | null) => {
+    if (value !== null) lockScope()
     setQuery(value)
     if (scroll.current) scroll.current.scrollTop = 0
     if (value === null) panel.current?.focus({ preventScroll: true })
@@ -217,6 +222,7 @@ function Review({
       isImeComposing(e) ||
       !(e.target instanceof Element) ||
       !e.currentTarget.contains(e.target) ||
+      document.querySelector('[role="dialog"][aria-modal="true"], [data-popup-open]') ||
       e.target.closest(
         "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=menu]"
       )
@@ -248,6 +254,8 @@ function Review({
       >
         <div
           hidden={!list}
+          onClickCapture={lockScope}
+          onScrollCapture={lockScope}
           className={cn(
             "min-w-0 flex-1 flex-col",
             list ? "flex" : "hidden",
@@ -271,7 +279,7 @@ function Review({
               className={cn(
                 "flex shrink-0 items-center justify-between gap-1 pt-1 pr-3 pb-3 pl-5",
                 rail && "px-3",
-                width < 360 && "px-2"
+                width > 0 && width < 360 && "px-2"
               )}
             >
               <div className="inline-flex min-w-0 items-center rounded-full bg-card p-[3px]">
@@ -285,7 +293,7 @@ function Review({
                     onClick={() => switchScope(v)}
                     className={cn(
                       "h-7 min-w-0 rounded-full px-3.5 text-sm font-normal text-muted-foreground pointer-coarse:h-8",
-                      (width < 395 || rail) && "px-2",
+                      ((width > 0 && width < 395) || rail) && "px-2",
                       chat === v && "bg-background text-foreground shadow-2xs"
                     )}
                   >
@@ -316,7 +324,7 @@ function Review({
             <div
               className={cn(
                 "mb-1.5 flex shrink-0 items-center gap-2 px-5 py-3",
-                width < 430 && "py-1",
+                width > 0 && width < 430 && "py-1",
                 rail && "px-3"
               )}
             >
@@ -346,7 +354,7 @@ function Review({
                 <div
                   className={cn(
                     "mb-1.5 flex shrink-0 items-center gap-2 px-5 py-3 text-muted-foreground",
-                    width < 430 && "py-1",
+                    width > 0 && width < 430 && "py-1",
                     rail && "px-4 pt-1"
                   )}
                 >

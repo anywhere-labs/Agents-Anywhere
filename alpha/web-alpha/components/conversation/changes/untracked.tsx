@@ -23,7 +23,7 @@ import {
   TEXT_PREVIEW_CHUNK_BYTES,
 } from "@/lib/workbench/file-preview-utils"
 import { devicePathBaseName } from "@/lib/workbench/tree"
-import { CodeView, FileFooter } from "./code-view"
+import { CodeView, FileFooter, virtualThreshold } from "./code-view"
 import type { FileActions } from "./file-actions"
 
 type Target = { manager: DeviceTunnelManager; device: TunnelDeviceRef; file: Change }
@@ -169,10 +169,14 @@ export function Untracked({
   device,
   manager,
   compact,
+  wrap,
+  onWrapAvailable,
   navigation,
   onOpenPath,
 }: Target & {
   compact: boolean
+  wrap: boolean
+  onWrapAvailable: (available: boolean) => void
   navigation: ReactNode
   onOpenPath: FileActions["onOpenPath"]
 }) {
@@ -195,22 +199,28 @@ export function Untracked({
           }
           url = result.url
         }
-        if (!signal.aborted) setData(result)
+        if (!signal.aborted) {
+          setData(result)
+          onWrapAvailable(
+            result.kind === "text" && result.file.additions > 0 && result.file.additions <= virtualThreshold
+          )
+        }
       })
       .catch(() => {
         if (!signal.aborted) setData({ kind: "failed" })
       })
     return () => {
       controller.abort()
+      onWrapAvailable(false)
       if (url) URL.revokeObjectURL(url)
     }
-  }, [manager, device, path, retry])
+  }, [manager, device, path, retry, onWrapAvailable])
   if (data?.kind === "text")
     return (
       <CodeView
         file={data.file}
         compact={compact}
-        wrap
+        wrap={wrap}
         split={false}
         onOpenPath={onOpenPath}
         navigation={navigation}

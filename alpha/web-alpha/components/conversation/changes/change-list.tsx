@@ -197,7 +197,7 @@ export function ChangeList({
                 {mark}
               </span>
             </button>
-            <div className="pointer-events-none absolute right-0 rounded-full bg-card text-muted-foreground opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-focus-within/entry:pointer-events-auto group-focus-within/entry:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:hidden">
+            <div className="pointer-events-none absolute right-0 rounded-full bg-card text-muted-foreground opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-focus-within/entry:pointer-events-auto group-focus-within/entry:opacity-100 has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100 pointer-coarse:hidden">
               {menu()}
             </div>
           </div>
