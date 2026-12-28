@@ -18,12 +18,10 @@ import {
   parseCompiledComposerPrompt,
   segmentsEqual,
   segmentsToDisplayText,
-  type AgentMention,
   type CompilePromptContext,
   type ComposerSegment,
   type DeviceMention,
   type FileMention,
-  type ProjectMention,
   type SessionMention,
 } from "@/lib/workbench/composer-mentions"
 
@@ -35,6 +33,7 @@ interface MentionVectorsFile {
     name: string
     context: {
       current_device_id: string | null
+      current_device_name?: string | null
       is_orches_assistant: boolean
       locale: "zh-CN" | "en"
     }
@@ -42,6 +41,7 @@ interface MentionVectorsFile {
     expected_compiled: string
     expected_display_text: string
   }>
+  legacy_parse_cases: MentionVectorsFile["compile_and_parse_cases"]
   non_matching_raw_inputs: string[]
 }
 
@@ -58,35 +58,6 @@ const SAMPLE_SESSION: SessionMention = {
   agent: "antigravity",
   agentName: "Antigravity",
   cwd: "/Users/me/Agents-Anywhere",
-}
-
-const SAMPLE_PROJECT: ProjectMention = {
-  kind: "project",
-  key: "project:win:C:\\code\\dsh-desktop",
-  label: "dsh-desktop",
-  deviceId: "win",
-  deviceName: "HUAWEI-MateBook-Pro",
-  deviceColor: "emerald",
-  cwd: "C:\\code\\dsh-desktop",
-}
-
-const SAMPLE_LOCAL_PROJECT: ProjectMention = {
-  kind: "project",
-  key: "project:mac:/Users/me/Agents-Anywhere",
-  label: "Agents-Anywhere",
-  deviceId: "mac",
-  deviceName: "MacBook Pro",
-  cwd: "/Users/me/Agents-Anywhere",
-}
-
-const SAMPLE_AGENT: AgentMention = {
-  kind: "agent",
-  key: "agent:win:codex",
-  label: "Codex · HUAWEI-MateBook-Pro",
-  deviceId: "win",
-  deviceName: "HUAWEI-MateBook-Pro",
-  agentId: "codex",
-  agentName: "Codex",
 }
 
 const SAMPLE_DEVICE: DeviceMention = {
@@ -106,25 +77,6 @@ const SAMPLE_FILE_LOCAL: FileMention = {
   deviceId: "mac",
   deviceName: "MacBook Pro",
   path: "/Users/me/Agents-Anywhere/web-v3/composer.tsx",
-}
-
-const SAMPLE_FILE_REMOTE: FileMention = {
-  kind: "file",
-  key: "file:win:C:\\My Projects\\README.md",
-  label: "README.md",
-  deviceId: "win",
-  deviceName: "HUAWEI-MateBook-Pro",
-  path: "C:\\My Projects\\README.md",
-}
-
-const SAMPLE_ENCRYPTED_DEVICE: DeviceMention = {
-  kind: "device",
-  key: "device:secret-mac",
-  label: "Secret Mac",
-  deviceId: "secret-mac",
-  deviceName: "Secret Mac",
-  deviceEncrypted: true,
-  presence: "online",
 }
 
 describe("detectAtTrigger", () => {
@@ -189,6 +141,14 @@ describe("compileComposerPrompt & parseCompiledComposerPrompt (Option B SSOT vec
     expect(parseCompiledComposerPrompt(compiled)).toBeNull()
   })
 
+  for (const vec of VECTORS.legacy_parse_cases) {
+    it("restores legacy labels and presentation attributes: " + vec.name, () => {
+      const parsed = parseCompiledComposerPrompt(vec.expected_compiled)
+      expect(parsed?.segments).toEqual(normalizeSegments(vec.segments))
+      expect(parsed?.displayText).toBe(vec.expected_display_text)
+    })
+  }
+
   for (const vec of VECTORS.compile_and_parse_cases) {
     it(`matches SSOT vector: ${vec.name}`, () => {
       const ctx: CompilePromptContext = {
@@ -199,9 +159,11 @@ describe("compileComposerPrompt & parseCompiledComposerPrompt (Option B SSOT vec
       const compiled = compileComposerPrompt(vec.segments, ctx)
       expect(compiled).toBe(vec.expected_compiled)
 
-      const parsed = parseCompiledComposerPrompt(compiled)
+      const parsed = parseCompiledComposerPrompt(compiled, { deviceId: vec.context.current_device_id, deviceName: vec.context.current_device_name })
       expect(parsed).not.toBeNull()
-      expect(parsed!.segments).toEqual(normalizeSegments(vec.segments))
+      expect(compiled.match(/<!--/g)).toHaveLength(1)
+      expect(compiled).not.toMatch(/client_msg_id|--max-turns| label=| color=| agent_name=| presence=|<\/ref>/)
+      expect(parseCompiledComposerPrompt(compiled)?.displayText).toBe(vec.expected_display_text)
       expect(parsed!.displayText).toBe(vec.expected_display_text)
       expect(segmentsToDisplayText(parsed!.segments)).toBe(vec.expected_display_text)
 
@@ -228,21 +190,14 @@ describe("compileComposerPrompt & parseCompiledComposerPrompt (Option B SSOT vec
     )
 
     // Into empty composer (rewind / queue edit)
-    const restoredEmpty = appendPromptToSegments([], compiled)
-    expect(restoredEmpty).toEqual([
-      { type: "text", text: "请看 " },
-      { type: "mention", mention: SAMPLE_SESSION },
-      { type: "text", text: " 和 " },
-      { type: "mention", mention: SAMPLE_FILE_LOCAL },
-    ])
-
-    // Appended after existing draft content
-    const restoredAfter = appendPromptToSegments([{ type: "text", text: "补充：" }], compiled)
+    const origin = { deviceId: "mac", deviceName: "MacBook Pro" }
+    const restoredEmpty = appendPromptToSegments([], compiled, origin)
+    expect(restoredEmpty[1]).toMatchObject({ type: "mention", mention: { sessionId: SAMPLE_SESSION.sessionId } })
+    expect(restoredEmpty[3]).toEqual({ type: "mention", mention: SAMPLE_FILE_LOCAL })
+    const restoredAfter = appendPromptToSegments([{ type: "text", text: "补充：" }], compiled, origin)
     expect(restoredAfter[0]).toEqual({ type: "text", text: "补充：\n请看 " })
-    expect(restoredAfter[1]).toEqual({ type: "mention", mention: SAMPLE_SESSION })
-
-    // Also decodes cleanly through decodeComposerDraft (used when rewinding turn 0)
-    expect(decodeComposerDraft(compiled)).toEqual(restoredEmpty)
+    expect(restoredAfter[1]).toEqual(restoredEmpty[1])
+    expect(decodeComposerDraft(compiled, origin)).toEqual(restoredEmpty)
 
     // Session preview title strips <aa-refs> and renders clean @label
     expect(titleFromMessage(compiled)).toBe("请看 @修复自动更新 和 @composer.tsx")

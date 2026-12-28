@@ -1,4 +1,11 @@
 export const enGroups = {
+  "group.cliRequired": "Install Orches CLI on this device to join a group or receive group messages.",
+  "group.fromChat": "From group · {title}",
+  "group.ccLeader": "Copied as lead",
+  "group.replyReminder": "Reply reminder",
+  "group.primary": "Reply requested",
+  "group.newCount": "{count} unread",
+  "group.continue": "Continue",
   "group.group": "Group chats",
   "group.drill": "Show group chats on a separate sidebar page",
   "group.drillHint": "Open Group chats in the sidebar to see all groups and their members.",

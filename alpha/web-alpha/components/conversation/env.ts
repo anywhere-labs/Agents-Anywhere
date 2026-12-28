@@ -17,6 +17,7 @@ export type OpenTarget =
 export interface ThreadEnv {
   /** The reader's account name: answers by them read "你". */
   me: string
+  mentionOrigin?: { deviceId: string; deviceName?: string }
   /**
    * Who sent a message or answered a request, from the Connector's principal (`user:<id>/client:<id>`, `e2e:<key>`)
    * and source platform (`desktop` / `web` / `web_mobile` / `ios` / `android` / `cli` / `mcp`):

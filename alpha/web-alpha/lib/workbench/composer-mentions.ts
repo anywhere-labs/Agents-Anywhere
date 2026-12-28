@@ -82,6 +82,8 @@ export interface CompilePromptContext {
   locale?: "zh-CN" | "en"
 }
 
+export type MentionOrigin = { deviceId?: string | null; deviceName?: string | null }
+
 export interface ParsedCompiledPrompt {
   /** Lossless inline text & mention segments ready to render as composer-matched pills. */
   segments: ComposerSegment[]
@@ -97,13 +99,13 @@ export function mentionTooltip(mention: ComposerMention): string {
     case "session":
       return `${mention.label} · ${mention.agentName} · ${mention.deviceName}`
     case "project":
-      return `${mention.cwd} · ${mention.deviceName}`
+      return [mention.cwd, mention.deviceName].filter(Boolean).join(" · ")
     case "agent":
       return `${mention.agentName} (${mention.agentId}) · ${mention.deviceName}`
     case "device":
       return `${mention.deviceName} (${mention.deviceId})`
     case "file":
-      return `${mention.path} · ${mention.deviceName}`
+      return [mention.path, mention.deviceName].filter(Boolean).join(" · ")
   }
 }
 
@@ -194,10 +196,11 @@ export function appendTextToSegments(
  */
 export function appendPromptToSegments(
   segments: readonly ComposerSegment[],
-  rawPrompt: string
+  rawPrompt: string,
+  origin?: MentionOrigin
 ): ComposerSegment[] {
   if (!rawPrompt) return normalizeSegments(segments)
-  const parsed = parseCompiledComposerPrompt(rawPrompt)
+  const parsed = parseCompiledComposerPrompt(rawPrompt, origin)
   if (!parsed) return appendTextToSegments(segments, rawPrompt)
   const current = normalizeSegments(segments)
   if (!hasComposerContent(current)) {
@@ -246,7 +249,7 @@ function isValidMention(value: unknown): value is ComposerMention {
 }
 
 /** Decode either a structured v1 composer draft or a legacy plain-string draft. */
-export function decodeComposerDraft(raw: string): ComposerSegment[] {
+export function decodeComposerDraft(raw: string, origin?: MentionOrigin): ComposerSegment[] {
   if (!raw) return []
   if (raw.startsWith(DRAFT_ENVELOPE_PREFIX)) {
     try {
@@ -268,7 +271,7 @@ export function decodeComposerDraft(raw: string): ComposerSegment[] {
       // Fall through to plain text if corrupted.
     }
   }
-  const compiled = parseCompiledComposerPrompt(raw)
+  const compiled = parseCompiledComposerPrompt(raw, origin)
   if (compiled) return compiled.segments
   return [{ type: "text", text: raw }]
 }
@@ -300,19 +303,6 @@ export function detectAtTrigger(textBeforeCaret: string): AtTriggerMatch | null 
   return null
 }
 
-/** Quote a path or identifier for double-quoted shell arguments inside generated `orches` commands. */
-function shellArg(value: string): string {
-  if (/^[A-Za-z0-9._:/@-]+$/.test(value)) return value
-  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`")
-  return `"${escaped}"`
-}
-
-/** Always double-quote filesystem paths so spaces / shell metacharacters are unambiguous. */
-function shellPath(value: string): string {
-  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`")
-  return `"${escaped}"`
-}
-
 function escapeInlineLabel(label: string): string {
   return label.replace(/\r\n|\r|\n/g, " ").replace(/\\/g, "\\\\").replace(/\]/g, "\\]")
 }
@@ -325,10 +315,6 @@ function escapeXmlAttr(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/\r/g, "&#13;")
     .replace(/\n/g, "&#10;")
-}
-
-function escapeXmlText(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
 function unescapeXml(value: string): string {
@@ -369,94 +355,41 @@ function canonicalMentionKey(mention: ComposerMention): string {
   }
 }
 
-function formatRefGuidance(mention: ComposerMention, context: CompilePromptContext): string {
-  const zh = context.locale !== "en"
-  const sameDevice = Boolean(context.currentDeviceId && mention.deviceId === context.currentDeviceId)
-  const devArg = shellArg(mention.deviceId)
-  const encryptedNote = zh
-    ? "端到端加密设备（云端 orches MCP 不可访问；仅在本机同设备或本机显式开启回环 MCP 时可用）"
-    : "End-to-end encrypted device (excluded from cloud orches MCP; only accessible locally on that device)"
+function localPath(m: ComposerMention, ctx: CompilePromptContext) {
+  return (m.kind === "file" || m.kind === "project") && !m.deviceEncrypted &&
+    (!m.deviceId || m.deviceId === ctx.currentDeviceId)
+}
 
-  if (context.isOrchesAssistant) {
-    if (mention.deviceEncrypted) return encryptedNote
-    switch (mention.kind) {
-      case "session":
-        return `read_session / send_message (device_id=${mention.deviceId}, session_id=${mention.sessionId})`
-      case "project":
-        return `list_files / search_files / run_shell (device_id=${mention.deviceId}, cwd=${mention.cwd})`
-      case "agent":
-        return `create_session (device_id=${mention.deviceId}, agent=${mention.agentId})`
-      case "device":
-        return `list_projects / list_agents / list_sessions / run_shell (device_id=${mention.deviceId})`
-      case "file":
-        return `${mention.isDir ? "list_files" : "read_file"} (device_id=${mention.deviceId}, path=${mention.path})`
-    }
-  }
-
-  switch (mention.kind) {
-    case "session": {
-      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-      const sidArg = shellArg(mention.sessionId)
-      return `orches sessions read ${devArg} ${sidArg} --max-turns 6 | orches sessions send ${devArg} ${sidArg} - --delivery auto --wait`
-    }
-    case "project": {
-      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-      const cwdArg = shellPath(mention.cwd)
-      if (sameDevice) {
-        return zh
-          ? `当前设备可直接访问本地目录，或 orches files ls ${devArg} ${cwdArg} | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
-          : `Local on this device, or orches files ls ${devArg} ${cwdArg} | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
-      }
-      return `orches files ls ${devArg} ${cwdArg} | orches files search ${devArg} ${cwdArg} "<query>" | orches exec ${devArg} -C ${cwdArg} -- <cmd>`
-    }
-    case "agent": {
-      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-      const agentArg = shellArg(mention.agentId)
-      return `orches sessions create ${devArg} ${agentArg} -C "<cwd>" -p "<prompt>" --wait (or --prompt-file <file>)`
-    }
-    case "device": {
-      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-      return `orches projects ${devArg} | orches agents ${devArg} | orches sessions --device ${devArg} | orches exec ${devArg} -- <cmd>`
-    }
-    case "file": {
-      if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-      const fileArg = shellPath(mention.path)
-      const cmd = mention.isDir
-        ? `orches files ls ${devArg} ${fileArg}`
-        : `orches files read ${devArg} ${fileArg}`
-      if (sameDevice) {
-        return zh ? `当前设备可直接读取本地路径，或 ${cmd}` : `Local on this device, or ${cmd}`
-      }
-      return cmd
-    }
-  }
+function promptHint(mentions: ComposerMention[], ctx: CompilePromptContext) {
+  const zh = ctx.locale !== "en"
+  if (ctx.isOrchesAssistant) return zh ? "引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问" : "Referenced resources: use your Agents Anywhere tools with these exact identifiers"
+  if (mentions.every((m) => localPath(m, ctx))) return zh ? "引用的本机资源，可直接访问本地路径" : "Referenced local resources on this device; access paths directly"
+  const hint = zh ? "引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同" : "Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate"
+  if (!mentions.some((m) => m.deviceEncrypted && m.deviceId !== ctx.currentDeviceId)) return hint
+  return hint + (zh ? "；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问" : "; refs with encrypted=\"true\" are E2EE and only accessible locally on that device")
 }
 
 function serializeRefElement(refId: string, mention: ComposerMention, context: CompilePromptContext): string {
   const attrs: Array<[string, string]> = [
     ["id", refId],
     ["kind", mention.kind],
-    ["label", mention.label],
-    ["device", mention.deviceId],
-    ["device_name", mention.deviceName],
   ]
-  if (mention.deviceColor) attrs.push(["color", mention.deviceColor])
+  if (!localPath(mention, context)) attrs.push(["device", mention.deviceId], ["device_name", mention.deviceName])
   if (mention.deviceEncrypted) attrs.push(["encrypted", "true"])
 
   switch (mention.kind) {
     case "session":
-      attrs.push(["session", mention.sessionId], ["agent", mention.agent], ["agent_name", mention.agentName])
+      attrs.push(["session", mention.sessionId], ["agent", mention.agent])
       if (mention.cwd) attrs.push(["cwd", mention.cwd])
       break
     case "project":
       attrs.push(["cwd", mention.cwd])
       break
     case "agent":
-      attrs.push(["agent", mention.agentId], ["agent_name", mention.agentName])
+      attrs.push(["agent", mention.agentId])
       break
     case "device":
       if (mention.platform) attrs.push(["platform", mention.platform])
-      if (mention.presence) attrs.push(["presence", mention.presence])
       break
     case "file":
       attrs.push(["path", mention.path])
@@ -465,8 +398,7 @@ function serializeRefElement(refId: string, mention: ComposerMention, context: C
   }
 
   const attrStr = attrs.map(([k, v]) => `${k}="${escapeXmlAttr(v)}"`).join(" ")
-  const guidance = escapeXmlText(formatRefGuidance(mention, context))
-  return `<ref ${attrStr}>${guidance}</ref>`
+  return `<ref ${attrStr} />`
 }
 
 /**
@@ -504,15 +436,7 @@ export function compileComposerPrompt(
   }
 
   const trimmedBody = body.trim()
-  const zh = context.locale !== "en"
-  const comment = context.isOrchesAssistant
-    ? zh
-      ? "<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下精确标识访问 -->"
-      : "<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->"
-    : zh
-      ? "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
-      : "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
-
+  const comment = "<!-- " + promptHint(uniqueEntries.map(({ mention }) => mention), context) + " -->"
   const refLines = uniqueEntries.map(({ id, mention }) => serializeRefElement(id, mention, context))
   return `${trimmedBody}\n\n<aa-refs>\n${comment}\n${refLines.join("\n")}\n</aa-refs>`
 }
@@ -522,13 +446,13 @@ const REF_ID_RE = /^r[1-9][0-9]*$/
 const REF_LINE_RE = /^<ref\s+([^>]+?)(?:\s*\/>|>([\s\S]*?)<\/ref>)$/
 const XML_ATTR_RE = /([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]*)"/g
 
-function parseXmlAttributes(rawAttrs: string): Record<string, string> | null {
-  const attrs: Record<string, string> = {}
+export function parseXmlAttributes(rawAttrs: string): Record<string, string> | null {
+  const attrs: Record<string, string> = Object.create(null)
   let cursor = 0
   XML_ATTR_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = XML_ATTR_RE.exec(rawAttrs)) !== null) {
-    if (rawAttrs.slice(cursor, match.index).trim() !== "") return null
+    if (rawAttrs.slice(cursor, match.index).trim() !== "" || (cursor && cursor === match.index) || Object.hasOwn(attrs, match[1]!)) return null
     attrs[match[1]!] = unescapeXml(match[2]!)
     cursor = match.index + match[0].length
   }
@@ -536,13 +460,15 @@ function parseXmlAttributes(rawAttrs: string): Record<string, string> | null {
   return attrs
 }
 
-function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; mention: ComposerMention } | null {
+function buildMentionFromAttrs(attrs: Record<string, string>, context: MentionOrigin, inline: string): { id: string; mention: ComposerMention } | null {
   const id = attrs.id
   const kind = attrs.kind
-  const label = attrs.label
-  const deviceId = attrs.device
-  const deviceName = attrs.device_name
-  if (!id || !REF_ID_RE.test(id) || !kind || !VALID_KINDS.has(kind) || !label || !deviceId || !deviceName) {
+  const label = attrs.label ?? inline
+  const local = (kind === "file" || kind === "project") && attrs.encrypted !== "true" &&
+    attrs.device === undefined && attrs.device_name === undefined
+  const deviceId = local ? context.deviceId ?? "" : attrs.device
+  const deviceName = local ? context.deviceName ?? deviceId : attrs.device_name
+  if (!id || !REF_ID_RE.test(id) || !kind || !VALID_KINDS.has(kind) || !label || (!local && (!deviceId || !deviceName))) {
     return null
   }
   const base: Omit<MentionBase, "kind" | "key"> = {
@@ -556,14 +482,14 @@ function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; men
   let mention: ComposerMention
   switch (kind as MentionKind) {
     case "session": {
-      if (!attrs.session || !attrs.agent || !attrs.agent_name) return null
+      if (!attrs.session || !attrs.agent) return null
       mention = {
         ...base,
         kind: "session",
         key: "",
         sessionId: attrs.session,
         agent: attrs.agent,
-        agentName: attrs.agent_name,
+        agentName: attrs.agent_name || attrs.agent,
         ...(attrs.cwd ? { cwd: attrs.cwd } : {}),
       }
       break
@@ -574,8 +500,8 @@ function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; men
       break
     }
     case "agent": {
-      if (!attrs.agent || !attrs.agent_name) return null
-      mention = { ...base, kind: "agent", key: "", agentId: attrs.agent, agentName: attrs.agent_name }
+      if (!attrs.agent) return null
+      mention = { ...base, kind: "agent", key: "", agentId: attrs.agent, agentName: attrs.agent_name || attrs.agent }
       break
     }
     case "device": {
@@ -611,7 +537,7 @@ function buildMentionFromAttrs(attrs: Record<string, string>): { id: string; men
  */
 function parseBodyWithRefs(
   body: string,
-  refsById: ReadonlyMap<string, ComposerMention>
+  resolve: (id: string, label: string) => ComposerMention | undefined
 ): { segments: ComposerSegment[]; matchedCount: number } {
   const segments: ComposerSegment[] = []
   let matchedCount = 0
@@ -674,7 +600,7 @@ function parseBodyWithRefs(
         const closeParen = body.indexOf(")", j + 3)
         if (closeParen > j + 3) {
           const refId = body.slice(j + 3, closeParen)
-          const ref = refsById.get(refId)
+          const ref = resolve(refId, body.slice(i + 2, j).replace(/\\([\\\]])/g, "$1"))
           if (ref) {
             flushText(i)
             segments.push({ type: "mention", mention: ref })
@@ -696,10 +622,10 @@ function parseBodyWithRefs(
 
 /**
  * Deterministically parse a compiled `<aa-refs>` user prompt back into inline text & mention pills.
- * Returns `null` for plain text, legacy messages, or any structurally invalid block so ordinary user
+ * Returns `null` for plain text, pre-v1 messages, or any structurally invalid block so ordinary user
  * messages are never altered or hidden.
  */
-export function parseCompiledComposerPrompt(raw: string): ParsedCompiledPrompt | null {
+export function parseCompiledComposerPrompt(raw: string, context: MentionOrigin = {}): ParsedCompiledPrompt | null {
   if (!raw || !raw.includes(AA_REFS_CLOSE)) return null
   const trimmed = raw.replace(/\s+$/, "")
   if (!trimmed.endsWith(AA_REFS_CLOSE)) return null
@@ -716,8 +642,7 @@ export function parseCompiledComposerPrompt(raw: string): ParsedCompiledPrompt |
   if (!body.trim()) return null
 
   const refsInner = trimmed.slice(openIdx + openTag.length, closeIdx)
-  const refsById = new Map<string, ComposerMention>()
-  const mentions: ComposerMention[] = []
+  const refs = new Map<string, Record<string, string>>()
 
   for (const rawLine of refsInner.split(/\r?\n/)) {
     const line = rawLine.trim()
@@ -726,17 +651,28 @@ export function parseCompiledComposerPrompt(raw: string): ParsedCompiledPrompt |
     const match = REF_LINE_RE.exec(line)
     if (!match) return null
     const attrs = parseXmlAttributes(match[1]!)
-    if (!attrs) return null
-    const built = buildMentionFromAttrs(attrs)
-    if (!built || refsById.has(built.id)) return null
-    refsById.set(built.id, built.mention)
-    mentions.push(built.mention)
+    if (!attrs?.id || refs.has(attrs.id)) return null
+    refs.set(attrs.id, attrs)
   }
 
-  if (mentions.length === 0) return null
-
-  const { segments, matchedCount } = parseBodyWithRefs(body, refsById)
-  if (matchedCount === 0) return null
+  // Resolve labels only at actual inline anchors, never inside fenced examples.
+  const resolved = new Map<string, ComposerMention>()
+  const { segments, matchedCount } = parseBodyWithRefs(body, (id, label) => {
+    const attrs = refs.get(id)
+    if (!attrs) return
+    const mention = buildMentionFromAttrs(attrs, context, label)?.mention
+    if (mention && !resolved.has(id)) resolved.set(id, mention)
+    return mention
+  })
+  if (!matchedCount) return null
+  // Legacy declarations carry their own labels, even if an anchor was inside a code fence.
+  for (const [id, attrs] of refs) {
+    if (resolved.has(id)) continue
+    const legacy = buildMentionFromAttrs(attrs, context, "")
+    if (!legacy) return null
+    resolved.set(id, legacy.mention)
+  }
+  const mentions = Array.from(refs.keys(), (id) => resolved.get(id)!)
 
   return {
     segments,

@@ -133,6 +133,7 @@ export interface WorkbenchContextValue {
   confirmNormalModeFallback: (deviceId: string) => Promise<void>
   setOrchesEnabled: (enabled: boolean) => Promise<void>
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>
+  setOrchesCliInstalled: (id: string, installed: boolean) => void
   updateDeviceAppearance: (deviceId: string, patch: { name?: string; color?: string | null }) => Promise<void>
   resetBrowserVault: () => Promise<void>
 }

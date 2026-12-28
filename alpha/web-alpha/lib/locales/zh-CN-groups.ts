@@ -1,6 +1,13 @@
 import type { enGroups } from "./en-groups"
 
 export const zhCNGroups: Record<keyof typeof enGroups, string> = {
+  "group.cliRequired": "请先在这台设备上安装 Orches CLI，再加入群聊或接收群消息。",
+  "group.fromChat": "来自群聊 · {title}",
+  "group.ccLeader": "组长抄送",
+  "group.replyReminder": "提醒回复群聊",
+  "group.primary": "请你回复",
+  "group.newCount": "{count} 条未读",
+  "group.continue": "继续",
   "group.group": "群聊",
   "group.drill": "在侧边栏二级页面中显示群聊",
   "group.drillHint": "在侧边栏点「群聊」，查看全部群聊和成员。",

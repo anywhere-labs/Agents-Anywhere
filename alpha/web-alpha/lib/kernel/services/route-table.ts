@@ -68,6 +68,7 @@ export function synthesizeLocalDevice(input: {
 
 export function buildDeviceRouteTable(input: {
   readonly localDevice: DeviceRecord | null
+  readonly previousRoutes?: Readonly<Record<string, DeviceRouteEntry>>
   readonly hasLocalStatus: boolean
   readonly cloudDevices: readonly DeviceRecord[]
   readonly lanPeers: readonly LanPeerInfo[]
@@ -165,11 +166,39 @@ export function buildDeviceRouteTable(input: {
     }
   }
 
-  const sorted = sortWorkbenchDevices(merged, input.deviceOrder)
+  // Direct-only devices have no watch_devices snapshot. Retain the confirmed status
+  // across topology refreshes until disconnect. Cloud records always take precedence.
+  const sorted = sortWorkbenchDevices(merged, input.deviceOrder).map((device) => {
+    if (!device.is_local && !device.is_lan) return device
+    const previous = input.previousRoutes?.[device.id]?.device
+    if (!previous?.orches_cli_installed || device.presence !== "online") return device
+    if (device.is_local && input.cloudDevices.some((d) => d.id === device.id)) return device
+    return { ...device, orches_cli_installed: true }
+  })
   const routeTable: Record<string, DeviceRouteEntry> = {}
   for (const device of sorted) {
     const meta = routeKindById.get(device.id) ?? { kind: "cloud" as const, relayHostId: null }
     routeTable[device.id] = { device, routeKind: meta.kind, relayHostId: meta.relayHostId }
   }
   return { devices: sorted, routeTable }
+}
+
+/** Publish a successful install/uninstall to every projection before the next watch event. */
+export function patchCliStatus(
+  snapshot: {
+    devices: DeviceRecord[]
+    cloudDevices: DeviceRecord[]
+    routeTable: Record<string, DeviceRouteEntry>
+  },
+  deviceId: string,
+  installed: boolean,
+) {
+  const entry = snapshot.routeTable[deviceId]
+  if (!entry || entry.device.orches_cli_installed === installed) return
+  const device = { ...entry.device, orches_cli_installed: installed }
+  return {
+    cloudDevices: snapshot.cloudDevices.map((d) => d.id === deviceId ? { ...d, orches_cli_installed: installed } : d),
+    devices: snapshot.devices.map((d) => d.id === deviceId ? device : d),
+    routeTable: { ...snapshot.routeTable, [deviceId]: { ...entry, device } },
+  }
 }

@@ -5,6 +5,8 @@ import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { MentionPill, UserMessageContent } from "@/components/conversation/mention-pill"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
+import { titleFromMessage } from "@/lib/workbench/title"
+import { parseGroupPrompt } from "@/lib/workbench/group-prompt"
 import type { TimelineState } from "@/lib/timeline/store"
 import {
   compileComposerPrompt,
@@ -59,6 +61,7 @@ const ENCRYPTED_DEVICE_MENTION: ComposerMention = {
 function renderThreadMarkup(messages: TimelineState["messages"], overrides: Partial<ThreadEnv> = {}): string {
   const env: ThreadEnv = {
     me: "Me",
+    mentionOrigin: { deviceId: "mac", deviceName: "MacBook Pro" },
     approvals: "inline",
     reduceMotion: true,
     imageSrc: () => "",
@@ -175,4 +178,36 @@ describe("Sent & queued user message mention pills", () => {
     const plainHtml = renderToStaticMarkup(<UserMessageContent text="plain hello" />)
     expect(plainHtml).toBe("plain hello")
   })
+})
+
+describe("group delivery in a private thread", () => {
+  it("folds only the group envelope, keeping the complete original as text", () => {
+    const raw = '<aa-group room="rm_1" title="R&amp;D" as="@alice" role="leader_cc" delivery="dlv_1" seq="15" unread="3" after-seq="12" external="true">\n' +
+      "<script>hello</script>\n".repeat(24) + "</aa-group>"
+    const html = renderThreadMarkup([{
+      id: "group", role: "user", seq: 1, parts: [{ type: "text", text: raw }], done: true, created_at: "",
+    }])
+    expect(titleFromMessage(raw)).toBe("R&D")
+    expect(html).toContain('<details data-slot="group-prompt"')
+    expect(html).not.toContain("<details open")
+    expect(html).toContain("来自群聊 · R&amp;D")
+    expect(html).toContain("组长抄送")
+    expect(html).toContain("3 条未读")
+    expect(html).toContain("&lt;script&gt;hello&lt;/script&gt;")
+    expect(html).toContain("&lt;/aa-group&gt;")
+    expect(html).toContain('data-user-text-collapsed="false"')
+  })
+
+  it.each(["primary", "leader_cc", "nudge"])("accepts %s without optional fields", (role) => {
+    expect(parseGroupPrompt('<aa-group role="' + role + '" as="@bob" room="rm_1">Hi</aa-group>'))
+      .toMatchObject({ title: "rm_1", role })
+  })
+
+  it.each(['', 'role="other"', 'role="primary" seq="oops"', 'role="primary" role="nudge"', 'role="primary" broken'])(
+    "leaves invalid group markup intact (%s)", (attrs) => {
+      const text = '<aa-group room="rm_1" as="@a" ' + attrs + '>test</aa-group>'
+      expect(parseGroupPrompt(text)).toBeNull()
+      expect(renderToStaticMarkup(<UserMessageContent text={text} />)).toContain("&lt;aa-group")
+    }
+  )
 })

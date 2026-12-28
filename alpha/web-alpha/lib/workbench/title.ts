@@ -1,3 +1,4 @@
+import { parseGroupPrompt } from "@/lib/workbench/group-prompt"
 import { parseCompiledComposerPrompt } from "@/lib/workbench/composer-mentions"
 
 /**
@@ -7,7 +8,7 @@ import { parseCompiledComposerPrompt } from "@/lib/workbench/composer-mentions"
  * metadata never leaks into sidebar titles.
  */
 export function titleFromMessage(text: string, max = 40): string | undefined {
-  const normalized = parseCompiledComposerPrompt(text)?.displayText ?? text
+  const normalized = parseGroupPrompt(text)?.title ?? parseCompiledComposerPrompt(text)?.displayText ?? text
   const line = normalized
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, " ").trim())

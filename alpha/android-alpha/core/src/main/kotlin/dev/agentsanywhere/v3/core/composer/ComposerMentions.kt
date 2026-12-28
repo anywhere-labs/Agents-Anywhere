@@ -171,7 +171,6 @@ object ComposerMentions {
 
     private const val DRAFT_ENVELOPE_PREFIX = """{"__aaComposerDraft":1,"""
     private val ASCII_EMAIL_LOCAL_CHAR = Regex("[A-Za-z0-9._%+-]")
-    private val SAFE_SHELL_ARG = Regex("^[A-Za-z0-9._:/@-]+$")
     private val NO_SPACE_BEFORE = Regex("""^[\s,.;:!?)\]}>，。、；：！？）》】」』”’]""")
     private val NO_SPACE_AFTER = Regex("""[\s(\[<{，。、；：！？（《【「『“‘]$""")
     private val ASCII_ALNUM_END = Regex("[A-Za-z0-9`]$")
@@ -588,7 +587,7 @@ object ComposerMentions {
         return TokenEditorState(nextText, nextMentions, charPos.coerceIn(0, nextText.length))
     }
 
-    // ── Prompt Compiler & Parser (`<aa-refs>` v1, byte-for-byte aligned with `web-v3` & `ios-v3`) ──
+    // ── Prompt Compiler & Parser (`<aa-refs>` v2 + v1 compatibility, byte-for-byte aligned with `web-v3` & `ios-v3`) ──
 
     private val REF_ID_REGEX = Regex("^r[1-9][0-9]*$")
     private val REF_LINE_REGEX = Regex("^<ref\\s+([^>]+?)(?:\\s*/>|>([\\s\\S]*?)</ref>)$")
@@ -623,34 +622,9 @@ object ComposerMentions {
         }
 
         val trimmedBody = body.toString().trim()
-        val zh = context.locale != "en"
-        val comment = if (context.isOrchesAssistant) {
-            if (zh) {
-                "<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下精确标识访问 -->"
-            } else {
-                "<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->"
-            }
-        } else {
-            if (zh) {
-                "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
-            } else {
-                "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
-            }
-        }
-
+        val comment = "<!-- " + hint(uniqueEntries.map { it.second }, context) + " -->"
         val refLines = uniqueEntries.joinToString("\n") { (id, m) -> serializeRefElement(id, m, context) }
         return "$trimmedBody\n\n<aa-refs>\n$comment\n$refLines\n</aa-refs>"
-    }
-
-    private fun shellArg(value: String): String {
-        if (SAFE_SHELL_ARG.matches(value)) return value
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
-        return "\"$escaped\""
-    }
-
-    private fun shellPath(value: String): String {
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
-        return "\"$escaped\""
     }
 
     private fun escapeInlineLabel(label: String): String =
@@ -670,12 +644,6 @@ object ComposerMentions {
             .replace("\r", "&#13;")
             .replace("\n", "&#10;")
 
-    private fun escapeXmlText(value: String): String =
-        value
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-
     private fun unescapeXml(value: String): String =
         XML_ENTITY_REGEX.replace(value) { m ->
             when (m.value) {
@@ -690,70 +658,21 @@ object ComposerMentions {
             }
         }
 
-    private fun formatRefGuidance(mention: ComposerMention, context: CompilePromptContext): String {
+    private fun localPath(m: ComposerMention, ctx: CompilePromptContext): Boolean =
+        (m.kind == MentionKind.FILE || m.kind == MentionKind.PROJECT) && !m.deviceEncrypted &&
+            (m.deviceId.isEmpty() || m.deviceId == ctx.currentDeviceId)
+
+    private fun hint(refs: List<ComposerMention>, context: CompilePromptContext): String {
         val zh = context.locale != "en"
-        val sameDevice = !context.currentDeviceId.isNullOrBlank() && mention.deviceId == context.currentDeviceId
-        val devArg = shellArg(mention.deviceId)
-        val encryptedNote = if (zh) {
-            "端到端加密设备（云端 orches MCP 不可访问；仅在本机同设备或本机显式开启回环 MCP 时可用）"
-        } else {
-            "End-to-end encrypted device (excluded from cloud orches MCP; only accessible locally on that device)"
-        }
-
         if (context.isOrchesAssistant) {
-            if (mention.deviceEncrypted) return encryptedNote
-            return when (mention) {
-                is ComposerMention.Session -> "read_session / send_message (device_id=${mention.deviceId}, session_id=${mention.sessionId})"
-                is ComposerMention.Project -> "list_files / search_files / run_shell (device_id=${mention.deviceId}, cwd=${mention.cwd})"
-                is ComposerMention.Agent -> "create_session (device_id=${mention.deviceId}, agent=${mention.agentId})"
-                is ComposerMention.Device -> "list_projects / list_agents / list_sessions / run_shell (device_id=${mention.deviceId})"
-                is ComposerMention.File -> "${if (mention.isDir) "list_files" else "read_file"} (device_id=${mention.deviceId}, path=${mention.path})"
-            }
+            return if (zh) "引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问" else "Referenced resources: use your Agents Anywhere tools with these exact identifiers"
         }
-
-        return when (mention) {
-            is ComposerMention.Session -> {
-                if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-                val sidArg = shellArg(mention.sessionId)
-                "orches sessions read $devArg $sidArg --max-turns 6 | orches sessions send $devArg $sidArg - --delivery auto --wait"
-            }
-
-            is ComposerMention.Project -> {
-                if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-                val cwdArg = shellPath(mention.cwd)
-                if (sameDevice) {
-                    if (zh) {
-                        "当前设备可直接访问本地目录，或 orches files ls $devArg $cwdArg | orches exec $devArg -C $cwdArg -- <cmd>"
-                    } else {
-                        "Local on this device, or orches files ls $devArg $cwdArg | orches exec $devArg -C $cwdArg -- <cmd>"
-                    }
-                } else {
-                    "orches files ls $devArg $cwdArg | orches files search $devArg $cwdArg \"<query>\" | orches exec $devArg -C $cwdArg -- <cmd>"
-                }
-            }
-
-            is ComposerMention.Agent -> {
-                if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-                val agentArg = shellArg(mention.agentId)
-                "orches sessions create $devArg $agentArg -C \"<cwd>\" -p \"<prompt>\" --wait (or --prompt-file <file>)"
-            }
-
-            is ComposerMention.Device -> {
-                if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-                "orches projects $devArg | orches agents $devArg | orches sessions --device $devArg | orches exec $devArg -- <cmd>"
-            }
-
-            is ComposerMention.File -> {
-                if (mention.deviceEncrypted && !sameDevice) return encryptedNote
-                val fileArg = shellPath(mention.path)
-                val cmd = if (mention.isDir) "orches files ls $devArg $fileArg" else "orches files read $devArg $fileArg"
-                if (sameDevice) {
-                    if (zh) "当前设备可直接读取本地路径，或 $cmd" else "Local on this device, or $cmd"
-                } else {
-                    cmd
-                }
-            }
+        if (refs.all { localPath(it, context) }) {
+            return if (zh) "引用的本机资源，可直接访问本地路径" else "Referenced local resources on this device; access paths directly"
         }
+        val hint = if (zh) "引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同" else "Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate"
+        if (refs.none { it.deviceEncrypted && it.deviceId != context.currentDeviceId }) return hint
+        return hint + (if (zh) "；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问" else "; refs with encrypted=\"true\" are E2EE and only accessible locally on that device")
     }
 
     private fun serializeRefElement(
@@ -764,27 +683,24 @@ object ComposerMentions {
         val attrs = ArrayList<Pair<String, String>>(12)
         attrs.add("id" to refId)
         attrs.add("kind" to mention.kind.wire)
-        attrs.add("label" to mention.label)
-        attrs.add("device" to mention.deviceId)
-        attrs.add("device_name" to mention.deviceName)
-        if (!mention.deviceColor.isNullOrEmpty()) attrs.add("color" to mention.deviceColor!!)
+        if (!localPath(mention, context)) {
+            attrs.add("device" to mention.deviceId)
+            attrs.add("device_name" to mention.deviceName)
+        }
         if (mention.deviceEncrypted) attrs.add("encrypted" to "true")
 
         when (mention) {
             is ComposerMention.Session -> {
                 attrs.add("session" to mention.sessionId)
                 attrs.add("agent" to mention.agent)
-                attrs.add("agent_name" to mention.agentName)
                 if (!mention.cwd.isNullOrEmpty()) attrs.add("cwd" to mention.cwd)
             }
             is ComposerMention.Project -> attrs.add("cwd" to mention.cwd)
             is ComposerMention.Agent -> {
                 attrs.add("agent" to mention.agentId)
-                attrs.add("agent_name" to mention.agentName)
             }
             is ComposerMention.Device -> {
                 if (!mention.platform.isNullOrEmpty()) attrs.add("platform" to mention.platform)
-                if (!mention.presence.isNullOrEmpty()) attrs.add("presence" to mention.presence)
             }
             is ComposerMention.File -> {
                 attrs.add("path" to mention.path)
@@ -793,8 +709,7 @@ object ComposerMentions {
         }
 
         val attrStr = attrs.joinToString(" ") { (k, v) -> "$k=\"${escapeXmlAttr(v)}\"" }
-        val guidance = escapeXmlText(formatRefGuidance(mention, context))
-        return "<ref $attrStr>$guidance</ref>"
+        return "<ref $attrStr />"
     }
 
     private fun parseXmlAttributes(rawAttrs: String): Map<String, String>? {
@@ -802,6 +717,7 @@ object ComposerMentions {
         var cursor = 0
         for (m in XML_ATTR_REGEX.findAll(rawAttrs)) {
             if (rawAttrs.substring(cursor, m.range.first).isNotBlank()) return null
+            if (m.groupValues[1] in attrs || (cursor > 0 && cursor == m.range.first)) return null
             attrs[m.groupValues[1]] = unescapeXml(m.groupValues[2])
             cursor = m.range.last + 1
         }
@@ -809,13 +725,15 @@ object ComposerMentions {
         return attrs
     }
 
-    private fun buildMentionFromAttrs(attrs: Map<String, String>): Pair<String, ComposerMention>? {
+    private fun buildMentionFromAttrs(attrs: Map<String, String>, inline: String, origin: String?, name: String?): Pair<String, ComposerMention>? {
         val id = attrs["id"] ?: return null
         if (!REF_ID_REGEX.matches(id)) return null
         val kind = MentionKind.fromWire(attrs["kind"]) ?: return null
-        val label = attrs["label"]?.takeIf { it.isNotEmpty() } ?: return null
-        val deviceId = attrs["device"]?.takeIf { it.isNotEmpty() } ?: return null
-        val deviceName = attrs["device_name"]?.takeIf { it.isNotEmpty() } ?: return null
+        val label = (attrs["label"] ?: inline).takeIf { it.isNotEmpty() } ?: return null
+        val local = (kind == MentionKind.FILE || kind == MentionKind.PROJECT) &&
+            attrs["encrypted"] != "true" && "device" !in attrs && "device_name" !in attrs
+        val deviceId = if (local) origin.orEmpty() else attrs["device"]?.takeIf { it.isNotEmpty() } ?: return null
+        val deviceName = if (local) name ?: deviceId else attrs["device_name"]?.takeIf { it.isNotEmpty() } ?: return null
         val color = attrs["color"]?.takeIf { it.isNotEmpty() }
         val encrypted = attrs["encrypted"] == "true"
 
@@ -823,7 +741,7 @@ object ComposerMentions {
             MentionKind.SESSION -> {
                 val sessionId = attrs["session"]?.takeIf { it.isNotEmpty() } ?: return null
                 val agent = attrs["agent"]?.takeIf { it.isNotEmpty() } ?: return null
-                val agentName = attrs["agent_name"]?.takeIf { it.isNotEmpty() } ?: return null
+                val agentName = attrs["agent_name"] ?: attrs.getValue("agent")
                 val cwd = attrs["cwd"]?.takeIf { it.isNotEmpty() }
                 ComposerMention.Session(
                     key = "session:$deviceId:$sessionId",
@@ -852,7 +770,7 @@ object ComposerMentions {
             }
             MentionKind.AGENT -> {
                 val agentId = attrs["agent"]?.takeIf { it.isNotEmpty() } ?: return null
-                val agentName = attrs["agent_name"]?.takeIf { it.isNotEmpty() } ?: return null
+                val agentName = attrs["agent_name"] ?: attrs.getValue("agent")
                 ComposerMention.Agent(
                     key = "agent:$deviceId:$agentId",
                     label = label,
@@ -898,7 +816,7 @@ object ComposerMentions {
 
     private fun parseBodyWithRefs(
         body: String,
-        refsById: Map<String, ComposerMention>,
+        resolve: (String, String) -> ComposerMention?,
     ): Pair<List<ComposerSegment>, Int> {
         val segments = ArrayList<ComposerSegment>()
         var matchedCount = 0
@@ -963,7 +881,8 @@ object ComposerMentions {
                     val closeParen = body.indexOf(')', j + 3)
                     if (closeParen > j + 3) {
                         val refId = body.substring(j + 3, closeParen)
-                        val ref = refsById[refId]
+                        val label = body.substring(i + 2, j).replace("\\]", "]").replace("\\\\", "\\")
+                        val ref = resolve(refId, label)
                         if (ref != null) {
                             flushText(i)
                             segments.add(ComposerSegment.Mention(ref))
@@ -986,7 +905,7 @@ object ComposerMentions {
      * Deterministically parse a compiled `<aa-refs>` prompt back into inline text & mention pills.
      * Returns `null` for plain text, legacy messages, or any malformed block.
      */
-    fun parseCompiledComposerPrompt(raw: String): ParsedCompiledPrompt? {
+    fun parseCompiledComposerPrompt(raw: String, deviceId: String? = null, deviceName: String? = null): ParsedCompiledPrompt? {
         val closeTag = "</aa-refs>"
         if (raw.isEmpty() || !raw.contains(closeTag)) return null
         val trimmed = raw.trimEnd()
@@ -1003,8 +922,7 @@ object ComposerMentions {
         if (body.isBlank()) return null
 
         val refsInner = trimmed.substring(openIdx + openTag.length, closeIdx)
-        val refsById = LinkedHashMap<String, ComposerMention>()
-        val mentions = ArrayList<ComposerMention>()
+        val refs = linkedMapOf<String, Map<String, String>>()
 
         for (rawLine in refsInner.split('\n')) {
             val line = rawLine.trim()
@@ -1012,16 +930,20 @@ object ComposerMentions {
             if (line.startsWith("<!--") && line.endsWith("-->")) continue
             val m = REF_LINE_REGEX.matchEntire(line) ?: return null
             val attrs = parseXmlAttributes(m.groupValues[1]) ?: return null
-            val (id, mention) = buildMentionFromAttrs(attrs) ?: return null
-            if (refsById.containsKey(id)) return null
-            refsById[id] = mention
-            mentions.add(mention)
+            val id = attrs["id"] ?: return null
+            if (refs.put(id, attrs) != null) return null
         }
 
-        if (mentions.isEmpty()) return null
-        val (segments, matchedCount) = parseBodyWithRefs(body, refsById)
+        val resolved = mutableMapOf<String, ComposerMention>()
+        val (segments, matchedCount) = parseBodyWithRefs(body) { id, label ->
+            refs[id]?.let { buildMentionFromAttrs(it, label, deviceId, deviceName)?.second }
+                ?.also { resolved.putIfAbsent(id, it) }
+        }
         if (matchedCount == 0) return null
-
+        for ((id, attrs) in refs) {
+            if (id !in resolved) resolved[id] = buildMentionFromAttrs(attrs, "", deviceId, deviceName)?.second ?: return null
+        }
+        val mentions = refs.keys.map { resolved.getValue(it) }
         return ParsedCompiledPrompt(
             segments = segments,
             mentions = mentions,

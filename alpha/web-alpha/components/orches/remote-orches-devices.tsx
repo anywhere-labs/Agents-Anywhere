@@ -4,7 +4,7 @@
 // Works uniformly across Desktop (other devices), Web, and Mobile Embed (`aa.native/3`)
 // over `tunnelManager` (Cloud + LAN direct + 1-hop LAN relay), strictly excluding shared devices.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import {
   DownloadIcon,
@@ -132,6 +132,7 @@ export function useRemoteOrchesDevices({
   )
   const tunnelManager = useHostTunnelManager()
   const optionalWorkbench = useOptionalWorkbench()
+  const setInstalled = optionalWorkbench?.setOrchesCliInstalled
   const deviceTrusts = optionalWorkbench?.deviceTrusts
   const workbenchIsLocalDevice = optionalWorkbench?.isLocalDevice
 
@@ -171,7 +172,7 @@ export function useRemoteOrchesDevices({
   const deviceSeqRef = useRef<Record<string, number>>({})
   const lastProbeSigRef = useRef<Record<string, string>>({})
   const statesRef = useRef(states)
-  statesRef.current = states
+  useLayoutEffect(() => { statesRef.current = states }, [states])
 
   const bumpDeviceSeq = useCallback((id: string): number => {
     const next = ++opSeqRef.current
@@ -252,6 +253,14 @@ export function useRemoteOrchesDevices({
     [bumpDeviceSeq, enabled, isDevicePaired, tunnelManager]
   )
 
+  // A removed device must not leave stale install actions visible when it is added again.
+  if (enabled) {
+    const ids = new Set(remoteDevices.map((d) => d.id))
+    if (Object.keys(states).some((id) => !ids.has(id))) {
+      setStates(Object.fromEntries(Object.entries(states).filter(([id]) => ids.has(id))))
+    }
+  }
+
   // Automatically probe whenever the set of devices, presence, or trust state changes.
   useEffect(() => {
     if (!enabled) return
@@ -263,19 +272,6 @@ export function useRemoteOrchesDevices({
         bumpDeviceSeq(key)
       }
     }
-    setStates((prev) => {
-      let pruned = false
-      const next: Record<string, RemoteOrchesDeviceState> = {}
-      for (const [id, st] of Object.entries(prev)) {
-        if (activeIds.has(id)) {
-          next[id] = st
-        } else {
-          pruned = true
-        }
-      }
-      return pruned ? next : prev
-    })
-
     for (const dev of remoteDevices) {
       const paired = isDevicePaired(dev.id)
       const sig = `${Boolean(tunnelManager)}:${dev.presence}:${dev.mode_hint}:${paired}:${Boolean(isLanDevice(dev))}`
@@ -330,6 +326,7 @@ export function useRemoteOrchesDevices({
           const cliRes = await tunnelManager.installOrchesCli(device)
           if (!aliveRef.current || deviceSeqRef.current[id] !== seq) return false
           latestStatus = cliRes.status
+          if (cliRes.ok) setInstalled?.(id, cliRes.status.cli_installed)
           setStates((prev) => ({
             ...prev,
             [id]: {
@@ -411,7 +408,7 @@ export function useRemoteOrchesDevices({
         return false
       }
     },
-    [bumpDeviceSeq, t, tunnelManager]
+    [bumpDeviceSeq, t, tunnelManager, setInstalled]
   )
 
   const syncSkillsDevice = useCallback(
@@ -502,6 +499,7 @@ export function useRemoteOrchesDevices({
           ...prev,
           [id]: { kind: "ready", status: res.status, busy: null, actionError: null },
         }))
+        setInstalled?.(id, res.status.cli_installed)
         toast.success(t("orches.remoteUninstallSuccess", { device: device.name || device.id }))
         return true
       } catch (err) {
@@ -520,7 +518,7 @@ export function useRemoteOrchesDevices({
         return false
       }
     },
-    [bumpDeviceSeq, t, tunnelManager]
+    [bumpDeviceSeq, t, tunnelManager, setInstalled]
   )
 
   const installableDevices = useMemo(
@@ -613,11 +611,7 @@ export function RemoteOrchesDevicesSection({
     return dev
   }, [confirmUninstallDeviceId, remote.remoteDevices, remote.states])
 
-  useEffect(() => {
-    if (confirmUninstallDeviceId && !confirmUninstallDevice) {
-      setConfirmUninstallDeviceId(null)
-    }
-  }, [confirmUninstallDevice, confirmUninstallDeviceId])
+  if (confirmUninstallDeviceId && !confirmUninstallDevice) setConfirmUninstallDeviceId(null)
 
   const confirmingState = confirmUninstallDevice
     ? remote.states[confirmUninstallDevice.id]

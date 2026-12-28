@@ -601,6 +601,7 @@ export interface DesktopBridge {
     onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void
   }
   readonly cli?: {
+    onChanged?(listener: (event: { deviceId: string; installed: boolean }) => void): () => void
     getStatus(): Promise<DesktopCliStatus>
     install(): Promise<DesktopCliInstallResult>
     uninstall(): Promise<DesktopCliInstallResult>

@@ -89,7 +89,7 @@ const VISIBILITY_PROJECTS_REFRESH_COOLDOWN_MS = 60_000
 const HEALTHY_WATCH_RESET_MS = 10_000
 
 export function WorkbenchProvider({ children }: { children: ReactNode }) {
-  const { isDesktop: desktopMode } = useHostEnv()
+  const { isDesktop: desktopMode, desktopBridge } = useHostEnv()
   const { stores, servicesReady, getServices, awaitServices } = useWorkbenchDomains({
     onScopeCleanup: () => threadMemory.reset(),
   })
@@ -163,6 +163,19 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     (deviceId: string) => Boolean(stores.topology.getSnapshot().localDevice?.id === deviceId),
     [stores],
   )
+
+  const setOrchesCliInstalled = useCallback((id: string, installed: boolean) => {
+    if (stores.connection.getSnapshot().tunnelManager !== tunnelManager) return
+    getServices()?.topology.setOrchesCliInstalled(id, installed)
+  }, [stores, getServices, tunnelManager])
+
+  // The renderer owns the authenticated Device tunnel. Never wait for it in the installer IPC.
+  useEffect(() => desktopBridge?.cli?.onChanged?.(({ deviceId, installed }) => {
+    const device = stores.topology.getSnapshot().devices.find((d) => d.id === deviceId && d.is_local)
+    if (!device) return
+    setOrchesCliInstalled(deviceId, installed)
+    void tunnelManager?.getOrchesSetupStatus(device).catch(() => undefined)
+  }), [desktopBridge, stores, tunnelManager, setOrchesCliInstalled])
 
   const refreshDesktopState = useCallback(async () => {
     const svcs = await awaitServices()
@@ -1667,6 +1680,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       confirmNormalModeFallback,
       setOrchesEnabled,
       updatePreferences,
+      setOrchesCliInstalled,
       updateDeviceAppearance,
       resetBrowserVault,
     }),
@@ -1729,6 +1743,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       confirmNormalModeFallback,
       setOrchesEnabled,
       updatePreferences,
+      setOrchesCliInstalled,
       updateDeviceAppearance,
       resetBrowserVault,
     ],

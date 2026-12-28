@@ -147,6 +147,7 @@ const IPC = {
   factoryResetExecute: "aa:factory-reset:execute",
   factoryResetProgressEvent: "aa:factory-reset:progress-event",
 
+  cliChanged: "aa:cli:changed",
   cliGetStatus: "aa:cli:get-status",
   cliInstall: "aa:cli:install",
   cliUninstall: "aa:cli:uninstall",
@@ -331,6 +332,8 @@ const bridge: DesktopBridge = {
       subscribe<FactoryResetProgressEvent>(IPC.factoryResetProgressEvent, listener),
   }),
   cli: Object.freeze({
+    onChanged: (listener: (event: { deviceId: string; installed: boolean }) => void) =>
+      subscribe<{ deviceId: string; installed: boolean }>(IPC.cliChanged, listener),
     getStatus: () => invoke<DesktopCliStatus>(IPC.cliGetStatus),
     install: () => invoke<DesktopCliInstallResult>(IPC.cliInstall),
     uninstall: () => invoke<DesktopCliInstallResult>(IPC.cliUninstall),

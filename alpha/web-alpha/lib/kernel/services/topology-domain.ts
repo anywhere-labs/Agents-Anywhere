@@ -9,17 +9,13 @@
 import { Context, Service } from "cordis"
 
 import type { LanRelayedPeerInfo } from "@/lib/mesh/device-tunnel"
-import type {
-  DesktopBridge,
-  DesktopLocalConnection,
-  DesktopStateSnapshot,
-  LanPeerInfo,
-} from "@/lib/platform/desktop"
+import type { DesktopBridge, DesktopLocalConnection, DesktopStateSnapshot, LanPeerInfo } from "@/lib/platform/desktop"
 import { emitNetworkWake } from "@/lib/platform/network-wake"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { ObservableStore, type ReadonlyObservableStore } from "@/lib/kernel/store"
 import {
   buildDeviceRouteTable,
+  patchCliStatus,
   desktopStateEqual,
   synthesizeLocalDevice,
   type DeviceRouteEntry,
@@ -180,6 +176,7 @@ export class TopologyDomainService extends Service {
       mountTimestamp: this._mountTimestamp,
     })
     const { devices, routeTable } = buildDeviceRouteTable({
+      previousRoutes: prev.routeTable,
       localDevice,
       hasLocalStatus: Boolean(desktopState?.status),
       cloudDevices,
@@ -309,6 +306,11 @@ export class TopologyDomainService extends Service {
 
   clearCloudTopology(devicesLoaded: boolean): void {
     this._recomputeTopology({ cloudDevices: [], cloudRelayedPeersByHost: {}, devicesLoaded })
+  }
+
+  setOrchesCliInstalled(deviceId: string, installed: boolean): void {
+    const patch = patchCliStatus(this.getSnapshot(), deviceId, installed)
+    if (patch) this._store.patch(patch)
   }
 
   patchOptimisticAppearance(deviceId: string, patch: { name?: string; color?: string | null }): void {
