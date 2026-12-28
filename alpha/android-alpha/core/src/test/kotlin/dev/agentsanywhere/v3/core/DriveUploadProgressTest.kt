@@ -11,19 +11,23 @@ import dev.agentsanywhere.v3.core.mesh.DriveTransferSourceKind
 import dev.agentsanywhere.v3.core.mesh.DriveUploadAbortReason
 import dev.agentsanywhere.v3.core.mesh.DriveUploadProtocol
 import dev.agentsanywhere.v3.core.mesh.ThrottledDriveProgressReporter
+import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.FakeClockService
 import dev.agentsanywhere.v3.core.services.HttpResponse
 import dev.agentsanywhere.v3.core.services.MockHttpService
 import dev.agentsanywhere.v3.core.services.OkHttpService
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,10 +35,8 @@ import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
 import java.net.InetSocketAddress
 import java.net.URLDecoder
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -129,268 +131,246 @@ class DriveUploadProgressTest {
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun throttledProgressReporterEnforcesOneSecondIntervalInFlightDedupErrorIsolationAndStop() = runBlocking {
+    fun throttledProgressReporterEnforcesOneSecondIntervalInFlightDedupErrorIsolationAndStop() = runTest {
         val fakeClock = FakeClockService(initialNowMs = 10_000L, initialMonotonicMs = 10_000L)
         fun setClockMs(targetMs: Long) {
             fakeClock.advanceBy(targetMs - fakeClock.monotonicMs())
         }
-        val received = Collections.synchronizedList(mutableListOf<DriveProgressReportPayload>())
-        val errors = Collections.synchronizedList(mutableListOf<Throwable>())
+        val received = mutableListOf<DriveProgressReportPayload>()
+        val errors = mutableListOf<Throwable>()
         val gate = CompletableDeferred<Unit>()
-        val firstStarted = CompletableDeferred<Unit>()
-        val secondDone = CompletableDeferred<Unit>()
-        val thirdDone = CompletableDeferred<Unit>()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val reporter = ThrottledDriveProgressReporter(
+            totalBytes = 5_000_000L,
+            scope = this,
+            clock = fakeClock,
+            intervalMs = 1000L,
+            onError = { errors.add(it) },
+            send = { payload ->
+                received.add(payload)
+                when (received.size) {
+                    1 -> gate.await()
+                    2 -> error("control plane transient 502")
+                }
+            },
+        )
 
-        try {
-            var callIndex = 0
-            val reporter = ThrottledDriveProgressReporter(
-                totalBytes = 5_000_000L,
-                scope = scope,
-                clock = fakeClock,
-                intervalMs = 1000L,
-                onError = { errors.add(it) },
-                send = { payload ->
-                    val idx = ++callIndex
-                    received.add(payload)
-                    when (idx) {
-                        1 -> {
-                            firstStarted.complete(Unit)
-                            gate.await()
-                        }
-                        2 -> {
-                            secondDone.complete(Unit)
-                            error("control plane transient 502")
-                        }
-                        3 -> {
-                            thirdDone.complete(Unit)
-                        }
-                    }
-                },
-            )
+        // Drain queued sends before each assertion, including the negative checks.
+        setClockMs(10_400L)
+        reporter.report(200_000L)
+        setClockMs(10_999L)
+        reporter.report(400_000L)
+        runCurrent()
+        assertEquals(0, received.size)
 
-            // Under 1000ms: throttled
-            setClockMs(10_400L)
-            reporter.report(200_000L)
-            setClockMs(10_999L)
-            reporter.report(400_000L)
-            assertEquals(0, received.size)
+        setClockMs(11_000L)
+        reporter.report(500_000L)
+        runCurrent()
+        assertEquals(1, received.size)
+        assertEquals("uploading", received[0].phase)
+        assertEquals(500_000L, received[0].transferredBytes)
+        assertEquals(5_000_000L, received[0].totalBytes)
+        assertEquals(500_000L, received[0].bytesPerSecond)
 
-            // At 1000ms: first request fires with 500_000 B/s
-            setClockMs(11_000L)
-            reporter.report(500_000L)
-            firstStarted.await()
-            assertEquals(1, received.size)
-            assertEquals("uploading", received[0].phase)
-            assertEquals(500_000L, received[0].transferredBytes)
-            assertEquals(5_000_000L, received[0].totalBytes)
-            assertEquals(500_000L, received[0].bytesPerSecond)
+        // The first send stays in flight across two otherwise eligible ticks.
+        setClockMs(12_000L)
+        reporter.report(1_000_000L)
+        setClockMs(13_000L)
+        reporter.report(1_500_000L)
+        runCurrent()
+        assertEquals(1, received.size)
 
-            // While request #1 is STILL in flight, ticks at 12_000ms and 13_000ms must be skipped!
-            setClockMs(12_000L)
-            reporter.report(1_000_000L)
-            setClockMs(13_000L)
-            reporter.report(1_500_000L)
-            assertEquals(1, received.size)
+        gate.complete(Unit)
+        runCurrent() // Let the first send's finally clear inFlight.
+        setClockMs(14_000L)
+        reporter.report(2_000_000L)
+        runCurrent()
+        assertEquals(2, received.size)
+        assertEquals("control plane transient 502", errors.single().message)
 
-            // Release request #1 -> allow inFlight flag to clear
-            gate.complete(Unit)
-            delay(40)
+        // After the error, the next send still succeeds.
+        setClockMs(15_000L)
+        reporter.report(3_000_000L, DriveTransferProgressPhase.COMPLETING)
+        runCurrent()
+        assertEquals(3, received.size)
+        assertEquals("completing", received[2].phase)
+        assertEquals(3_000_000L, received[2].transferredBytes)
 
-            // Next tick at 14_000ms fires request #2, which throws -> silently routed to onError, does NOT crash
-            setClockMs(14_000L)
-            reporter.report(2_000_000L)
-            secondDone.await()
-            delay(40)
-            assertEquals(2, received.size)
-            assertEquals(1, errors.size)
+        reporter.stop()
+        setClockMs(20_000L)
+        reporter.report(5_000_000L)
+        reporter.flush()
+        runCurrent()
+        assertEquals(3, received.size)
+        assertEquals(1, errors.size)
+    }
 
-            // After error, request #3 still succeeds
-            setClockMs(15_000L)
-            reporter.report(3_000_000L, DriveTransferProgressPhase.COMPLETING)
-            thirdDone.await()
-            delay(40)
-            assertEquals(3, received.size)
-            assertEquals("completing", received[2].phase)
-            assertEquals(3_000_000L, received[2].transferredBytes)
+    private data class RecordedReq(val method: String, val path: String, val body: String?, val status: Int)
 
-            // After stop(), no further requests may be sent
-            reporter.stop()
-            setClockMs(20_000L)
-            reporter.report(5_000_000L)
-            reporter.flush()
-            delay(40)
-            assertEquals(3, received.size)
-        } finally {
-            scope.cancel()
+    private class UploadControl(private val id: String, private val putUrl: String) : DriveControlHttpTransport {
+        val calls = CopyOnWriteArrayList<RecordedReq>()
+
+        override suspend fun proxyAuthenticatedHttp(
+            method: String,
+            relativePath: String,
+            headers: Map<String, String>,
+            body: ByteArray?,
+        ): ProxiedHttpResponse {
+            // Like a real HTTP call, cleanup must still be able to run after the caller was cancelled.
+            currentCoroutineContext().ensureActive()
+            fun respond(status: Int, json: String) = ProxiedHttpResponse(status, emptyMap(), json.toByteArray())
+            val response = when {
+                method == "POST" && relativePath == "/drive/uploads" -> respond(
+                    201,
+                    """{"file":{"id":"$id"},"upload":{"url":"$putUrl","headers":{"Content-Type":"application/octet-stream"}}}""",
+                )
+                method == "POST" && relativePath == "/drive/uploads/$id/progress" ->
+                    respond(503, """{"detail":"temporarily unavailable"}""")
+                method == "POST" && relativePath == "/drive/files/$id/complete" ->
+                    respond(200, """{"id":"$id","status":"ready"}""")
+                method == "DELETE" -> respond(200, """{"ok":true}""")
+                else -> respond(404, "{}")
+            }
+            calls.add(RecordedReq(method, relativePath, body?.toString(Charsets.UTF_8), response.status))
+            return response
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun uploadToDriveFolderStreamsProgressHandlesProgressFailureAndCleansUpOnFailureAndCancel() = runBlocking {
-        // Real loopback HTTP server simulating presigned S3 PUT targets
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val stallStarted = CountDownLatch(1)
-        val stallRelease = CountDownLatch(1)
-        server.createContext("/put-ok") { ex ->
-            ex.requestBody.readBytes()
-            ex.responseHeaders.add("ETag", "\"etag-mobile-1\"")
-            ex.sendResponseHeaders(200, -1)
-            ex.close()
-        }
-        server.createContext("/put-500") { ex ->
-            ex.requestBody.readBytes()
-            ex.sendResponseHeaders(500, -1)
-            ex.close()
-        }
-        server.createContext("/put-stall") { ex ->
-            stallStarted.countDown()
-            // Hold open until test cancels or releases
-            runCatching {
-                ex.requestBody.read()
-                stallRelease.await(5, TimeUnit.SECONDS)
-            }
-            runCatching { ex.close() }
-        }
-        server.start()
-
+    fun uploadToDriveFolderReportsProgressBeforePutReturnsAndCompletesAfter503() = runTest {
+        val control = UploadControl("drv_ok_1", "https://storage.test/put-ok")
+        val clock = FakeClockService()
+        val uploadScope = Scope.root("upload-test", dispatcher = StandardTestDispatcher(testScheduler))
+        val putResponse = CompletableDeferred<HttpResponse>()
+        val http = MockHttpService { putResponse.await() }
         try {
-            val baseUrl = "http://127.0.0.1:${server.address.port}"
-            val fakeNow = AtomicLong(1_000L)
-
-            // ── Case 1: Happy path with /progress returning HTTP 503 (must NOT break PUT or /complete) ──
-            data class RecordedReq(val method: String, val path: String, val body: String?)
-            val calls1 = Collections.synchronizedList(mutableListOf<RecordedReq>())
-            val transport1 = DriveControlHttpTransport { method, path, _, body ->
-                val text = body?.toString(Charsets.UTF_8)
-                calls1.add(RecordedReq(method, path, text))
-                when {
-                    method == "POST" && path == "/drive/uploads" -> ProxiedHttpResponse(
-                        status = 201,
-                        headers = emptyMap(),
-                        body = """{"file":{"id":"drv_ok_1"},"upload":{"url":"$baseUrl/put-ok","headers":{"Content-Type":"application/octet-stream"}}}"""
-                            .toByteArray(Charsets.UTF_8),
-                    )
-                    method == "POST" && path == "/drive/uploads/drv_ok_1/progress" -> ProxiedHttpResponse(
-                        status = 503,
-                        headers = emptyMap(),
-                        body = """{"detail":"temporary unavailable"}""".toByteArray(Charsets.UTF_8),
-                    )
-                    method == "POST" && path == "/drive/files/drv_ok_1/complete" -> ProxiedHttpResponse(
-                        status = 200,
-                        headers = emptyMap(),
-                        body = """{"id":"drv_ok_1","status":"ready"}""".toByteArray(Charsets.UTF_8),
-                    )
-                    else -> ProxiedHttpResponse(200, emptyMap(), ByteArray(0))
-                }
-            }
-
-            val tickingClock = object : dev.agentsanywhere.v3.core.services.ClockService {
-                override fun nowMs(): Long = fakeNow.addAndGet(60L)
-                override fun monotonicMs(): Long = fakeNow.get()
-                override suspend fun sleep(ms: Long, scope: dev.agentsanywhere.v3.core.scope.Scope?) = Unit
-            }
-            val uploadScope = dev.agentsanywhere.v3.core.scope.Scope.root("upload-test", dispatcher = Dispatchers.IO)
-            val svc1 = AttachmentTransferService(
-                controlHttp = transport1,
+            val service = AttachmentTransferService(
+                controlHttp = control,
                 tunnels = null,
-                httpService = MockHttpService { req ->
-                    assertEquals("PUT", req.method)
-                    HttpResponse(status = 200, headers = mapOf("ETag" to "\"etag-mobile-1\""))
-                },
-                clock = tickingClock,
+                httpService = http,
+                clock = clock,
                 ownerScope = uploadScope,
-                progressIntervalMs = 50L,
                 chunkSizeBytes = 8 * 1024,
             )
-            val fileId = svc1.uploadToDriveFolder(
-                filename = "demo.bin",
-                mimeType = "application/octet-stream",
-                data = ByteArray(32 * 1024) { 0x42 },
-                folder = "/Mobile",
-            )
-            assertEquals("drv_ok_1", fileId)
-            delay(50)
+            val upload = async {
+                service.uploadToDriveFolder(
+                    filename = "demo.bin",
+                    mimeType = "application/octet-stream",
+                    data = ByteArray(32 * 1024) { 0x42 },
+                    folder = "/Mobile",
+                    onUploadProgress = { sent, _ -> if (sent == 8 * 1024L) clock.advanceBy(1_000L) },
+                )
+            }
 
-            val initReq = calls1.first { it.path == "/drive/uploads" }
+            // PUT must stay open while the reporter runs. Returning now would let stop() cancel it.
+            runCurrent()
+            assertEquals("PUT", http.recordedRequests.single().method)
+            assertFalse(upload.isCompleted)
+            val initReq = control.calls.first()
+            assertEquals("/drive/uploads", initReq.path)
             val initJson = Json.parseToJsonElement(assertNotNull(initReq.body)).jsonObject
             assertEquals("transfer", initJson["purpose"]?.jsonPrimitive?.content)
             assertEquals("mobile", initJson["source_kind"]?.jsonPrimitive?.content)
             assertEquals("demo.bin", initJson["filename"]?.jsonPrimitive?.content)
-            assertTrue(calls1.any { it.path == "/drive/uploads/drv_ok_1/progress" }, "Should have reported progress during PUT")
-            val progressReq = calls1.first { it.path == "/drive/uploads/drv_ok_1/progress" }
-            val progressJson = Json.parseToJsonElement(assertNotNull(progressReq.body)).jsonObject
-            assertEquals("uploading", progressJson["phase"]?.jsonPrimitive?.content)
-            assertEquals(32 * 1024L, progressJson["total_bytes"]?.jsonPrimitive?.long)
-            assertTrue(calls1.any { it.path == "/drive/files/drv_ok_1/complete" })
-            assertFalse(calls1.any { it.method == "DELETE" })
 
-            // ── Case 2: S3 PUT returns HTTP 500 -> DELETE /drive/files/{id}?reason=failed&error=... ──
-            val calls2 = Collections.synchronizedList(mutableListOf<RecordedReq>())
-            val transport2 = DriveControlHttpTransport { method, path, _, body ->
-                calls2.add(RecordedReq(method, path, body?.toString(Charsets.UTF_8)))
-                if (method == "POST" && path == "/drive/uploads") {
-                    ProxiedHttpResponse(
-                        201,
-                        emptyMap(),
-                        """{"file":{"id":"drv_fail_2"},"upload":{"url":"$baseUrl/put-500","headers":{}}}""".toByteArray(),
-                    )
-                } else {
-                    ProxiedHttpResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
-                }
-            }
-            val svc2 = AttachmentTransferService(
-                controlHttp = transport2,
+            val progress = assertNotNull(
+                control.calls.singleOrNull { it.path == "/drive/uploads/drv_ok_1/progress" },
+                "Expected one progress report while PUT was pending, got ${control.calls.map { it.path }}",
+            )
+            assertEquals("POST", progress.method)
+            assertEquals(503, progress.status)
+            val progressJson = Json.parseToJsonElement(assertNotNull(progress.body)).jsonObject
+            assertEquals("uploading", progressJson["phase"]?.jsonPrimitive?.content)
+            assertEquals(8 * 1024L, progressJson["transferred_bytes"]?.jsonPrimitive?.long)
+            assertEquals(32 * 1024L, progressJson["total_bytes"]?.jsonPrimitive?.long)
+            assertFalse(control.calls.any { it.path.endsWith("/complete") })
+
+            putResponse.complete(HttpResponse(status = 200, headers = mapOf("ETag" to "\"etag-mobile-1\"")))
+            assertEquals("drv_ok_1", upload.await())
+            val complete = control.calls.single { it.path == "/drive/files/drv_ok_1/complete" }
+            assertEquals("POST", complete.method)
+            val completeJson = Json.parseToJsonElement(assertNotNull(complete.body)).jsonObject
+            assertEquals("\"etag-mobile-1\"", completeJson["etag"]?.jsonPrimitive?.content)
+            assertFalse(control.calls.any { it.method == "DELETE" })
+            assertEquals(0, uploadScope.abortListenerCountForTest)
+        } finally {
+            putResponse.cancel()
+            uploadScope.dispose()
+        }
+    }
+
+    @Test
+    fun failedPutDeletesReservationWithFailureReasonWithoutCompleting() = runTest {
+        val control = UploadControl("drv_fail_2", "https://storage.test/put-500")
+        val uploadScope = Scope.root("failed-upload", dispatcher = StandardTestDispatcher(testScheduler))
+        try {
+            val service = AttachmentTransferService(
+                controlHttp = control,
                 tunnels = null,
                 httpService = MockHttpService { HttpResponse(status = 500) },
-                clock = FakeClockService(initialNowMs = 1_000L),
+                clock = FakeClockService(),
                 ownerScope = uploadScope,
             )
-            assertFailsWith<ControlHttpException> {
-                svc2.uploadToDriveFolder("bad.bin", null, ByteArray(16 * 1024), "/")
+            val failure = assertFailsWith<ControlHttpException> {
+                service.uploadToDriveFolder("bad.bin", null, ByteArray(16 * 1024), "/")
             }
-            val delFailed = calls2.firstOrNull { it.method == "DELETE" }
-            assertNotNull(delFailed, "Failed PUT must trigger DELETE cleanup")
-            assertTrue(delFailed.path.startsWith("/drive/files/drv_fail_2?reason=failed&error="), "Got ${delFailed.path}")
-            assertFalse(calls2.any { it.path.endsWith("/complete") })
+            assertEquals(500, failure.statusCode)
+            assertEquals("presigned_put_failed", failure.errorCode)
+            val delete = control.calls.single { it.method == "DELETE" }
+            assertTrue(delete.path.startsWith("/drive/files/drv_fail_2?reason=failed&error="), "Got ${delete.path}")
+            assertEquals(failure.message, URLDecoder.decode(delete.path.substringAfter("&error="), Charsets.UTF_8.name()))
+            assertFalse(control.calls.any { it.path.endsWith("/complete") })
+            assertEquals(0, uploadScope.abortListenerCountForTest)
+        } finally {
+            uploadScope.dispose()
+        }
+    }
 
-            // ── Case 3: Coroutine cancelled mid-PUT -> DELETE /drive/files/{id}?reason=cancelled ──
-            val calls3 = Collections.synchronizedList(mutableListOf<RecordedReq>())
-            val transport3 = DriveControlHttpTransport { method, path, _, body ->
-                calls3.add(RecordedReq(method, path, body?.toString(Charsets.UTF_8)))
-                if (method == "POST" && path == "/drive/uploads") {
-                    ProxiedHttpResponse(
-                        201,
-                        emptyMap(),
-                        """{"file":{"id":"drv_cancel_3"},"upload":{"url":"$baseUrl/put-stall","headers":{}}}""".toByteArray(),
-                    )
-                } else {
-                    ProxiedHttpResponse(200, emptyMap(), """{"ok":true}""".toByteArray())
+    @Test
+    fun cancellingInFlightPutDeletesReservationWithoutCompleting() = runBlocking {
+        // Keep the real OkHttp cancellation path, with the server holding the response until teardown.
+        val stallStarted = CompletableDeferred<String>()
+        val stallRelease = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val client = OkHttpClient()
+        val uploadScope = Scope.root("cancel-upload")
+        try {
+            server.createContext("/put-stall") { exchange ->
+                exchange.use {
+                    it.requestBody.readBytes()
+                    stallStarted.complete(it.requestMethod)
+                    stallRelease.await()
                 }
             }
-            val svc3 = AttachmentTransferService(
-                controlHttp = transport3,
+            server.start()
+            val control = UploadControl("drv_cancel_3", "http://127.0.0.1:${server.address.port}/put-stall")
+            val service = AttachmentTransferService(
+                controlHttp = control,
                 tunnels = null,
-                httpService = OkHttpService(OkHttpClient()),
-                clock = FakeClockService(initialNowMs = 1_000L),
+                httpService = OkHttpService(client),
+                clock = FakeClockService(),
                 ownerScope = uploadScope,
             )
-            val job = launch(Dispatchers.IO) {
-                svc3.uploadToDriveFolder("cancel.bin", null, ByteArray(16 * 1024), "/")
+            val job = launch {
+                service.uploadToDriveFolder("cancel.bin", null, ByteArray(16 * 1024), "/")
             }
-            assertTrue(stallStarted.await(3, TimeUnit.SECONDS), "Stalled PUT should start promptly")
-            job.cancel(CancellationException("user aborted"))
-            job.join()
-            stallRelease.countDown()
-
-            val delCancelled = calls3.firstOrNull { it.method == "DELETE" }
-            assertNotNull(delCancelled, "Cancelled PUT must trigger NonCancellable DELETE cleanup")
-            assertEquals("/drive/files/drv_cancel_3?reason=cancelled", delCancelled.path)
-            assertFalse(calls3.any { it.path.endsWith("/complete") })
+            withTimeout(3_000) {
+                assertEquals("PUT", stallStarted.await())
+                job.cancelAndJoin()
+            }
+            assertTrue(job.isCancelled)
+            val delete = control.calls.single { it.method == "DELETE" }
+            assertEquals("/drive/files/drv_cancel_3?reason=cancelled", delete.path)
+            assertFalse(control.calls.any { it.path.endsWith("/complete") })
+            assertEquals(0, uploadScope.abortListenerCountForTest)
         } finally {
             stallRelease.countDown()
             server.stop(0)
+            uploadScope.dispose()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
         }
     }
 }
