@@ -1,0 +1,10 @@
+{
+  "name": "starter-acp-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "agentsAnywhere": {
+    "id": "starter-acp-plugin",
+    "apiVersion": 1,
+    "entry": "./index.mjs"
+  }
+}

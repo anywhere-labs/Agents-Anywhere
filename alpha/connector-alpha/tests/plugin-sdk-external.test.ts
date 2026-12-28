@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  installPluginPackage, LocalRouterHost, PluginHostSupervisor, uninstallPluginPackage,
+} from "../src/index.js";
+import { makeTempDir, waitFor } from "./_helpers/test-helpers.js";
+
+const root = path.resolve(import.meta.dirname, "../..");
+const example = path.join(root, "examples/starter-acp-plugin");
+
+test("standalone ACP package type-checks against the public SDK with no Connector imports", (t) => {
+  const dir = makeTempDir(t, "aa-sdk-types-");
+  cpSync(example, dir, { recursive: true });
+  writeFileSync(path.join(dir, "check.mts"), `
+    import { defineAgentPlugin, type AgentRuntimeService } from "@anywhere-labs/plugin-sdk";
+    defineAgentPlugin("typed", (ctx) => {
+      const agentRuntime: AgentRuntimeService = ctx.acpRuntime.create({ programs: ["example"] });
+      // @ts-expect-error programs must be an array, even outside the Connector tsconfig
+      ctx.acpRuntime.create({ programs: "example" });
+      return { manifest: { id: "typed", name: "Typed", protocol: "acp", platforms: ["linux"] }, agentRuntime };
+    }, ["acpRuntime"]);
+    // @ts-expect-error a runtime without createRuntime cannot be registered
+    const invalid: AgentRuntimeService = { async probe() { return { installed: true }; } };
+  `);
+  writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      module: "NodeNext", target: "ES2022", allowJs: true, checkJs: true,
+      strict: true, noEmit: true, skipLibCheck: true,
+      paths: { "@anywhere-labs/plugin-sdk": [path.join(root, "dist/src/plugin-sdk/index.d.ts")] },
+    },
+    include: ["index.mjs", "check.mts"],
+  }));
+  execFileSync(process.execPath, [path.join(root, "node_modules/typescript/bin/tsc")], { cwd: dir });
+});
+
+test("isolated Worker runs external and built-in ACP plus native Codex over local stdio", { timeout: 30000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-sdk-worker-");
+  const router = new LocalRouterHost({ dataDir });
+  const worker = new PluginHostSupervisor({ router, dataDir, instanceId: "sdk-test", loadDefaultBuiltins: true });
+  await router.start();
+  t.after(async () => { await worker.stop(); await router.stop(); });
+  await worker.start();
+  const { client } = worker;
+  const { pluginId, installDir } = installPluginPackage({ dataDir, sourcePath: example });
+  assert.equal(existsSync(path.join(installDir, "node_modules")), false);
+  const installed = (await client.rescanPlugins({ reloadPluginId: pluginId })).find((p) => p.id === pluginId);
+  assert.equal(installed?.status, "loaded", installed?.error ?? undefined);
+  const script = path.join(dataDir, "local.mjs");
+  writeFileSync(script, `
+    import { createInterface } from "node:readline";
+    const thread = { id: "test-thread", cwd: process.cwd(), name: null };
+    const send = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) continue;
+      let result = {};
+      if (method === "initialize") result = {
+        protocolVersion: 2, info: { name: "local", version: "1" },
+        capabilities: { session: { prompt: {} } }, authMethods: [],
+      };
+      if (method === "session/list") result = { sessions: [] };
+      if (method === "session/new") result = { sessionId: "local-session", configOptions: [] };
+      if (method === "session/prompt") result = { messageId: "msg" };
+      if (method.endsWith("/list")) result.data = [];
+      if (method === "thread/start" || method === "thread/read") result = { thread };
+      if (method === "turn/start") result = { turn: { id: "first" } };
+      send({ id, result });
+      if (method === "session/prompt") {
+        const update = update => send({ method: "session/update", params: { sessionId: params.sessionId, update } });
+        update({ sessionUpdate: "agent_message_chunk", messageId: "reply", content: { type: "text", text: "local reply" } });
+        update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+      }
+      if (method === "turn/start") send({ method: "turn/completed",
+        params: { threadId: thread.id, turn: { id: "first", status: "completed" } } });
+    }
+  `);
+  const env = { HOME: dataDir, USERPROFILE: dataDir, CODEX_HOME: dataDir, CODEX_PATH: process.execPath };
+  for (const agentId of ["example-acp", "amp", "codex"]) {
+    const probe = await client.probeAgent(agentId, { customCommand: process.execPath, platform: "linux", env });
+    assert.equal(probe.installed, true);
+    await client.startAgent({
+      agentId, title: agentId, defaultCwd: dataDir, command: process.execPath, args: [script], env,
+    }, 5000);
+    const handler = client.createRemoteAapHandler(agentId);
+    const { session } = await handler.createSession({ cwd: dataDir }, {});
+    const session_id = session.id;
+    const sent = await handler.send({ session_id, client_msg_id: "local", parts: [{ type: "text", text: "hello" }] }, {});
+    assert.equal(sent.outcome, "started");
+    if (agentId === "codex") {
+      for (const enabled of [true, false]) {
+        const result = await client.updateAgentRuntime({ agentId, settings: { codex_desktop_bridge: enabled } });
+        assert.equal(result.restart_required, enabled);
+      }
+    } else {
+      await waitFor(async () => JSON.stringify(await handler.getSnapshot({ session_id }, {})).includes("local reply"), 3000);
+    }
+  }
+  uninstallPluginPackage({ dataDir, pluginId });
+  await client.rescanPlugins({ removePluginId: pluginId });
+  await assert.rejects(client.probeAgent("example-acp", { platform: "linux", env }));
+  assert.ok((await client.createRemoteAapHandler("amp").getAgents({}, {})).agents.length);
+});

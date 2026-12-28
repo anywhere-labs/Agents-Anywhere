@@ -380,7 +380,7 @@ function createStarterHandler(state) {
   };
 }
 
-export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
+export default defineAgentPlugin("starter-agent", (ctx) => {
   // Verify the host injected the real singleton Cordis Context class.
   const isCordisCtx = ctx instanceof Context;
   let pingCount = 0;
@@ -492,32 +492,34 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
         },
       ],
     },
-    probe: async () => ({
-      installed: true,
-      program: "starter-echo",
-      version: "1.0.0",
-    }),
-    createRuntime: async (launchCtx) => {
-      const state = {
-        prefix: typeof launchCtx.settings.greeting_prefix === "string" ? launchCtx.settings.greeting_prefix : "Hello",
-        verbose: launchCtx.settings.verbose_mode === true,
-        defaultCwd: launchCtx.defaultCwd,
-      };
-      const exitListeners = new Set();
-      return {
-        handler: createStarterHandler(state),
-        protocolVersion: null,
-        close: async () => {
-          for (const listener of exitListeners) listener("closed");
-          exitListeners.clear();
-        },
-        onExit: (listener) => {
-          exitListeners.add(listener);
-          return () => exitListeners.delete(listener);
-        },
-        // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
-        _starterState: state,
-      };
+    agentRuntime: {
+      probe: async () => ({
+        installed: true,
+        program: "starter-echo",
+        version: "1.0.0",
+      }),
+      createRuntime: async (launchCtx) => {
+        const state = {
+          prefix: typeof launchCtx.settings.greeting_prefix === "string" ? launchCtx.settings.greeting_prefix : "Hello",
+          verbose: launchCtx.settings.verbose_mode === true,
+          defaultCwd: launchCtx.defaultCwd,
+        };
+        const exitListeners = new Set();
+        return {
+          handler: createStarterHandler(state),
+          protocolVersion: null,
+          close: async () => {
+            for (const listener of exitListeners) listener("closed");
+            exitListeners.clear();
+          },
+          onExit: (listener) => {
+            exitListeners.add(listener);
+            return () => exitListeners.delete(listener);
+          },
+          // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
+          _starterState: state,
+        };
+      },
     },
     actions: {
       getStatus: async ({ settings }) => buildAddonStatus(settings),
