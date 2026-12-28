@@ -444,6 +444,7 @@ export class HubSessionMutations {
             // Isolate background chat-activity reporting from send delivery.
           }
         }
+        rt.refreshing?.changed.add(childId);
         this.sessionIndex.ensureMeta(rt, params.session_id, childId);
         const existing = this.stateDb.getSessionMeta(params.session_id);
         const cached = rt.childSessions.get(childId);
@@ -700,6 +701,7 @@ export class HubSessionMutations {
   ): Promise<{ selections: Selection[] }> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       const res = await handler.setSelections({ ...params, session_id: childId }, ctx);
+      rt.refreshing?.changed.add(childId);
       const canonicalValues = selectionValues(res.selections);
       this.stateDb.updateSessionMeta(params.session_id, { selections: canonicalValues });
       const last = this.stateDb.getLastSessionConfig(rt.id) ?? {};

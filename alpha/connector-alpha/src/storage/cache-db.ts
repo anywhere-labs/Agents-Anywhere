@@ -315,13 +315,26 @@ export class CacheDb {
       updatedAt?: string;
       raw?: Record<string, unknown>;
     }>,
+    options?: { preserveUnlisted: ReadonlySet<string> | "all" },
   ): void {
     const syncedAt = nowIso();
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare("DELETE FROM cached_sessions WHERE agent_id = ?").run(agentId);
+      // A truncated list can only upsert. For a complete list keep concurrent
+      // writes intact, including raw data and their original sync timestamps.
+      const preserve = options?.preserveUnlisted;
+      if (preserve !== "all") {
+        if (preserve?.size) {
+          this.db.prepare(
+            `DELETE FROM cached_sessions WHERE agent_id = ?
+             AND native_session_id NOT IN (SELECT value FROM json_each(?))`,
+          ).run(agentId, JSON.stringify([...preserve]));
+        } else {
+          this.db.prepare("DELETE FROM cached_sessions WHERE agent_id = ?").run(agentId);
+        }
+      }
       const stmt = this.db.prepare(
-        `INSERT INTO cached_sessions (agent_id, native_session_id, cwd, title, updated_at, raw_json, synced_at)
+        `INSERT OR REPLACE INTO cached_sessions (agent_id, native_session_id, cwd, title, updated_at, raw_json, synced_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const s of sessions) {

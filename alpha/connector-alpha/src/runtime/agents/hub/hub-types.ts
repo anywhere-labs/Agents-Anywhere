@@ -99,6 +99,12 @@ export interface SessionNotificationEvent {
   detail?: string;
 }
 
+export interface SessionRefresh {
+  readonly promise: Promise<void>;
+  /** Native IDs changed while this list was in flight, including deletions. */
+  readonly changed: Set<string>;
+}
+
 export interface AgentRuntime {
   id: string;
   process: AgentProcess;
@@ -115,7 +121,7 @@ export interface AgentRuntime {
   /** Cordis child Fiber owning `watchSessions`, `watchAgents`, and `turnEndTimer` while running. */
   watchHandle: AgentWatchHandle | null;
   lastRefreshAt: number;
-  refreshing: Promise<void> | null;
+  refreshing: SessionRefresh | null;
   /** Cordis child Fiber owning manifest-driven exponential-backoff auto-reconnect attempts. */
   reconnectHandle: AgentReconnectHandle | null;
   /** True when currently backed by `PluginRuntimeBridge` (subject to Worker crash recovery). */
