@@ -667,13 +667,14 @@ export async function readFile(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
   filePath: string,
-  options?: { offsetBytes?: number; maxBytes?: number }
+  options?: { offsetBytes?: number; maxBytes?: number; signal?: AbortSignal }
 ): Promise<ReadFileResult> {
   return host.withRefresh(device, async (mesh) => {
     const res = await new DeviceClient(mesh, device.id).fs_read(
       filePath,
       options?.maxBytes,
-      options?.offsetBytes
+      options?.offsetBytes,
+      { signal: options?.signal }
     )
     return {
       path: res.path,
@@ -718,10 +719,11 @@ export function makeDir(
 export function gitStatus(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
-  cwd: string
+  cwd: string,
+  options?: { signal?: AbortSignal }
 ): Promise<GitStatusResult> {
   return host.withRefresh(device, async (mesh) => {
-    const res = await new DeviceClient(mesh, device.id).git_status(cwd)
+    const res = await new DeviceClient(mesh, device.id).git_status(cwd, options)
     return res as unknown as GitStatusResult
   })
 }
@@ -730,10 +732,10 @@ export function gitDiff(
   host: TunnelRpcHost,
   device: TunnelDeviceRef,
   cwd: string,
-  options?: { filePath?: string; staged?: boolean }
+  options?: { filePath?: string; staged?: boolean; signal?: AbortSignal }
 ): Promise<GitDiffResult> {
   return host.withRefresh(device, (mesh) =>
-    new DeviceClient(mesh, device.id).git_diff(cwd, options?.filePath, options?.staged)
+    new DeviceClient(mesh, device.id).git_diff(cwd, options?.filePath, options?.staged, { signal: options?.signal })
   )
 }
 

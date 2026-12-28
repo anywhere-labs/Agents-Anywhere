@@ -1369,7 +1369,7 @@ export class DeviceTunnelManager {
     return deviceApi.statFile(this.rpcHost, device, filePath, includeSha256, options)
   }
 
-  readFile(device: TunnelDeviceRef, filePath: string, options?: { offsetBytes?: number; maxBytes?: number }) {
+  readFile(device: TunnelDeviceRef, filePath: string, options?: { offsetBytes?: number; maxBytes?: number; signal?: AbortSignal }) {
     return deviceApi.readFile(this.rpcHost, device, filePath, options)
   }
 
@@ -1381,11 +1381,11 @@ export class DeviceTunnelManager {
     return deviceApi.makeDir(this.rpcHost, device, dirPath, recursive)
   }
 
-  gitStatus(device: TunnelDeviceRef, cwd: string) {
-    return deviceApi.gitStatus(this.rpcHost, device, cwd)
+  gitStatus(device: TunnelDeviceRef, cwd: string, options?: { signal?: AbortSignal }) {
+    return deviceApi.gitStatus(this.rpcHost, device, cwd, options)
   }
 
-  gitDiff(device: TunnelDeviceRef, cwd: string, options?: { filePath?: string; staged?: boolean }) {
+  gitDiff(device: TunnelDeviceRef, cwd: string, options?: { filePath?: string; staged?: boolean; signal?: AbortSignal }) {
     return deviceApi.gitDiff(this.rpcHost, device, cwd, options)
   }
 

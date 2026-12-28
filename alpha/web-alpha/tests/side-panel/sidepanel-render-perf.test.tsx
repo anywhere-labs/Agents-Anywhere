@@ -7,8 +7,8 @@
  * `registerBuiltinSidePanelSlots` (`useSidePanelSlice` / `useSidePanelActions`) that:
  *   1. High-frequency agent streaming (`messages` & `control` updates) triggers strictly 0
  *      re-renders on open Terminal, Files, FilePreview, and Browser tabs — whether those tabs are
- *      active or mounted in the background while `ChangesTab` streams live updates.
- *   2. `ChangesTab` (`diff`) DOES re-render and receives every streamed message & session status.
+ *      active or mounted in the background while `ChangesTab` tracks tool edits.
+ *   2. `ChangesTab` (`diff`) only updates on actual tool diffs or session status changes.
  *   3. Inline action callback identities changing on every parent render trigger 0 re-renders
  *      across ALL views thanks to ref-backed `useSidePanelActions()`.
  *   4. Changing `cwd` updates only views that subscribe to `cwd` (Terminal / Files / FilePreview /
@@ -26,7 +26,7 @@ const renderCounts = {
   browser: 0,
   changes: 0,
 }
-let latestChangesMessageCount = 0
+let latestEditCount = 0
 let latestChangesStatus: string | undefined
 let latestTerminalCwd: string | undefined
 
@@ -66,14 +66,12 @@ vi.mock("@/components/conversation/side-browser-view", () => ({
 }))
 
 vi.mock("@/components/conversation/side-panel-changes", () => ({
-  conversationEdits: (messages: readonly unknown[]) =>
-    messages.map((_, idx) => ({ path: `/repo/file-${idx}.ts`, lines: [] })),
-  ChangesTab: (props: { messages: readonly unknown[]; sessionStatus?: string; cwd?: string }) => {
-    latestChangesMessageCount = props.messages.length
+  ChangesTab: (props: { edits: readonly unknown[]; sessionStatus?: string; cwd?: string }) => {
+    latestEditCount = props.edits.length
     latestChangesStatus = props.sessionStatus
     return (
       <Profiler id="changes" onRender={() => { renderCounts.changes += 1 }}>
-        <div data-testid="mock-changes">{`${props.messages.length}:${props.sessionStatus ?? ""}`}</div>
+        <div data-testid="mock-changes">{`${props.edits.length}:${props.sessionStatus ?? ""}`}</div>
       </Profiler>
     )
   },
@@ -82,9 +80,9 @@ vi.mock("@/components/conversation/side-panel-changes", () => ({
 import { SidePanel, type PanelTabSpec } from "@/components/conversation/side-panel"
 import { SlotRegistry, SlotRegistryContext } from "@/lib/kernel"
 import { registerBuiltinSidePanelSlots } from "@/lib/plugins/builtin-sidepanel-slots"
-import type { Control, Message } from "@/lib/types/v3"
+import type { AssistantMessage, Control, Message } from "@/lib/types/v3"
 
-function makeAssistantMessage(index: number): Message {
+function makeAssistantMessage(index: number): AssistantMessage {
   return {
     id: `m-${index}`,
     seq: index + 1,
@@ -117,7 +115,7 @@ function resetCounts() {
 describe("SidePanel render isolation via createScopedStoreContext", () => {
   beforeEach(() => {
     resetCounts()
-    latestChangesMessageCount = 0
+    latestEditCount = 0
     latestChangesStatus = undefined
     latestTerminalCwd = undefined
   })
@@ -189,7 +187,7 @@ describe("SidePanel render isolation via createScopedStoreContext", () => {
       browser: 1,
       changes: 1,
     })
-    expect(latestChangesMessageCount).toBe(1)
+    expect(latestEditCount).toBe(0)
     expect(latestChangesStatus).toBe("running")
 
     // 1. Stream 10 rapid message & control updates while diff tab is active and
@@ -214,8 +212,8 @@ describe("SidePanel render isolation via createScopedStoreContext", () => {
     expect(renderCounts.files).toBe(0)
     expect(renderCounts.filePreview).toBe(0)
     expect(renderCounts.browser).toBe(0)
-    expect(renderCounts.changes).toBe(10)
-    expect(latestChangesMessageCount).toBe(11)
+    expect(renderCounts.changes).toBe(1) // running → idle
+    expect(latestEditCount).toBe(0)
     expect(latestChangesStatus).toBe("idle")
 
     // 2. Also stream while Terminal is the active tab: Terminal, Files, FilePreview, Browser still 0.
@@ -246,7 +244,31 @@ describe("SidePanel render isolation via createScopedStoreContext", () => {
     expect(renderCounts.files).toBe(0)
     expect(renderCounts.filePreview).toBe(0)
     expect(renderCounts.browser).toBe(0)
-    expect(renderCounts.changes).toBe(5)
+    expect(renderCounts.changes).toBe(0)
+
+    // Cloned tool snapshots and streaming text should not recompute an unchanged patch.
+    function streamEdit(content: string, index: number) {
+      const message = makeAssistantMessage(16)
+      message.parts = [{
+        type: "tool", id: "write", title: "Edit", kind: "edit", status: "completed",
+        diffs: [{ path: "src/app.ts", old_text: "old", new_text: content }],
+      }]
+      view.rerender(buildTree({
+        activeId: "tab:terminal",
+        messages: [...streamed, message, makeAssistantMessage(index + 1)],
+        control: makeControl("running"),
+      }))
+    }
+    streamEdit("first", 16)
+    expect(renderCounts.changes).toBe(1)
+    expect(latestEditCount).toBe(1)
+    streamEdit("first", 17)
+    expect(renderCounts.changes).toBe(1)
+    streamEdit("second", 18)
+    expect(renderCounts.changes).toBe(2)
+    view.rerender(buildTree({ activeId: "tab:terminal", messages: streamed, control: makeControl("running") }))
+    expect(latestEditCount).toBe(0)
+    expect(renderCounts.changes).toBe(3)
 
     // 3. Updating `cwd` notifies only cwd-dependent views; Browser stays at 0.
     resetCounts()

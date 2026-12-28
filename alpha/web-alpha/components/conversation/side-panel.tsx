@@ -12,7 +12,7 @@ import { LayoutListIcon, PlusIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import type { ThreadEnv } from "@/components/conversation/env"
-import { conversationEdits } from "@/components/conversation/side-panel-changes"
+import { conversationEdits, useConversationEdits } from "./changes/tool-edits"
 import {
   SidePanelSessionProvider,
   useCreateSidePanelScope,
@@ -314,7 +314,7 @@ export const SidePanel = memo(function SidePanel({
     }
   }, [])
 
-  const edits = useMemo(() => conversationEdits(messages), [messages])
+  const edits = useConversationEdits(messages)
   const locations = usePanelLocations(device?.id, sessionId, cwd, activeTab, onOpenView)
   const panelScope = useCreateSidePanelScope(
     {
