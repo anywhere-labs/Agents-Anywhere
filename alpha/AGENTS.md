@@ -40,6 +40,7 @@
 | `alpha/android-alpha/` | `android-v3/` | `channel.properties` |
 | `alpha/codex-bridge-alpha/` | `codex-bridge/` | （无） |
 | `alpha/contracts/` | `contracts/` | （无） |
+| `alpha/skills/agents-anywhere/` | `skills/agents-anywhere/` | 仅同步 `SKILL.md` 和 `references/tools.md` |
 | `alpha/vendor/aap/` | `vendor/aap/`（独立 Submodule） | 各自独立锁 `anywhere-agent-protocol` commit SHA（绝不跨目录拷贝；由 `node scripts/build-aap.mjs alpha` 构建） |
 | `alpha/docker/` | （Alpha 独占） | 面向 `alpha.agents-anywhere.com` 的 Compose / Caddy / 部署脚本 |
 | `alpha/.alpha-sync-manifest.json` | （Alpha 独占） | 三方合并基线清单（仅由 `scripts/alpha-sync.mjs` 维护） |
@@ -154,6 +155,22 @@ node scripts/alpha-sync.mjs check
 ```
 
 > 若遇到真实三方冲突，脚本会以退出码 `2` 终止并写入标准 Git 冲突标记（同时不提前更新冲突文件的清单基线）；手动解决冲突并跑通双端测试后再重新执行 `check` / `status`。
+
+### Orches Skill
+
+日常修改 `alpha/skills/agents-anywhere/` 中的两份原文。在仓库根目录运行以下命令，连同生成的 Connector 和 Web 文件一起提交。
+
+```bash
+node alpha/connector-alpha/scripts/sync-orches-skill.mjs generate
+node alpha/connector-alpha/scripts/sync-orches-skill.mjs check
+node scripts/alpha-sync.mjs promote --module orches-skill --dry-run
+```
+
+全量同步会同时处理原文和内嵌文本。`--module orches-skill` 只同步原文。若只同步这个模块，请核对目标通道的原文，再在目标通道重新生成并校验内嵌文本。
+
+Stable 运行 `node connector-v3/scripts/sync-orches-skill.mjs check`。如果仍保留 Go CLI，它的内嵌资源由 Stable 单独生成。检查发现差异时，核对原文后运行 `node connector-v3/scripts/sync-orches-skill.mjs generate`，再执行检查。
+
+首次基线取自 `1b4972492^` 中的 Stable 原文，两个 Git blob 均与当时清单的 `base_commit` 一致。此后沿用清单中的逐文件基线。若双方都有改动且无法验证基线，先核对 Git 历史再处理冲突。
 
 ---
 

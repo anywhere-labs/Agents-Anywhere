@@ -77,6 +77,7 @@ cp .env.alpha.example .env
   ```bash
   node scripts/alpha-sync.mjs status                  # 查看 Alpha 与 Stable 差异
   node scripts/alpha-sync.mjs diff --module web       # 查看具体文件差异
+  node scripts/alpha-sync.mjs diff --module orches-skill  # 查看官方 Skill 两份原文的差异
   node scripts/alpha-sync.mjs promote --dry-run       # 预演 Alpha -> Stable 合入
   node scripts/alpha-sync.mjs promote --module web    # 正式晋升指定模块至 Stable
   node scripts/alpha-sync.mjs pull                    # 将 Stable 最新变更同步到 Alpha

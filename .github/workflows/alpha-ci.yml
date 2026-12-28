@@ -65,6 +65,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - name: Verify Alpha/Stable identity isolation & manifest integrity
         run: node scripts/alpha-sync.mjs check
+      # Skill-only changes don't select a Connector or Web build.
+      - name: Verify Alpha Orches skill sources and bundles
+        run: |
+          test -f alpha/skills/agents-anywhere/SKILL.md
+          node alpha/connector-alpha/scripts/sync-orches-skill.mjs check
       - name: Run alpha-sync and build-aap unit tests
         run: node --test scripts/alpha-sync.test.mjs scripts/build-aap.test.mjs
 

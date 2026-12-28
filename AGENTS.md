@@ -29,7 +29,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 | `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、`@` 引用胶囊、LAN 隧道证明） | JSON / 文档 |
 | `docker/` | v3 自托管 Compose（`docker/v3/`）与本地开发测试 Postgres/Redis（`docker/docker-compose.local.yml`） | Docker Compose |
 | `changelog/` | 应用内「关于 › 更新日志」的双语版本数据源（由 `web-v3` 编译为 `lib/generated/changelog.ts`） | JSON / Markdown |
-| `skills/` | 官方 Agent Skill（`skills/agents-anywhere/`），供 `orches` 与外部 Agent 安装使用 | Markdown |
+| `skills/agents-anywhere/` | 官方 Orches Skill。日常在 `alpha/skills/agents-anywhere/` 维护，`alpha-sync` 的 `orches-skill` 模块只同步 `SKILL.md` 和 `references/tools.md` | Markdown |
 | `docs/` | v3 使用、开发、升级、部署、发布说明与 README 展示图离线渲染脚本 | Markdown / TS |
 
 > **独立仓库组件**：DeepSeek Harness 桥接插件（`@agents-anywhere/dsh-agent-bridge`）已在独立仓库 [`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge) 维护，不再在本仓库内开发。
@@ -54,7 +54,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
   - iOS v3：`./ios-v3/scripts/preflight-release.sh` 或 `cd ios-v3/Packages/AAClientCore && swift test`（首次运行先执行 `./ios-v3/scripts/bootstrap.sh --clone`；本地签名 Team ID 写在被 `.gitignore` 忽略的 `ios-v3/Config/LocalSigning.xcconfig`，勿提交进 `project.pbxproj`）
   - Android v3：`./android-v3/scripts/preflight-release.sh` 或 `cd android-v3 && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug`（同步移动端嵌入包用 `./android-v3/scripts/sync-web-embed.sh --build`，同步 Kotlin 契约用 `./android-v3/scripts/sync-contracts.sh`；`local.properties`、`keystore.properties`、`*.jks`/`*.keystore` 与 `web-embed/` 均被忽略，勿提交）
   - HarmonyOS v3（本地 macOS DevEco Studio 验证）：`./harmony-v3/scripts/bootstrap.sh && node ./harmony-v3/scripts/sync-symbols.mjs --check`；签名与模拟器冒烟用 `node ./harmony-v3/scripts/run-emulator.mjs`（暂未接入云端 CI 或 `alpha/` 沙箱）
-  - Orches CLI：`cd orches-cli && go vet ./... && go test -race ./... && CGO_ENABLED=0 go build ./cmd/orches`（同步 Skill 文档用 `cd connector-v3 && node scripts/sync-orches-skill.mjs generate`）
+  - Orches CLI：`cd orches-cli && go vet ./... && go test -race ./... && CGO_ENABLED=0 go build ./cmd/orches`（各通道的 Skill 生成与校验命令见 [Alpha 同步指南](alpha/AGENTS.md#orches-skill)）
 - Server 测试需要 PostgreSQL 与 Redis：通过 `AA_CONTROL_TEST_DB_URL` 指向一个名字含 `test` 的一次性数据库（本地用 `docker/docker-compose.local.yml`），测试会清空该库的所有表，绝不能指向开发库或生产库，也不要把生产 URL 带进测试进程。
 - Headless 检查通过，不等于真实安装、OAuth 回调或远程 Agent 会话已经验证。汇报时要如实区分「已实测项」与「未实测项」。
 - 跨端同步工具：
