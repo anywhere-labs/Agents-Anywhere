@@ -334,6 +334,7 @@ async def test_shared_device_visibility_watch_fanout_and_restricted_tunnels(
     await app.state.device_service.handle_presence_report(
         authenticated_device_id=dev_id,
         report=PresenceReport(
+            orches_cli_installed=True,
             device_id=dev_id,
             platform="macos",
             connector_version="3.0.0",
@@ -353,6 +354,10 @@ async def test_shared_device_visibility_watch_fanout_and_restricted_tunnels(
         ),
     )
     await app.state.device_service.rename_device(user_id=owner_id, device_id=dev_id, name="Team Mac", actor="owner")
+
+    assert (await app.state.device_service.list_devices(guest_id))[0].orches_cli_installed is True
+    shared = await http_client.get(f"/devices/{dev_id}", headers=guest_hdr)
+    assert shared.json()["device"]["orches_cli_installed"] is True
 
     # Guest can ping online shared device.
     pong = await app.state.device_service.ping_device(user_id=guest_id, device_id=dev_id)
@@ -479,6 +484,7 @@ async def test_shared_device_visibility_watch_fanout_and_restricted_tunnels(
     event_types = [e.type for e in guest_events]
     assert "snapshot" in event_types
     assert "upsert" in event_types
+    assert any(e.device and e.device.orches_cli_installed is True for e in guest_events)
     assert event_types[-1] == "remove"
     assert guest_events[-1].device_id == dev_id
     assert any(e.type == "upsert" and e.device is not None and e.device.name == "Team Mac" for e in guest_events)

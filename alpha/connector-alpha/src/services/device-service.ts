@@ -455,6 +455,7 @@ export interface DeviceServiceOptions {
   getLanEndpoints?: () => LanEndpointSpec[];
   /** Optional installer option supplier for remote `orches` CLI & Skill setup RPCs (primarily for tests). */
   getOrchesInstallerOptions?: () => OrchesInstallerOptions;
+  onOrchesCliChecked?: () => void;
   /** Optional process environment override for telemetry env opt-out detection (primarily for tests). */
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
@@ -513,6 +514,7 @@ export class DeviceService {
   }) => void;
   private readonly lanPeers?: LanPeerPool;
   private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
+  private readonly onOrchesCliChecked?: () => void;
   private readonly getOrchesInstallerOptionsFn?: () => OrchesInstallerOptions;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly fetchImpl?: typeof fetch;
@@ -538,6 +540,7 @@ export class DeviceService {
     this.onDriveUploadProgressFn = options.onDriveUploadProgress;
     this.lanPeers = options.lanPeers;
     this.getLanEndpointsFn = options.getLanEndpoints;
+    this.onOrchesCliChecked = options.onOrchesCliChecked;
     this.getOrchesInstallerOptionsFn = options.getOrchesInstallerOptions;
     this.env = options.env;
     this.fetchImpl = options.fetchImpl;
@@ -1695,10 +1698,12 @@ export class DeviceService {
     }
     const probe = (async () => {
       try {
-        return await getOrchesSetupStatus({
+        const status = await getOrchesSetupStatus({
           dataDir: this.dataDir,
           ...(this.getOrchesInstallerOptionsFn?.() ?? {}),
         });
+        this.onOrchesCliChecked?.();
+        return status;
       } catch (err) {
         throw toDeviceMeshCallError(err);
       }
@@ -1721,7 +1726,9 @@ export class DeviceService {
     this.assertOwnerWriteAllowed(ctx, "install_orches_cli");
     return this.runSerializedOrchesSetup(async () => {
       try {
-        return await installOrchesCli(this.getOrchesInstallerOptionsFn?.());
+        const result = await installOrchesCli(this.getOrchesInstallerOptionsFn?.());
+        this.onOrchesCliChecked?.();
+        return result;
       } catch (err) {
         throw toDeviceMeshCallError(err);
       }
@@ -1738,7 +1745,9 @@ export class DeviceService {
     this.assertOwnerWriteAllowed(ctx, "uninstall_orches_cli");
     return this.runSerializedOrchesSetup(async () => {
       try {
-        return await uninstallOrchesCli(this.getOrchesInstallerOptionsFn?.());
+        const result = await uninstallOrchesCli(this.getOrchesInstallerOptionsFn?.());
+        this.onOrchesCliChecked?.();
+        return result;
       } catch (err) {
         throw toDeviceMeshCallError(err);
       }

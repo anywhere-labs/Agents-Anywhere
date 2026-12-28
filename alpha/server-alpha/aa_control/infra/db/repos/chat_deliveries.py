@@ -85,6 +85,32 @@ class Deliveries:
             for row in (await self.c.execute(q.order_by(D.c.event_seq, D.c.created_at)))
         ]
 
+    async def room_for_reply(self, uid, did):
+        return await self.c.scalar(
+            select(D.c.room_id)
+            .join(P, P.c.room_id == D.c.room_id)
+            .where(D.c.id == did, P.c.user_id == uid, P.c.removed_at.is_(None))
+        )
+
+    async def pending_replies(self, rid, pid):
+        recent = (
+            select(D.c.id, D.c.event_seq)
+            .where(
+                D.c.room_id == rid,
+                D.c.target_participant_id == pid,
+                D.c.role == "primary",
+                D.c.dispatched_at.is_not(None),
+                D.c.reply_event_id.is_(None),
+                D.c.expires_at > utc_now_iso(),
+                or_(D.c.finished_at.is_(None), D.c.has_final_reply.is_not(False)),
+                D.c.status.not_in(("cancelled", "expired", "failed")),
+                D.c.execution_status.not_in(("interrupted", "error")),
+            )
+            .order_by(D.c.event_seq.desc())
+            .limit(20)
+        )
+        return (await self.c.execute(recent)).all()[::-1]
+
     async def active(self, d):
         # A retry of an older group message can be the newest actual execution.
         # Consider only correlated turns, never queued or unconfirmed sends.
@@ -136,13 +162,16 @@ class Deliveries:
         )
         return (await self.c.execute(q)).all()
 
-    async def awaken(self, device_id):
+    async def awaken(self, device_id, *, cli_changed=False):
         members = select(P.c.id).where(P.c.device_id == device_id, P.c.removed_at.is_(None))
+        statuses = ["offline_queued", "paused_e2ee"]
+        if cli_changed:
+            statuses.append("deferred")
         await self.c.execute(
             update(D)
             .where(
                 D.c.target_participant_id.in_(members),
-                D.c.status.in_(["offline_queued", "paused_e2ee"]),
+                D.c.status.in_(statuses),
                 D.c.execution_status == "pending",
                 D.c.dispatched_at.is_(None),
             )

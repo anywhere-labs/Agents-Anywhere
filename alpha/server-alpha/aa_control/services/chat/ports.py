@@ -70,6 +70,12 @@ class Context:
         p = await self.presence.get_presence(did)
         if p and p.mode_hint != "normal":
             raise ForbiddenError("Standard protection required", code=m.ERR_DEVICE_E2EE_UNSUPPORTED)
+        # During a rolling upgrade a legacy worker can refresh Redis without touching
+        # the new database column. Never trust a stale positive value in that case.
+        if p and p.orches_cli_installed is not True:
+            raise ForbiddenError(
+                "Orches CLI required on PATH", code=m.ERR_DEVICE_ORCHES_CLI_REQUIRED
+            )
         return p is not None
 
     async def notify(self, users, change):
@@ -95,7 +101,7 @@ class Context:
         async with self.db.transaction() as tx:
             return await tx.agents(did, sid)
 
-    async def require_device(self, tx, p: Member):
-        owner = await tx.admission(p.added_by_user_id, p.device_id)
+    async def require_device(self, tx, p: Member, *, require_cli=False):
+        owner = await tx.admission(p.added_by_user_id, p.device_id, require_cli=require_cli)
         if p.subject_owner_user_id != owner.user_id:
             raise ForbiddenError("device ownership changed")

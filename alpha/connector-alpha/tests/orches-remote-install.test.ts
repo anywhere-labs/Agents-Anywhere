@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { createDeferred, makeTempDir } from "./_helpers/test-helpers.js";
@@ -11,6 +12,7 @@ import {
   buildWindowsReadUserPathScript,
   buildWindowsUserPathScript,
   getOrchesSetupStatus,
+  orchesCliOnPath,
   hasActivePathEntryInProfile,
   installOrchesCli,
   installOrchesSkillsOnHost,
@@ -44,6 +46,73 @@ import { StateDb } from "../src/storage/state-db.js";
 
 const DEFAULT_CHANNEL_PROFILE = getChannelProfile(DEFAULT_APP_CHANNEL);
 const [DEFAULT_ORCHES_CMD, DEFAULT_CONNECTOR_CMD] = DEFAULT_CHANNEL_PROFILE.cliCommandNames;
+
+for (const platform of ["linux", "win32"] as const) {
+  test(`running host discovers a managed ${platform} shim after install and after Desktop setup`, async (t) => {
+    const homeDir = makeTempDir(t, "aa-orches-host-");
+    const binDir = path.join(homeDir, ".local", "bin");
+    const orchesBin = path.join(homeDir, "orches-bin");
+    writeFileSync(orchesBin, "#!/bin/sh\necho ready\n", { mode: 0o755 });
+    const opts = {
+      platform, homeDir, binDirOverride: binDir, cliEntry: null, orchesBin,
+      channel: DEFAULT_APP_CHANNEL, skipWindowsRegistry: true,
+    };
+    const original = process.env;
+    t.after(() => { process.env = original; });
+    const key = platform === "win32" ? "Path" : "PATH";
+    const previous = path.join(homeDir, "old-bin");
+    process.env = { ...original, SHELL: "/bin/zsh" };
+    delete process.env.PATH;
+    delete process.env.Path;
+    process.env[key] = previous;
+    assert.equal(await orchesCliOnPath(opts), false);
+
+    const installed = await installOrchesCli(opts);
+    assert.equal(installed.ok, true, installed.error ?? "");
+    assert.equal(installed.status.in_path, true);
+    const expected = [binDir, previous].join(platform === "win32" ? ";" : ":");
+    assert.equal(inheritedEnv()[key], expected);
+    assert.equal(await orchesCliOnPath(opts), true);
+    if (platform === "linux" && process.platform !== "win32") {
+      assert.equal(execFileSync(DEFAULT_ORCHES_CMD, [], { env: inheritedEnv(), encoding: "utf8" }).trim(), "ready");
+    }
+
+    // Desktop installed the shim outside this host. Only the profile / registry knows the directory.
+    process.env[key] = previous;
+    await getOrchesSetupStatus({ ...opts, env: { ...process.env } });
+    assert.equal(process.env[key], previous, "an injected env must leave the host untouched");
+    if (platform === "win32") {
+      await getOrchesSetupStatus({ ...opts, skipWindowsRegistry: false, windowsUserPathChecker: () => false });
+      assert.equal(process.env[key], previous, "a shim alone does not configure the user PATH");
+    }
+    const status = await getOrchesSetupStatus(opts);
+    assert.equal(status.in_path, true);
+    await getOrchesSetupStatus(opts);
+    assert.equal(process.env[key], expected, "repeated checks must not duplicate PATH entries");
+    assert.equal(await orchesCliOnPath(opts), true);
+
+    await uninstallOrchesCli(opts);
+    process.env[key] = previous;
+    await getOrchesSetupStatus(opts);
+    assert.equal(process.env[key], previous, "no PATH injection when the shim is missing");
+    assert.equal(await orchesCliOnPath(opts), false);
+  });
+}
+
+test("Orches presence resolves a later executable even while an earlier PATH mount hangs", { timeout: 3000 }, async (t) => {
+  const root = makeTempDir(t, "aa-orches-probe-");
+  const slow = path.join(root, "network");
+  const pending = createDeferred();
+  const stat = fs.stat;
+  t.mock.method(fs, "stat", async (file: string) => {
+    if (path.dirname(file) === slow) await pending.promise;
+    return stat(file);
+  });
+  t.after(() => pending.resolve());
+  writeFileSync(path.join(root, DEFAULT_ORCHES_CMD), "#!/bin/sh\n", { mode: 0o755 });
+  const env = { PATH: [slow, root].join(":") };
+  assert.equal(await orchesCliOnPath({ env, platform: "linux" }), true);
+});
 
 test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, and respects external PATH binaries", async (t) => {
   const root = makeTempDir(t, "aa-orches-installer-");
@@ -115,6 +184,12 @@ test("orches-installer installs, updates, uninstalls POSIX shims, syncs skills, 
     ...opts,
     env: { PATH: `${extBinDir}:/usr/bin`, SHELL: "/bin/zsh" },
   };
+  assert.equal(await orchesCliOnPath(extOpts), true);
+  assert.equal(await orchesCliOnPath({ ...extOpts, env: { PATH: "" } }), false);
+  assert.equal(await orchesCliOnPath({ ...extOpts, channel: DEFAULT_ORCHES_CMD === "orches" ? "alpha" : "release" }), false);
+  chmodSync(extOrches, 0o644);
+  assert.equal(await orchesCliOnPath(extOpts), false);
+  chmodSync(extOrches, 0o755);
   const extStatus = await getOrchesSetupStatus(extOpts);
   assert.equal(extStatus.cli_installed, true);
   assert.equal(extStatus.cli_managed, false);
@@ -154,7 +229,10 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   let activeRole: "owner" | "collaborator" = "owner";
   let activeKind: "remote_plain_client" | "mcp" | "control_plane" = "remote_plain_client";
 
+  const cliChecks: Promise<boolean>[] = [];
+  const env = { PATH: binDir, SHELL: "/bin/bash" };
   const deviceService = new DeviceService({
+    onOrchesCliChecked: () => { cliChecks.push(orchesCliOnPath({ env, platform: "linux" })); },
     stateDb,
     dataDir: root,
     resolveCaller: () => ({
@@ -171,7 +249,7 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
       useElectronNode: false,
       platform: "linux",
       homeDir,
-      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
+      env,
       binDirOverride: binDir,
     }),
   });
@@ -197,11 +275,13 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   const s0 = await call<Record<string, never>, OrchesSetupStatus>("get_orches_setup_status", {});
   assert.equal(s0.cli_installed, false);
   assert.equal(s0.host_kind, "cli");
+  assert.equal(await cliChecks[0], false);
 
   const cliRes = await call<Record<string, never>, OrchesCliInstallResponse>("install_orches_cli", {});
   assert.equal(cliRes.ok, true);
   assert.equal(cliRes.status.cli_installed, true);
   assert.equal(cliRes.status.cli_managed, true);
+  assert.equal(await cliChecks[1], true);
   assert.ok(!readFileSync(path.join(binDir, DEFAULT_ORCHES_CMD), "utf8").includes("ELECTRON_RUN_AS_NODE"));
 
   const skillRes = await call<{ targets?: string[] }, OrchesSkillInstallResponse>("install_orches_skills", {});
@@ -252,6 +332,7 @@ test("DeviceService remote Orches setup RPCs enforce owner-only ACL, reject coll
   assert.equal(uninstallRes.ok, true);
   assert.equal(uninstallRes.status.cli_installed, false);
   assert.equal(uninstallRes.status.cli_managed, false);
+  assert.deepEqual(await Promise.all(cliChecks), [false, true, false]);
 
   // Keep DeviceGate referenced to ensure collaborator ACL contract stays aligned.
   assert.equal(typeof DeviceGate, "function");

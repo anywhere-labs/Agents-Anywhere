@@ -12,6 +12,7 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
     public var platform: String
     public var connectorVersion: String
     public var modeHint: String
+    public var orchesCliInstalled: Bool?
     public var presence: String
     public var createdAt: String
     public var lastSeenAt: String
@@ -24,13 +25,14 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
     public var ownerUserID: String?
     public var ownerDisplayName: String?
 
-    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
+    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, orchesCliInstalled: Bool? = nil, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
         self.id = id
         self.name = name
         self.color = color
         self.platform = platform
         self.connectorVersion = connectorVersion
         self.modeHint = modeHint
+        self.orchesCliInstalled = orchesCliInstalled
         self.presence = presence
         self.createdAt = createdAt
         self.lastSeenAt = lastSeenAt
@@ -51,6 +53,7 @@ public struct ListDevicesResponseDeviceRecord: Codable, Sendable, Hashable {
         case platform
         case connectorVersion = "connector_version"
         case modeHint = "mode_hint"
+        case orchesCliInstalled = "orches_cli_installed"
         case presence
         case createdAt = "created_at"
         case lastSeenAt = "last_seen_at"
@@ -111,6 +114,7 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
     public var platform: String
     public var connectorVersion: String
     public var modeHint: String
+    public var orchesCliInstalled: Bool?
     public var presence: String
     public var createdAt: String
     public var lastSeenAt: String
@@ -123,13 +127,14 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
     public var ownerUserID: String?
     public var ownerDisplayName: String?
 
-    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
+    public init(id: String, name: String, color: String? = nil, platform: String, connectorVersion: String, modeHint: String, orchesCliInstalled: Bool? = nil, presence: String, createdAt: String, lastSeenAt: String, summary: NormalDeviceSummary? = nil, e2ePublicKeyHint: String? = nil, ownership: String? = nil, shareID: String? = nil, shareRole: String? = nil, sharedAt: String? = nil, ownerUserID: String? = nil, ownerDisplayName: String? = nil) {
         self.id = id
         self.name = name
         self.color = color
         self.platform = platform
         self.connectorVersion = connectorVersion
         self.modeHint = modeHint
+        self.orchesCliInstalled = orchesCliInstalled
         self.presence = presence
         self.createdAt = createdAt
         self.lastSeenAt = lastSeenAt
@@ -150,6 +155,7 @@ public struct DeviceRecord: Codable, Sendable, Hashable {
         case platform
         case connectorVersion = "connector_version"
         case modeHint = "mode_hint"
+        case orchesCliInstalled = "orches_cli_installed"
         case presence
         case createdAt = "created_at"
         case lastSeenAt = "last_seen_at"
@@ -722,6 +728,7 @@ public struct PresenceReport: Codable, Sendable, Hashable {
     public var platform: String
     public var connectorVersion: String
     public var modeHint: String
+    public var orchesCliInstalled: Bool?
     public var sentAt: String
     public var color: String?
     public var clearColor: Bool?
@@ -730,11 +737,12 @@ public struct PresenceReport: Codable, Sendable, Hashable {
     public var sessions: [PresenceSessionDigest]?
     public var e2ePublicKeyHint: String?
 
-    public init(deviceID: String, platform: String, connectorVersion: String, modeHint: String, sentAt: String, color: String? = nil, clearColor: Bool? = nil, summary: NormalDeviceSummary? = nil, projects: [PresenceProjectDigest]? = nil, sessions: [PresenceSessionDigest]? = nil, e2ePublicKeyHint: String? = nil) {
+    public init(deviceID: String, platform: String, connectorVersion: String, modeHint: String, orchesCliInstalled: Bool? = nil, sentAt: String, color: String? = nil, clearColor: Bool? = nil, summary: NormalDeviceSummary? = nil, projects: [PresenceProjectDigest]? = nil, sessions: [PresenceSessionDigest]? = nil, e2ePublicKeyHint: String? = nil) {
         self.deviceID = deviceID
         self.platform = platform
         self.connectorVersion = connectorVersion
         self.modeHint = modeHint
+        self.orchesCliInstalled = orchesCliInstalled
         self.sentAt = sentAt
         self.color = color
         self.clearColor = clearColor
@@ -749,6 +757,7 @@ public struct PresenceReport: Codable, Sendable, Hashable {
         case platform
         case connectorVersion = "connector_version"
         case modeHint = "mode_hint"
+        case orchesCliInstalled = "orches_cli_installed"
         case sentAt = "sent_at"
         case color
         case clearColor = "clear_color"

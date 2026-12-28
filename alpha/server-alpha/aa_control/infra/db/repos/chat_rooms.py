@@ -57,14 +57,16 @@ class Rooms:
         ):
             raise ForbiddenError("Sync PIN is enabled", code=m.ERR_PIN)
 
-    async def admission(self, uid, did):
+    async def admission(self, uid, did, *, require_cli=False):
         d = db.devices
 
         async def check(stmt):
             return await self.one(stmt.with_for_update(read=True) if self.lock else stmt)
 
         owner = await check(
-            select(d.c.user_id, d.c.mode_hint, d.c.name, d.c.color).where(d.c.id == did)
+            select(d.c.user_id, d.c.mode_hint, d.c.name, d.c.color, d.c.orches_cli_installed).where(
+                d.c.id == did
+            )
         )
         if owner is None:
             raise ForbiddenError("device unavailable", code=m.ERR_DEVICE_PERMISSION_REQUIRED)
@@ -87,6 +89,10 @@ class Rooms:
         if owner.mode_hint != "normal":
             raise ForbiddenError(
                 "device requires standard protection", code=m.ERR_DEVICE_E2EE_UNSUPPORTED
+            )
+        if require_cli and owner.orches_cli_installed is not True:
+            raise ForbiddenError(
+                "Install the channel's Orches CLI on PATH", code=m.ERR_DEVICE_ORCHES_CLI_REQUIRED
             )
         return owner
 

@@ -47,6 +47,7 @@ async def _register_user_and_device(
         await app.state.device_service.handle_presence_report(
             authenticated_device_id=device["id"],
             report=PresenceReport(
+                orches_cli_installed=True,
                 device_id=device["id"],
                 platform="macos",
                 connector_version="3.0.2",

@@ -67,6 +67,7 @@ class DeviceRow:
     e2e_public_key_hint: str | None
     created_at: str
     last_seen_at: str
+    orches_cli_installed: bool | None = None
     color: str | None = None
 
 

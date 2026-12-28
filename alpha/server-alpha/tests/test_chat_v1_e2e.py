@@ -39,6 +39,7 @@ from aa_control.core.chat_models import (
     ArtifactChunk,
     ArtifactInput,
     ArtifactResponse,
+    CatchupResponse,
     ChatOkResponse,
     CreateRoomInviteResponse,
     ListArtifactsResponse,
@@ -74,6 +75,11 @@ class _CreateRoomReq(BaseModel):
 
 class _WatchRoomReq(BaseModel):
     room_id: str
+
+
+class _CatchupReq(BaseModel):
+    room_id: str
+    as_handle: str
 
 
 class _SendMsgReq(BaseModel):
@@ -353,6 +359,7 @@ async def test_aa_chat_v1_real_local_router_e2e(
                 await app.state.device_service.handle_presence_report(
                     authenticated_device_id=dev_id,
                     report=PresenceReport(
+                        orches_cli_installed=True,
                         device_id=dev_id,
                         platform="macos",
                         connector_version="3.0.2",
@@ -527,8 +534,16 @@ async def test_aa_chat_v1_real_local_router_e2e(
                     payload = json.loads(await asyncio.wait_for(peer.readline(), 3))
                     assert payload["session_id"] == "codex:e2e1"
                     assert payload["client_msg_id"] == "chat_msg_" + sent.deliveries[0].id
-                    assert "run smoke" in payload["parts"][0]["text"]
-                    assert "orches-alpha group post" in payload["parts"][0]["text"]
+                    prompt = payload["parts"][0]["text"]
+                    assert "run smoke" not in prompt
+                    assert f"orches-alpha group catchup {room_id} --as codex-e2e" in prompt
+                    assert f"orches-alpha group reply {sent.deliveries[0].id} -" in prompt
+                    pulled = await alice_mesh.call_unary(
+                        CHAT_SERVICE_NAME, "catchup_group",
+                        _CatchupReq(room_id=room_id, as_handle="codex-e2e"), CatchupResponse,
+                    )
+                    assert "run smoke" in pulled.events[0].text
+                    assert pulled.pending_deliveries[0].delivery_id == sent.deliveries[0].id
                     # All production outbound methods use the real targeted service through DeviceGate.
                     adapter = chat.ctx.device
                     target = (dev_id, uid, "codex:e2e1")

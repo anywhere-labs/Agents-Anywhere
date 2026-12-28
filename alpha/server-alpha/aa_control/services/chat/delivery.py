@@ -14,7 +14,7 @@ from aa_control.core.chat_rules import DeviceError, expired, fingerprint, member
 from aa_control.core.errors import ControlError, ForbiddenError, ValidationError
 from aa_control.core.utc import utc_now, utc_now_iso
 
-from .envelope import envelope, instructions
+from .envelope import envelope
 from .ports import Context
 from .rooms import system
 
@@ -135,7 +135,7 @@ class DeliveryWorker:
         ack = None
         try:
             async with self.ctx.db.transaction(rid) as tx:
-                await self.ctx.require_device(tx, p)
+                await self.ctx.require_device(tx, p, require_cli=True)
             if not await self.ctx.online(p.device_id):
                 raise DeviceError("offline")
             target = (p.device_id, p.added_by_user_id, p.session_id)
@@ -150,10 +150,12 @@ class DeliveryWorker:
                     await tx.deliveries.update([d.id], lease_token=None, lease_until=None)
                     return
                 p = member_by_id(await tx.members(rid), pid)
-                await self.ctx.require_device(tx, p)
+                await self.ctx.require_device(tx, p, require_cli=True)
                 await tx.member(rid, d.initiator_id)
                 if mode == "interrupt":
                     await tx.admission(d.initiator_id, p.device_id)
+                roster_sent = d.role == "primary" and p.last_roster_version != room.roster_version
+                sent_epoch = p.aap_epoch
                 text = await envelope(tx, self.ctx.command, p, d, room)
                 await tx.deliveries.update([d.id], dispatched_at=utc_now_iso())
             if mode == "interrupt":
@@ -221,14 +223,16 @@ class DeliveryWorker:
                     error_code=None,
                     dispatched_at=current.dispatched_at,
                 )
-            if ack and not current.last_revision and ack.outcome != "queued":
+            if ack:
                 p = member_by_id(await tx.members(rid), pid)
-                await tx.change_member(
-                    pid,
-                    last_delivered_seq=max(p.last_delivered_seq, d.event_seq),
-                    last_roster_version=room.roster_version,
-                )
-                await activity(tx, ch, p, "running")
+                # A queued notification also carries the roster. Never acknowledge messages
+                # here or overwrite a newer catchup/epoch change that beat the send ack.
+                if roster_sent and (not sent_epoch or sent_epoch == p.aap_epoch):
+                    await tx.change_member(
+                        pid, last_roster_version=max(p.last_roster_version, room.roster_version)
+                    )
+                if not current.last_revision and ack.outcome != "queued":
+                    await activity(tx, ch, p, "running")
             await tx.deliveries.update([d.id], lease_until=None, lease_token=None, **changes)
             ch.deliveries.append(d.id)
         if len(scheduled) > 1 and not changes["next_attempt_at"]:
@@ -236,8 +240,8 @@ class DeliveryWorker:
         if ack and current.finished_at:
             await self._nudge(p, current)
 
-    async def on_device_online(self, did, *, mode_hint):
-        await self._presence(did, "idle" if mode_hint == "normal" else "paused_e2ee")
+    async def on_device_online(self, did, *, mode_hint, cli_changed=False):
+        await self._presence(did, "idle" if mode_hint == "normal" else "paused_e2ee", cli_changed)
 
     async def on_device_mode_changed(self, did, *, mode_hint):
         await self.on_device_online(did, mode_hint=mode_hint)
@@ -245,7 +249,7 @@ class DeliveryWorker:
     async def on_device_offline(self, did):
         await self._presence(did, "offline")
 
-    async def _presence(self, did, state):
+    async def _presence(self, did, state, cli_changed=False):
         members = await self.ctx.device_members(did)
         if not members:
             return
@@ -262,7 +266,7 @@ class DeliveryWorker:
                 ch.acl = True
         if state == "idle":
             async with self.ctx.db.transaction() as tx:
-                await tx.deliveries.awaken(did)
+                await tx.deliveries.awaken(did, cli_changed=cli_changed)
             self.wake()
 
     async def list_tracked_sessions(self, device_id):
@@ -355,11 +359,14 @@ class DeliveryWorker:
                 )
                 if await tx.deliveries.active(d):
                     await activity(tx, ch, p, state, None if finished else detail)
-                    await tx.change_member(
-                        p.id,
-                        last_delivered_seq=max(p.last_delivered_seq, d.event_seq),
-                        aap_epoch=epoch,
-                    )
+                    # AAP get_session has no epoch. A changed live turn epoch invalidates
+                    # the roster for the next pull or primary doorbell, never the read cursor.
+                    if p.aap_epoch != epoch:
+                        await tx.change_member(
+                            p.id,
+                            aap_epoch=epoch,
+                            last_roster_version=0 if p.aap_epoch else p.last_roster_version,
+                        )
                 status = (
                     "replied"
                     if d.reply_event_id
@@ -470,8 +477,12 @@ class DeliveryWorker:
                 or not await tx.deliveries.active(current)
             ):
                 return
-            member_by_id(await tx.members(p.room_id), p.id)
-            await self.ctx.require_device(tx, p)
+            p = member_by_id(await tx.members(p.room_id), p.id)
+            try:
+                await self.ctx.require_device(tx, p, require_cli=True)
+            except ForbiddenError:
+                return
+            text = await envelope(tx, self.ctx.command, p, d, room, nudge=True)
             await tx.deliveries.update([d.id], nudged_at=utc_now_iso())
         try:
             await self.ctx.device.send(
@@ -479,7 +490,7 @@ class DeliveryWorker:
                 p.added_by_user_id,
                 p.session_id,
                 "chat_nudge_" + d.id,
-                instructions(self.ctx.command, p, d),
+                text,
                 "auto",
             )
         except DeviceError:

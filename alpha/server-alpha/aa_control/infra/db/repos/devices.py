@@ -21,6 +21,7 @@ def _to_device(row: Any) -> DeviceRow:
         name=str(row["name"]),
         platform=str(row["platform"]),
         connector_version=str(row["connector_version"]),
+        orches_cli_installed=row["orches_cli_installed"],
         mode_hint=str(row["mode_hint"]),
         e2e_public_key_hint=row["e2e_public_key_hint"],
         created_at=str(row["created_at"]),
@@ -193,11 +194,13 @@ class DevicesRepoMixin(RepositoryBase):
         last_seen_at: str,
         color: str | None = None,
         clear_color: bool = False,
+        orches_cli_installed: bool | None = None,
     ) -> DeviceRow | None:
         async with self._engine.begin() as conn:
             values: dict[str, Any] = {
                 "platform": platform,
                 "connector_version": connector_version,
+                "orches_cli_installed": orches_cli_installed,
                 "mode_hint": mode_hint,
                 "last_seen_at": last_seen_at,
             }

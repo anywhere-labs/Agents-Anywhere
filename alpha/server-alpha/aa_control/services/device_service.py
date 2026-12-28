@@ -77,6 +77,7 @@ def merge_owned_device(row: DeviceRow, presence: PresenceSnapshot | None) -> Dev
         color=row.color,
         platform=(presence.platform if presence is not None else row.platform),  # type: ignore[arg-type]
         connector_version=presence.connector_version if presence is not None else row.connector_version,
+        orches_cli_installed=(presence or row).orches_cli_installed,
         mode_hint=mode_hint,  # type: ignore[arg-type]
         presence="online" if presence is not None else "offline",
         created_at=row.created_at,
@@ -102,6 +103,7 @@ def merge_shared_device(shared: SharedDeviceRow, presence: PresenceSnapshot | No
         color=row.color,
         platform=(presence.platform if presence is not None else row.platform),  # type: ignore[arg-type]
         connector_version=presence.connector_version if presence is not None else row.connector_version,
+        orches_cli_installed=(presence or row).orches_cli_installed,
         mode_hint=mode_hint,  # type: ignore[arg-type]
         presence="online" if presence is not None else "offline",
         created_at=row.created_at,
@@ -253,6 +255,7 @@ class DeviceService:
                 mode_hint=next_mode,
                 platform=presence.platform,
                 connector_version=req.connector_version or presence.connector_version,
+                orches_cli_installed=presence.orches_cli_installed,
                 last_seen_at=presence.last_seen_at,
                 router_ids=presence.router_ids,
                 summary=presence.summary if next_mode == "normal" else None,
@@ -325,6 +328,7 @@ class DeviceService:
             device_id=authenticated_device_id,
             platform=report.platform,
             connector_version=report.connector_version,
+            orches_cli_installed=report.orches_cli_installed,
             mode_hint=report.mode_hint,
             e2e_public_key_hint=sanitized_e2e_hint,
             last_seen_at=last_seen,
@@ -339,6 +343,7 @@ class DeviceService:
             mode_hint=report.mode_hint,
             platform=report.platform,
             connector_version=report.connector_version,
+            orches_cli_installed=report.orches_cli_installed,
             last_seen_at=last_seen,
             router_ids=self._routers.router_ids,
             summary=sanitized_summary,
@@ -364,7 +369,10 @@ class DeviceService:
         record = await self._publish_device_upsert_to_all(row, snapshot)
         if self._chat_router is not None:
             try:
-                await self._chat_router.on_device_online(row.id, mode_hint=report.mode_hint)
+                await self._chat_router.on_device_online(
+                    row.id, mode_hint=report.mode_hint,
+                    cli_changed=existing.orches_cli_installed != report.orches_cli_installed,
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("chat online hook failed device={} err={}", row.id, exc)
         return record

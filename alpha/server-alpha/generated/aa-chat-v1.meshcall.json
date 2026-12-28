@@ -3611,6 +3611,499 @@
           "duplex_reason": null
         },
         {
+          "name": "catchup_group",
+          "stream": "unary",
+          "request": {
+            "module": "aa_control.rpc.chat_service",
+            "qualname": "ChatRpcServiceCatchupGroupRequest",
+            "schema": {
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "as_handle": {
+                  "title": "As Handle",
+                  "type": "string"
+                },
+                "limit": {
+                  "default": 50,
+                  "title": "Limit",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "room_id",
+                "as_handle"
+              ],
+              "title": "ChatRpcServiceCatchupGroupRequest",
+              "type": "object"
+            }
+          },
+          "parameters": [
+            "room_id",
+            "as_handle",
+            "limit"
+          ],
+          "response": {
+            "module": "aa_control.core.chat_models",
+            "qualname": "CatchupResponse",
+            "schema": {
+              "$defs": {
+                "Artifact": {
+                  "description": "A group deliverable. The Drive reference is not a download credential.",
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "drive_file",
+                        "github_pr",
+                        "github_issue",
+                        "git_branch",
+                        "link"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "summary": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Summary"
+                    },
+                    "drive_file_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Drive File Id"
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Url"
+                    },
+                    "repo": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Repo"
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Number"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "State"
+                    },
+                    "branch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Branch"
+                    },
+                    "commit_sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Commit Sha"
+                    },
+                    "artifact_id": {
+                      "title": "Artifact Id",
+                      "type": "string"
+                    },
+                    "room_id": {
+                      "title": "Room Id",
+                      "type": "string"
+                    },
+                    "producer_participant_id": {
+                      "title": "Producer Participant Id",
+                      "type": "string"
+                    },
+                    "producer_display_name": {
+                      "title": "Producer Display Name",
+                      "type": "string"
+                    },
+                    "filename": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Filename"
+                    },
+                    "size_bytes": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Size Bytes"
+                    },
+                    "mime_type": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Mime Type"
+                    },
+                    "source_event_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Event Seq"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "archived_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Archived At"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "artifact_id",
+                    "room_id",
+                    "producer_participant_id",
+                    "producer_display_name",
+                    "created_at"
+                  ],
+                  "title": "Artifact",
+                  "type": "object"
+                },
+                "CatchupEvent": {
+                  "properties": {
+                    "seq": {
+                      "title": "Seq",
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "enum": [
+                        "message",
+                        "notice"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "handle": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Handle"
+                    },
+                    "display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Display Name"
+                    },
+                    "text": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Text"
+                    },
+                    "target_handle": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Target Handle"
+                    },
+                    "artifact_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Artifact Id"
+                    },
+                    "reply_to_seq": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Reply To Seq"
+                    }
+                  },
+                  "required": [
+                    "seq",
+                    "kind"
+                  ],
+                  "title": "CatchupEvent",
+                  "type": "object"
+                },
+                "CatchupMember": {
+                  "properties": {
+                    "handle": {
+                      "title": "Handle",
+                      "type": "string"
+                    },
+                    "display_name": {
+                      "title": "Display Name",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "human",
+                        "agent",
+                        "system"
+                      ],
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "leader": {
+                      "default": false,
+                      "title": "Leader",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "handle",
+                    "display_name",
+                    "kind"
+                  ],
+                  "title": "CatchupMember",
+                  "type": "object"
+                },
+                "PendingReply": {
+                  "properties": {
+                    "delivery_id": {
+                      "title": "Delivery Id",
+                      "type": "string"
+                    },
+                    "event_seq": {
+                      "title": "Event Seq",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "delivery_id",
+                    "event_seq"
+                  ],
+                  "title": "PendingReply",
+                  "type": "object"
+                }
+              },
+              "properties": {
+                "room_id": {
+                  "title": "Room Id",
+                  "type": "string"
+                },
+                "title": {
+                  "title": "Title",
+                  "type": "string"
+                },
+                "as_handle": {
+                  "title": "As Handle",
+                  "type": "string"
+                },
+                "after_seq": {
+                  "title": "After Seq",
+                  "type": "integer"
+                },
+                "read_seq": {
+                  "title": "Read Seq",
+                  "type": "integer"
+                },
+                "has_more": {
+                  "title": "Has More",
+                  "type": "boolean"
+                },
+                "events": {
+                  "items": {
+                    "$ref": "#/$defs/CatchupEvent"
+                  },
+                  "title": "Events",
+                  "type": "array"
+                },
+                "members": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/CatchupMember"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Members"
+                },
+                "artifacts": {
+                  "items": {
+                    "$ref": "#/$defs/Artifact"
+                  },
+                  "title": "Artifacts",
+                  "type": "array"
+                },
+                "pending_deliveries": {
+                  "items": {
+                    "$ref": "#/$defs/PendingReply"
+                  },
+                  "title": "Pending Deliveries",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "room_id",
+                "title",
+                "as_handle",
+                "after_seq",
+                "read_seq",
+                "has_more",
+                "events",
+                "artifacts",
+                "pending_deliveries"
+              ],
+              "title": "CatchupResponse",
+              "type": "object"
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "binding": "instance",
+          "description": "Pull an authorized Agent's next page and acknowledge its read and roster cursors.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "create_room",
           "stream": "unary",
           "request": {

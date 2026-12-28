@@ -453,6 +453,7 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
     await app.state.device_service.handle_presence_report(
         authenticated_device_id=dev2["id"],
         report=PresenceReport(
+            orches_cli_installed=True,
             device_id=dev2["id"],
             platform="linux",
             connector_version="3.0.2",
@@ -545,6 +546,7 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
         "list_groups",
         "get_group_status",
         "read_group_messages",
+        "catchup_group",
         "list_group_members",
         "post_group_message",
         "list_group_artifacts",
@@ -618,6 +620,21 @@ async def test_mcp_five_group_tools_and_grant_device_allowlist(app, http_client)
     assert len(notice_events) == 2, (
         "Agent-facing read_group_messages must NOT collapse private_chat notices"
     )
+    await chat.delivery.report_private_chat_activity(
+        dev2["id"], "claude:d2", "elsewhere", utc_now_iso(), actor_user_id=alice_id
+    )
+    # Both devices belong to Alice. Even a caller authorized for both must not see dev2 notices.
+    page = await chat.messages.catchup_group(alice_id, room_id, "bot-d1")
+    assert [e.target_handle for e in page.events if e.kind == "notice"] == ["bot-d1", "bot-d1"]
+    denied = await _call_tool_raw("catchup_group", dict(room_id=room_id, as_handle="bot-d2"))
+    assert "error" in denied or denied["result"]["isError"]
+    notified = await _call_tool("post_group_message", dict(room_id=room_id, content="@bot-d1 new request"))
+    await chat.delivery.run_once()
+    pulled = (await _call_tool("catchup_group", dict(room_id=room_id, as_handle="bot-d1")))["structuredContent"]
+    delivery = notified["structuredContent"]["deliveries"][0]
+    assert pulled["pending_deliveries"] == [{"delivery_id": delivery["id"], "event_seq": delivery["event_seq"]}]
+    sent = await _call_tool("post_group_message", dict(content="public answer", delivery_id=delivery["id"]))
+    assert sent["structuredContent"]["event"]["message"]["reply_to_seq"] == delivery["event_seq"]
 
 
 # ---------------------------------------------------------------------------
@@ -940,7 +957,9 @@ async def test_crash_recovery_late_ack_no_replay_and_trigger_after_long_history(
     calls = [x for x in g.pool.calls if x.method == "send"]
     assert len(calls) == 1 and d.event_seq == 122
     prompt = calls[0].payload["parts"][0]["text"]
-    assert "触发本轮" in prompt and "orches-alpha group post" in prompt and d.id in prompt
+    assert "触发本轮" not in prompt and "orches-alpha group catchup" in prompt and d.id in prompt
+    page = await g.chat.messages.catchup_group(g.uid, g.rid, g.p.handle)
+    assert page.events[-1].seq == 122 and "触发本轮" in page.events[-1].text
     assert (await receipt(g)).execution_status == "running"
     d2 = (await deliver(g, key="two")).deliveries[0]
     async with g.chat.ctx.db.transaction(g.rid) as tx:

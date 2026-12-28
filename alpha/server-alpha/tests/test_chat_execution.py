@@ -165,7 +165,10 @@ async def test_retried_older_delivery_owns_activity_not_the_unread_cursor(group)
     assert await report(g, old)
     assert (await member(g)).activity == "idle"
     async with g.chat.ctx.db.transaction() as tx:
-        assert (await tx.agents(g.did))[0].last_delivered_seq == newer.event_seq
+        assert (await tx.agents(g.did))[0].last_delivered_seq == 0
+    page = await g.chat.messages.catchup_group(g.uid, g.rid, g.p.handle)
+    assert [e.seq for e in page.events] == [old.event_seq, newer.event_seq]
+    assert page.read_seq == newer.event_seq
 
 
 async def test_thread_followups_and_competing_multi_source_release(group):
