@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -504,6 +504,28 @@ test("Local MCP file tools handle text/binary reads and return explicit offline 
   assert.equal(readFilePayload.structuredContent.is_binary, false);
   assert.equal(readFilePayload.structuredContent.content, "line-1\nline-2\nhello-mcp");
   assert.equal(readFilePayload.structuredContent.eof, true);
+
+  // A multi-byte text file larger than the default 32 KiB chunk paginates without losing characters.
+  const cjkText = "中".repeat(20_000);
+  const cjkPath = path.join(workDir, "notes", "cjk.txt");
+  writeFileSync(cjkPath, cjkText);
+  let cjkRead = "";
+  let cjkOffset: number | undefined = 0;
+  while (cjkOffset !== undefined) {
+    const res = await postJsonRpc(cfg.url!, cfg.token!, {
+      jsonrpc: "2.0",
+      id: 81,
+      method: "tools/call",
+      params: { name: "read_file", arguments: { path: cjkPath, offset_bytes: cjkOffset } },
+    });
+    const chunk = (res.json?.result as {
+      structuredContent: { is_binary: boolean; content: string; next_offset_bytes?: number };
+    }).structuredContent;
+    assert.equal(chunk.is_binary, false);
+    cjkRead += chunk.content;
+    cjkOffset = chunk.next_offset_bytes;
+  }
+  assert.equal(cjkRead, cjkText);
 
   // Write a binary file via base64 and verify read_file omits raw bytes.
   const binPath = path.join(workDir, "notes", "blob.bin");
