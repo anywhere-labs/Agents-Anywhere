@@ -790,7 +790,7 @@ export interface PresenceSnapshot {
 }
 
 export interface PresenceReport extends PresenceSnapshot {
-  orches_cli_installed: boolean;
+  orches_cli_installed?: boolean;
   device_id: string;
   platform: DevicePlatform;
   connector_version: string;
@@ -892,7 +892,7 @@ export class PresenceLoop {
   #stopController = new AbortController();
   #reportsSent = 0;
   #reportRequested = false;
-  #cliInstalled = false;
+  #cliInstalled: boolean | undefined;
   #cliCheckedAt = 0;
   #cliProbeRevision = 0;
   #lastError: string | undefined;
@@ -925,7 +925,7 @@ export class PresenceLoop {
     const color = this.#options.getColor?.() ?? null;
     const clearColor = !color && Boolean(this.#options.shouldClearColor?.());
     const report: PresenceReport = {
-      orches_cli_installed: this.#cliInstalled,
+      ...(this.#cliInstalled !== undefined ? { orches_cli_installed: this.#cliInstalled } : {}),
       device_id: this.#options.deviceId,
       platform: this.#options.platform,
       connector_version: this.#options.connectorVersion,
@@ -962,16 +962,16 @@ export class PresenceLoop {
   async refreshOrchesCli(immediate = true): Promise<void> {
     if (!this.#options.probeOrchesCli || (!immediate && Date.now() - this.#cliCheckedAt < 1000)) return;
     const revision = ++this.#cliProbeRevision;
-    // A disconnected network PATH entry must not stall the presence stream.
+    // Timeout or a failed probe is inconclusive. Only a completed scan can report removal.
     let timer: NodeJS.Timeout | undefined;
     const installed = await Promise.race([
-      this.#options.probeOrchesCli().catch(() => false),
-      new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), 500);
+      this.#options.probeOrchesCli().catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 500);
         timer.unref();
       }),
     ]).finally(() => clearTimeout(timer));
-    if (revision !== this.#cliProbeRevision) return;
+    if (revision !== this.#cliProbeRevision || installed === undefined) return;
     this.#cliCheckedAt = Date.now();
     const changed = installed !== this.#cliInstalled;
     this.#cliInstalled = installed;

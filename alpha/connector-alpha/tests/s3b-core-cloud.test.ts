@@ -365,6 +365,34 @@ const TOKEN_ENTRY = (router_url: string): RouterTokenEntry => ({
   expires_at: new Date(Date.now() + 7 * 24 * 3600_000).toISOString(),
 });
 
+test("PresenceLoop omits unknown CLI availability and preserves the last confirmed value on timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const options = {
+    deviceId: "dev-1", platform: "macos" as const, connectorVersion: "test",
+    getMode: () => "normal" as const, tokens: [],
+  };
+  assert.equal("orches_cli_installed" in new PresenceLoop(options).buildReport(), false);
+  let result: boolean | undefined;
+  const loop = new PresenceLoop({
+    ...options,
+    probeOrchesCli: () => result === undefined ? new Promise<boolean>(() => {}) : Promise.resolve(result),
+  });
+  const notify = t.mock.method(loop, "reportNow");
+  for (const expected of [undefined, true, false]) {
+    if (expected !== undefined) {
+      result = expected;
+      await loop.refreshOrchesCli();
+      assert.equal(loop.buildReport().orches_cli_installed, expected);
+    }
+    result = undefined;
+    const check = loop.refreshOrchesCli();
+    t.mock.timers.tick(500);
+    await check;
+    assert.equal(loop.buildReport().orches_cli_installed, expected);
+  }
+  assert.equal(notify.mock.callCount(), 2);
+});
+
 test("PresenceLoop streams reports, strips content in encrypted mode and reports now on demand", { timeout: 30_000 }, async (t) => {
   await using router = await LocalRouter.start({ port: 0 });
   const control = new FakeControl();

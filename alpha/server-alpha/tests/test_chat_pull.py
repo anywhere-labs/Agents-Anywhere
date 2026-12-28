@@ -105,6 +105,10 @@ async def test_cli_required_on_bind_dispatch_and_explicit_retry(group, app, inst
     await g.chat.delivery.run_once()
     assert (await receipt(g)).version == blocked.version
     assert not any(c.method in ("get_session", "send") for c in g.pool.calls)
+    with pytest.raises(ForbiddenError) as ex:
+        await g.chat.messages.retry_delivery(g.uid, g.rid, d.id)
+    assert ex.value.code == err
+    assert (await receipt(g)).version == blocked.version
     await heartbeat(app, g.did, True)
     await g.chat.messages.retry_delivery(g.uid, g.rid, d.id)
     await g.chat.delivery.run_once()
@@ -122,8 +126,13 @@ async def test_legacy_live_presence_cannot_reuse_stale_positive_db_flag(group):
     ).reason == m.ERR_DEVICE_ORCHES_CLI_REQUIRED
     await deliver(g)
     await g.chat.delivery.run_once()
-    assert (await receipt(g)).error_code == m.ERR_DEVICE_ORCHES_CLI_REQUIRED
+    blocked = await receipt(g)
+    assert blocked.error_code == m.ERR_DEVICE_ORCHES_CLI_REQUIRED
     assert not prompts(g)
+    with pytest.raises(ForbiddenError) as ex:
+        await g.chat.messages.retry_delivery(g.uid, g.rid, blocked.id)
+    assert ex.value.code == m.ERR_DEVICE_ORCHES_CLI_REQUIRED
+    assert (await receipt(g)).version == blocked.version
 
 
 async def test_uninstall_during_probe_blocks_send(group, app):
@@ -211,6 +220,7 @@ async def test_leader_cc_and_nudge_do_not_repeat_context(group):
     result = await deliver(g)
     d = next(d for d in result.deliveries if d.role == "primary")
     await g.chat.delivery.run_once()
+    await g.chat.messages.catchup_group(g.uid, g.rid, g.p.handle)
     assert await report(g, d, has_final_reply=True)
     frames = {frame.get("role"): frame for frame in prompts(g)}
     assert set(frames) == {"primary", "leader_cc", "nudge"}
@@ -222,6 +232,7 @@ async def test_leader_cc_and_nudge_do_not_repeat_context(group):
     )
     assert "group reply" not in cc.text and "成员：" not in cc.text
     nudge = frames["nudge"]
+    assert nudge.get("unread") == "0" and "新动态" not in nudge.text
     assert (
         "私聊" in nudge.text
         and f"group reply {d.id} -" in nudge.text
@@ -280,6 +291,33 @@ async def test_concurrent_pages_and_sidebar_cursor(group):
     assert not empty.events and not empty.artifacts and empty.read_seq == last.seq
 
 
+async def test_pending_replies_filter_before_limiting_to_latest_twenty(group):
+    g = group
+    rows = [(await deliver(g, key=str(i))).deliveries[0] for i in range(24)]
+    async with g.chat.ctx.db.transaction(g.rid, lock=True) as tx:
+        await tx.deliveries.update(
+            [d.id for d in rows],
+            dispatched_at=utc_now_iso(),
+            next_attempt_at=None,
+            status="delivered",
+            execution_status="running",
+        )
+        await tx.deliveries.update([rows[-1].id], expires_at="2000-01-01T00:00:00Z")
+        await tx.deliveries.update(
+            [rows[-2].id],
+            finished_at=utc_now_iso(),
+            has_final_reply=False,
+            execution_status="completed",
+        )
+        # Old Connectors can finish without reporting whether there was a final answer.
+        await tx.deliveries.update(
+            [rows[-3].id], finished_at=utc_now_iso(), execution_status="completed"
+        )
+        await tx.deliveries.update([rows[-4].id], has_final_reply=False)
+    page = await g.chat.messages.catchup_group(g.uid, g.rid, g.p.handle)
+    assert [p.delivery_id for p in page.pending_deliveries] == [d.id for d in rows[2:-2]]
+
+
 async def test_mcp_reply_resolution_and_authorization(group, app, http_client):
     g = group
     d = (await deliver(g)).deliveries[0]
@@ -308,10 +346,21 @@ async def test_mcp_reply_resolution_and_authorization(group, app, http_client):
         with pytest.raises(ForbiddenError):
             await call(uid, ids, "catchup_group", room_id=g.rid, as_handle=g.p.handle)
     await g.chat.rooms.update_participant(g.uid, g.rid, g.p.id, handle="renamed")
-    ok = await call(g.uid, [g.did], delivery_id=d.id, content="done")
+    ok = await call(
+        g.uid,
+        [g.did],
+        delivery_id=f" {d.id} ",
+        as_handle="renamed",
+        client_msg_id="r1",
+        content="done",
+    )
     assert ok["event"]["room_id"] == g.rid
     msg = ok["event"]["message"]
     assert msg["sender_participant_id"] == g.p.id and msg["reply_to_seq"] == d.event_seq
+    replay = await call(
+        g.uid, [g.did], in_reply_to_delivery_ids=[f" {d.id}\n"], client_msg_id="r1", content="done"
+    )
+    assert replay["deduplicated"] and replay["event"]["id"] == ok["event"]["id"]
     dup = await call(g.uid, [g.did], in_reply_to_delivery_ids=[d.id], content="late")
     assert dup["deduplicated"] and dup["event"]["id"] == ok["event"]["id"]
     page = await call(g.uid, [g.did], "catchup_group", room_id=g.rid, as_handle="renamed")

@@ -15,7 +15,7 @@
 
 - `DeviceRecord.orches_cli_installed` 取自对应通道的命令在 Connector 的 PATH 中是否可执行。两种保护模式都上报。缺失或 null 视为未安装。建群、添加会话、派发前要求标准保护且该值为 true，否则安装状态错误为 `aa.chat.v1.device_orches_cli_required`。卸载后失败的投递不自动重发，重新安装并上报后可手动重试。
 - `<aa-group room="rm_…" title="…" as="@a1" role="primary" delivery="dlv_…" seq="15" unread="3" after-seq="12">…</aa-group>` 是可折叠门铃。标题做 XML 转义。外部人类群另带 `external="true"`。主责门铃只在首次、成员表变化或收到新的 AAP epoch 后附简表。`leader_cc` 无需回复，`nudge` 提醒补发。门铃不含消息正文，不推进消息游标。
-- `catchup_group(room_id, as_handle, limit=50)` 为客户端 MeshCall 写操作及 Cloud MCP 工具（`sessions:write`）。`orches-alpha group catchup rm_… --as a1` 返回 `events`、`artifacts`、首读或变更时的 `members`、`pending_deliveries`（`delivery_id`、`event_seq`）。成员需有设备访问权且满足授权范围。仅返回同设备且同设备主的私聊活动提示，不读取私聊内容。`unread` 统计上次读取后可拉取的消息和提示，不含系统或审批事件。
+- `catchup_group(room_id, as_handle, limit=50)` 为客户端 MeshCall 写操作及 Cloud MCP 工具（`sessions:write`）。`orches-alpha group catchup rm_… --as a1` 返回 `events`、`artifacts`、首读或变更时的 `members`、`pending_deliveries`（`delivery_id`、`event_seq`）。待回复列表取最近 20 条未过期的主责回执，按消息序号升序返回，排除已结束且明确没有最终答复的轮次。成员需有设备访问权且满足授权范围。仅返回同设备且同设备主的私聊活动提示，不读取私聊内容。`unread` 统计上次读取后可拉取的消息和提示，不含系统或审批事件。
 - `after_seq` 是读取前的成员游标，`read_seq` 在事务中推进到本页末尾。每页最多 200 条动态，独立分页只发侧栏的交付物。`has_more` 为真时继续拉取。`group read` 可回看历史，不改变游标。指定回执回复时，游标最多推进到该回执的消息序号，不覆盖更晚的新消息。
 
 ## 可见性与执行

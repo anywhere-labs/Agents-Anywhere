@@ -93,21 +93,23 @@ class Deliveries:
         )
 
     async def pending_replies(self, rid, pid):
-        return (
-            await self.c.execute(
-                select(D.c.id, D.c.event_seq)
-                .where(
-                    D.c.room_id == rid,
-                    D.c.target_participant_id == pid,
-                    D.c.role == "primary",
-                    D.c.dispatched_at.is_not(None),
-                    D.c.reply_event_id.is_(None),
-                    D.c.status.not_in(("cancelled", "expired", "failed")),
-                    D.c.execution_status.not_in(("interrupted", "error")),
-                )
-                .order_by(D.c.event_seq)
+        recent = (
+            select(D.c.id, D.c.event_seq)
+            .where(
+                D.c.room_id == rid,
+                D.c.target_participant_id == pid,
+                D.c.role == "primary",
+                D.c.dispatched_at.is_not(None),
+                D.c.reply_event_id.is_(None),
+                D.c.expires_at > utc_now_iso(),
+                or_(D.c.finished_at.is_(None), D.c.has_final_reply.is_not(False)),
+                D.c.status.not_in(("cancelled", "expired", "failed")),
+                D.c.execution_status.not_in(("interrupted", "error")),
             )
-        ).all()
+            .order_by(D.c.event_seq.desc())
+            .limit(20)
+        )
+        return (await self.c.execute(recent)).all()[::-1]
 
     async def active(self, d):
         # A retry of an older group message can be the newest actual execution.

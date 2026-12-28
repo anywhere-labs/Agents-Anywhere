@@ -125,9 +125,9 @@ orches tools && orches call <tool_name> key=value --json
 | Devices / Agents / Projects | `orches devices` · `orches agents <dev>` · `orches projects <dev>` |
 | List / Read / Wait sessions | `orches sessions [-q Q] [-a AGENT]` · `orches sessions read [s1] [--max-turns N]` · `orches sessions wait [s1]` |
 | Create / Send / Stop / Approve | `orches sessions create <dev> <agent> ...` · `orches sessions send [s1] -` · `orches sessions stop [s1]` · `orches sessions approve [s1] <aid> --action <id>` |
-| Cloud Groups | `orches group ls` · `orches group status\|members\|read [g1]` · `orches group post [g1] - [--as <handle>]` |
+| Cloud Groups | `orches group ls` · `orches group status\|members\|read [g1]` · `orches group catchup [g1] --as <handle>` · `orches group reply <delivery_id> -` · `orches group post [g1] - [--as <handle>]` |
 | Files / Cloud Drive | `orches files ls\|search\|read\|write` · `orches drive ls\|save` |
 | Shell / Terminals | `orches exec <dev> -C <dir> -- <cmd>` · `orches term ls\|open\|read\|write\|close` |
 | Default device / Skill | `orches use <dev>` · `orches skill status\|install` |
 
-For full 27-tool parameter schemas, clickable `aa://` link grammar, exit codes, and native MCP setup, read [references/tools.md](references/tools.md).
+For full 30-tool parameter schemas, clickable `aa://` link grammar, exit codes, and native MCP setup, read [references/tools.md](references/tools.md).

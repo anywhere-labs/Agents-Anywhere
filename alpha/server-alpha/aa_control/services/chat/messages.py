@@ -140,12 +140,12 @@ class Messages:
             members = list(v.members.values())
             # Infer the sender from the live delivery target under the room lock.
             # Explicit legacy arguments still go through the same source and grant checks.
-            if in_reply_to_delivery_ids and not as_handle:
+            if in_reply_to_delivery_ids and (not as_handle or reply_to_seq is None):
                 related = await tx.deliveries.list(room_id, ids=[in_reply_to_delivery_ids[0]])
                 if not related:
                     raise NotFoundError("delivery unavailable")
-                target = member_by_id(members, related[0].target_participant_id)
-                as_handle = target.handle
+                if not as_handle:
+                    as_handle = member_by_id(members, related[0].target_participant_id).handle
                 if reply_to_seq is None:
                     reply_to_seq = related[0].event_seq
             sender = await v.sender(tx, as_handle)
@@ -334,7 +334,9 @@ class Messages:
                 return m.DeliveryResponse(delivery=d)
             if action == "retry":
                 p = member_by_id(v.members.values(), d.target_participant_id)
-                await self.ctx.require_device(tx, p)
+                await self.ctx.require_device(tx, p, require_cli=True)
+                # An offline device can still queue a retry. A live heartbeat must agree.
+                await self.ctx.online(p.device_id)
                 if policy == "interrupt" and (p.id not in v.access or d.role != "primary"):
                     raise ForbiddenError("cannot interrupt")
                 await tx.deliveries.update(

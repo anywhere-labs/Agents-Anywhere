@@ -612,7 +612,7 @@ function formatCatchup(command: string, data: Record<string, unknown>, roomId: s
   for (const e of events) {
     const sender = memberLabel(firstNonEmptyString(e.handle), firstNonEmptyString(e.display_name));
     if (e.kind === "notice") lines.push(`#${e.seq} ${sender} chatted privately with @${e.target_handle}`);
-    else lines.push(`#${e.seq} ${sender}${e.reply_to_seq ? ` → #${e.reply_to_seq}` : ""}: ${e.text}`);
+    else lines.push(`#${e.seq} ${sender}${e.reply_to_seq ? ` → #${e.reply_to_seq}` : ""}: ${e.text ?? ""}`);
   }
   const artifacts = rows("artifacts");
   for (const item of artifacts) lines.push(`Artifact: ${describeArtifact(item)}`);

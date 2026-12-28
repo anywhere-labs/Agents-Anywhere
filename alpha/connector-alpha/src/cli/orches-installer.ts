@@ -31,7 +31,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -480,6 +480,15 @@ function isDirInPath(dir: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platf
   return splitPathEnv(pathVal, platform).some((entry) => normalizePathForCompare(entry, platform) === target);
 }
 
+// Shell profiles and the Windows registry only affect future logins. Make the shim
+// visible to the running host and to Agents it spawns, without modifying injected envs.
+function prependHostBin(binDir: string, platform: NodeJS.Platform): void {
+  const win = platform === "win32";
+  const key = win && process.env.PATH === undefined && process.env.Path !== undefined ? "Path" : "PATH";
+  const current = process.env[key];
+  process.env[key] = current ? binDir + (win ? ";" : ":") + current : binDir;
+}
+
 interface PathResolution {
   /** First executable matching `command` in `$PATH` order (what the shell would actually execute). */
   firstExecutable: { path: string; managed: boolean } | null;
@@ -504,16 +513,13 @@ export async function orchesCliOnPath(opts: OrchesInstallerOptions = {}): Promis
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const profile = getChannelProfile(opts.channel ?? resolveChannel({ env }));
-  for (const candidate of commandPaths(physicalCommandName("orches", profile), env, platform)) {
-    try {
-      if (!(await stat(candidate)).isFile()) continue;
-      if (platform !== "win32") await access(candidate, fsConstants.X_OK);
-      return true;
-    } catch {
-      // Not installed or not executable in this PATH entry.
-    }
-  }
-  return false;
+  const candidates = new Set(commandPaths(physicalCommandName("orches", profile), env, platform));
+  // A slow network mount early in PATH must not block a later local hit.
+  const checks = Array.from(candidates, async (candidate) => {
+    if (!(await fs.stat(candidate)).isFile()) throw new Error("Not a file");
+    if (platform !== "win32") await fs.access(candidate, fsConstants.X_OK);
+  });
+  return Promise.any(checks).then(() => true, () => false);
 }
 
 function resolveCommandOnPath(
@@ -1223,13 +1229,13 @@ async function isWindowsUserPathConfigured(
 
 export async function getOrchesSetupStatus(
   opts: OrchesInstallerOptions = {},
-  internalOptions: { freshRegistryCheck?: boolean } = {},
+  internalOptions: { afterInstall?: boolean } = {},
 ): Promise<OrchesSetupStatus> {
   const config = resolveInstallerConfig(opts);
   const binDir = resolveOrchesInstallBinDir(opts);
   const orches = inspectCommand("orches", binDir, config);
   const anywhereCli = inspectCommand("anywhere-cli", binDir, config);
-  const inPath = isDirInPath(binDir, config.env, config.platform);
+  let inPath = isDirInPath(binDir, config.env, config.platform);
   const pathExportLine = formatShellPathHint(binDir, config.homeDir, config.env, config.platform);
 
   const canInstallCli = Boolean(config.orchesBin || (config.bundledNodeBin && config.orchesEntry) || config.cliEntry);
@@ -1244,10 +1250,18 @@ export async function getOrchesSetupStatus(
   const cliInstalled = managedInstalled || externalOrchesReady;
   const pathConfigured =
     inPath ||
-    !managedInstalled ||
+    !orches.managed ||
     (config.platform === "win32"
-      ? await isWindowsUserPathConfigured(binDir, config, Boolean(internalOptions.freshRegistryCheck))
+      ? await isWindowsUserPathConfigured(binDir, config, Boolean(internalOptions.afterInstall))
       : isPosixProfileConfigured(binDir, config.homeDir, config.env, config.platform, config.channel));
+  if (!opts.env && !inPath && orches.managed && (internalOptions.afterInstall || pathConfigured)) {
+    // Recheck after the asynchronous registry lookup in case setup changed concurrently.
+    const shim = inspectShimFile(orches.path, config.platform, config.channel);
+    if (shim.state === "managed" && shim.executable && !isDirInPath(binDir, process.env, config.platform)) {
+      prependHostBin(binDir, config.platform);
+    }
+    inPath = isDirInPath(binDir, process.env, config.platform);
+  }
   const cliUpToDate = managedInstalled
     ? orches.up_to_date && (!config.cliEntry || anywhereCli.up_to_date) && pathConfigured
     : externalOrchesReady;
@@ -1364,7 +1378,7 @@ export async function installOrchesCli(
     }
   }
 
-  const status = await getOrchesSetupStatus(opts, { freshRegistryCheck: true });
+  const status = await getOrchesSetupStatus(opts, { afterInstall: true });
   const effectiveUpToDate = pathError === null && status.cli_up_to_date;
   const fullyInstalled = status.cli_installed && effectiveUpToDate;
   const error =

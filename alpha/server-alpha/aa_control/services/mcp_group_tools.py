@@ -264,6 +264,7 @@ async def execute_mcp_group_tool(
             ids = [arguments["delivery_id"]]
         if not isinstance(ids, list) or not all(isinstance(x, str) and x.strip() for x in ids):
             raise ValidationError("invalid delivery ids")
+        ids = [x.strip() for x in ids]
         if ids and not room_id:
             room_id = await chat_service.messages.reply_room(grant.user_id, ids[0])
     if not room_id:

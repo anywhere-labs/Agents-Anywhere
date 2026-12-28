@@ -23,7 +23,8 @@ async def envelope(tx, command, p, d, room, *, nudge=False):
     if room.has_external_humans:
         attrs["external"] = "true"
     header = " ".join(f'{k}="{_attribute(v)}"' for k, v in attrs.items())
-    identity = f"你是群聊「{room.title}」的 @{p.handle}，有 {unread} 条新动态。"
+    identity = f"你是群聊「{room.title}」的 @{p.handle}"
+    identity += "。" if nudge and not unread else f"，有 {unread} 条新动态。"
     catchup = f"{command} group catchup {room.id} --as {p.handle}"
     reply = f"{command} group reply {d.id} -"
     if role == "leader_cc":

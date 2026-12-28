@@ -38,7 +38,7 @@ By default, `orches` outputs **compact Natural Language** designed for both codi
 
 ---
 
-## 2. Detailed Tool Contracts (27 MCP Tools)
+## 2. Detailed Tool Contracts (30 MCP Tools)
 
 Every `orches` resource command maps 1:1 to an underlying MCP tool (and can always be invoked directly via `orches call <tool_name> '<json>' --json`).
 
@@ -128,7 +128,7 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 ### `catchup_group` (`sessions:write`, Cloud MCP)
 - `orches group catchup [group] [--as HANDLE] [--limit N] [--json]`. Supply `--as` or set `AA_GROUP_HANDLE`.
 - Pass `room_id`, `as_handle` and optional `limit` (1–200, default 50). This advances the Agent cursor. Use `group read` for a non-consuming history query.
-- Returns `events`, `artifacts`, optional `members`, `pending_deliveries`, `after_seq`, `read_seq` and `has_more`. Repeat while `has_more`. Private notices only refer to sessions on the same device with the same owner.
+- Returns `events`, `artifacts`, optional `members`, `pending_deliveries`, `after_seq`, `read_seq` and `has_more`. Repeat while `has_more`. `pending_deliveries` lists the 20 most recent unexpired requests awaiting a reply, oldest first. It omits completed turns that produced no answer. Private notices only refer to sessions on the same device with the same owner.
 
 ### `post_group_message` (`sessions:write`, Cloud MCP)
 - Reply directly via `orches group reply <delivery_id> [text | -] [--text T | --stdin | --prompt-file F] [--client-msg-id KEY] [--json]`. Pass `content` and `delivery_id` or `in_reply_to_delivery_ids` to MCP. The server resolves the room, Agent and thread and checks access. Retry with the same key.

@@ -435,11 +435,12 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
     }
     if (name === "catchup_group") {
       ok({
-        room_id: room1Id, title: "Release War Room", as_handle: "coder", after_seq: 9, read_seq: 11, has_more: true,
+        room_id: room1Id, title: "Release War Room", as_handle: "coder", after_seq: 9, read_seq: 12, has_more: true,
         members: [{ handle: "coder", kind: "agent", display_name: "前端", leader: true }],
         events: [
           { seq: 10, kind: "message", handle: "alice", display_name: "Alice", text: "Please review" },
-          { seq: 11, kind: "notice", display_name: "Alice", target_handle: "coder" },
+          { seq: 11, kind: "message", handle: "alice", display_name: "Alice", artifact_id: "art_123" },
+          { seq: 12, kind: "notice", display_name: "Alice", target_handle: "coder" },
         ],
         artifacts: [{ kind: "github_pr", title: "Build PR", url: "https://github.com/a/b/pull/9" }],
         pending_deliveries: [{ delivery_id: "dlv_123", event_seq: 10 }],
@@ -492,15 +493,16 @@ test("orches group ls/status/members/read/post: short handles g1, stdin heredoc,
   await t.test("catchup pulls one bounded page; reply never inherits another room or Agent", async () => {
     const args = [...baseArgs, "group"];
     const pull = createMemoryIo();
-    assert.equal(await runOrchesCli([...args, "catchup", "g1", "--as", "@coder", "--limit", "2"], pull), 0, pull.err());
+    assert.equal(await runOrchesCli([...args, "catchup", "g1", "--as", "@coder", "--limit", "3"], pull), 0, pull.err());
     assert.equal(toolCalls.at(-1)?.name, "catchup_group");
-    assert.deepEqual(toolCalls.at(-1)?.args, { room_id: room1Id, as_handle: "coder", limit: 2 });
+    assert.deepEqual(toolCalls.at(-1)?.args, { room_id: room1Id, as_handle: "coder", limit: 3 });
     for (const part of ["@coder (前端)", "#10", "Please review", "chatted privately", "Build PR", "orches-alpha group reply dlv_123 -", "More:", `aa://groups/${room1Id}`]) {
       assert.ok(pull.out().includes(part), pull.out());
     }
+    assert.doesNotMatch(pull.out(), /undefined/);
     const viaEnv = createMemoryIo("", { AA_GROUP_ID: room1Id, AA_GROUP_HANDLE: "@coder" });
     assert.equal(await runOrchesCli([...args, "catchup", "--json"], viaEnv), 0, viaEnv.err());
-    assert.equal(JSON.parse(viaEnv.out()).data.read_seq, 11);
+    assert.equal(JSON.parse(viaEnv.out()).data.read_seq, 12);
     const fp = path.join(dataDir, "reply.txt");
     writeFileSync(fp, "done\nsecond line\n");
     for (const source of [["-"], ["--stdin"], ["--text", "done\nsecond line"], ["--prompt-file", fp], ["done\nsecond line"]]) {
