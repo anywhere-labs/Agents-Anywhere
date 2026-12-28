@@ -29,6 +29,7 @@ import {
   resolveAgyDesktopIntegration,
   resolveAgyTransport,
   resolveClaudeExecutableForSpec,
+  withClaudeEntrypoint,
 } from "./registry.js";
 import type { BuiltinAgentDriverDeps } from "./types.js";
 
@@ -99,7 +100,7 @@ export const ClaudeDriverPlugin = defineAgentDriverPlugin<
       agentTitle: title,
       claudeExecutable,
       defaultCwd,
-      env,
+      env: withClaudeEntrypoint(spec, env),
       onStderr,
     });
     if (signal?.aborted) {

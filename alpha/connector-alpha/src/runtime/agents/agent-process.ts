@@ -31,6 +31,7 @@ export {
   resolveAgyDesktopIntegration,
   resolveAgyTransport,
   resolveClaudeExecutableForSpec,
+  withClaudeEntrypoint,
   type AgentHandle,
   type AgentHandlerFactory,
   type AgentHandlerFactoryInput,
