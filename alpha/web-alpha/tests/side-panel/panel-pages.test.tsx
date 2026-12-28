@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+// @vitest-environment-options {"settings":{"enableCSSFileLoading":false,"handleDisabledFileLoadingAsSuccess":true}}
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { setLocale } from "@/components/i18n-provider"
@@ -7,7 +8,8 @@ import { SidePanel } from "@/components/conversation/side-panel"
 import { PanelNewTab } from "@/components/conversation/panel-new-tab"
 import { PanelPorts, portRows } from "@/components/conversation/panel-ports"
 import { FileBrowser, FilePreview, FileFallbackActionCard } from "@/components/workbench/file-browser"
-import { panelProgress, latestPlan, matchingEdits, isLocalPage } from "@/lib/workbench/panel-files"
+import { panelProgress, latestPlan, isLocalPage, nestedFileQuery } from "@/lib/workbench/panel-files"
+import * as nativeUi from "@/lib/mobile-embed/native-ui"
 import { buildLocalPage } from "@/lib/workbench/local-page"
 import type { Control, Message, ReadFileResult } from "@/lib/types/v3"
 import type { DeviceTunnelManager, PreviewInfo } from "@/lib/mesh/device-tunnel"
@@ -98,9 +100,6 @@ describe("new conversation tab", () => {
       output: edit.path,
       rest: [recent[1]],
     })
-    expect(matchingEdits([edit, { ...edit, status: "deleted" }], "teST", "C:\\repo")).toEqual([
-      "C:\\repo\\docs\\test.HTML",
-    ])
   })
   it("discloses plan, child and background output in place, then collapses history when finished", () => {
     const registry = new SlotRegistry()
@@ -277,6 +276,104 @@ describe("browser and local resources", () => {
     expect(result.src).toContain("Content-Security-Policy")
     expect(result.src).not.toContain("<base ")
   })
+  it("preserves root attributes, trims local references and leaves valid CSS for missing resources", async () => {
+    const html = `<!doctype html><html class="dark" lang="zh-CN" data-theme="night">
+      <head><style>@font-face{src:url(font.woff2) format("woff2")}body{cursor:url(missing.png), auto}</style></head>
+      <body><img src="   data:image/png;base64,AA==  "><a href=" #jump">Jump</a></body></html>`
+    const result = await buildLocalPage(
+      html,
+      "/repo/index.html",
+      {
+        list: async () => ({ path: "/repo", parent: "/", truncated: false, entries: [] }),
+        read: vi.fn(),
+      },
+      new AbortController().signal
+    )
+    expect(result.src).toContain('<html class="dark" lang="zh-CN" data-theme="night">')
+    expect(result.src).toContain('src:url("about:invalid") format("woff2")')
+    expect(result.src).toContain('cursor:url("about:invalid"), auto')
+    expect(result.src).toContain('src="data:image/png;base64,AA=="')
+    expect(result.src).toContain("#jump")
+  })
+  it("propagates cancellation during the last asset read instead of returning a partial page", async () => {
+    const abort = new AbortController()
+    const error = new DOMException("Cancelled", "AbortError")
+    const page = buildLocalPage(
+      '<img src="test.png">',
+      "/repo/abort.html",
+      {
+        list: async () => ({ path: "/repo", parent: "/", truncated: false, entries: [entry("test.png")] }),
+        read: async () => {
+          abort.abort(error)
+          throw error
+        },
+      },
+      abort.signal
+    )
+    await expect(page).rejects.toBe(error)
+  })
+  it("offers the source when the local document cannot be built", async () => {
+    vi.spyOn(DOMParser.prototype, "parseFromString").mockImplementationOnce(() => {
+      throw new Error("unavailable")
+    })
+    const { container } = preview("/repo/error.html", "<body>hello</body>")
+    expect(await screen.findByText(/Can’t preview this page/)).toBeTruthy()
+    expect(container.querySelector("iframe")).toBeNull()
+    fireEvent.click(screen.getByText("Source"))
+    expect(container.querySelector("[data-line]")).toBeTruthy()
+  })
+  it("keeps the local page and its assets mounted when cancelling edits", async () => {
+    const path = "/repo/edit.html"
+    const content = '<title>Original</title><img src="icon.png">'
+    const listDirs = vi.fn(async () => ({ path: "/repo", entries: [entry("icon.png")] }))
+    const readFile = vi.fn(async (_device: unknown, p: string) => read(p, p === path ? content : "icon"))
+    const tm = manager({
+      listDirs,
+      readFile,
+      statFile: async () => ({ size: content.length, mtime: "2025-05-06" }),
+    })
+    const { container } = render(
+      <FilePreview path={path} device={device} tunnelManager={tm} onFolder={vi.fn()} flush />
+    )
+    const frame = await screen.findByTitle("Original")
+    fireEvent.click(screen.getByLabelText("More actions"))
+    fireEvent.click(await screen.findByText("Edit"))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "discarded" } })
+    expect(container.querySelector("iframe")).toBe(frame)
+    fireEvent.click(screen.getByText("Cancel"))
+    expect(await screen.findByTitle("Original")).toBe(frame)
+    expect(listDirs).toHaveBeenCalledTimes(1)
+    expect(readFile.mock.calls.map(([, p]) => p)).toEqual([path, "/repo/icon.png"])
+  })
+  it("only claims Find with focus in the file view and no modal or editable target", async () => {
+    const { container } = preview("/repo/find.ts", "const find = true")
+    const button = await screen.findByLabelText("Find in file")
+    const outside = document.createElement("button")
+    container.append(outside)
+    outside.focus()
+    expect(fireEvent.keyDown(outside, { key: "f", ctrlKey: true })).toBe(true)
+    const modal = document.createElement("div")
+    modal.setAttribute("role", "dialog")
+    modal.setAttribute("aria-modal", "true")
+    container.append(modal)
+    const modalButton = document.createElement("button")
+    modal.append(modalButton)
+    modalButton.focus()
+    expect(fireEvent.keyDown(modalButton, { key: "f", ctrlKey: true })).toBe(true)
+    button.focus()
+    expect(fireEvent.keyDown(button, { key: "f", metaKey: true })).toBe(true)
+    modal.remove()
+    const editor = document.createElement("div")
+    editor.setAttribute("contenteditable", "plaintext-only")
+    editor.tabIndex = 0
+    button.parentElement!.append(editor)
+    editor.focus()
+    expect(fireEvent.keyDown(editor, { key: "f", ctrlKey: true })).toBe(true)
+    expect(container.querySelector('[data-slot="code-preview-find-bar"]')).toBeNull()
+    button.focus()
+    expect(fireEvent.keyDown(button, { key: "f", metaKey: true })).toBe(false)
+    expect(container.querySelector('[data-slot="code-preview-find-bar"]')).toBeTruthy()
+  })
   it("preserves the sandbox DOM through source and phone width changes", async () => {
     expect(isLocalPage("SITE.HTM")).toBe(true)
     const { container } = preview("/repo/test.htm", "<title>Preview title</title><button>Try</button>")
@@ -338,22 +435,91 @@ describe("file pages", () => {
     expect(container.textContent).not.toContain("Invalid Date")
     if (size > 10) expect(screen.queryByText("Download")).toBeNull()
   })
-  it("shows the selected file, scoped changes, folder matches, and preserves the tree on Escape", async () => {
+  it("consumes a folder request once, preserves navigation across heartbeats and resets search on a repeat", async () => {
+    const listDirs = vi.fn(async (_device: unknown, path: string) => ({
+      path,
+      parent: "/repo",
+      entries: [entry(path === "/repo/docs" ? "inside.ts" : "outside.ts")],
+    }))
+    const tm = manager({ listDirs })
+    const tree = (nonce: number, target = device) => (
+      <FileBrowser
+        device={target}
+        tunnelManager={tm}
+        initialPath="/repo"
+        folderRequest={{ path: "/repo/docs", nonce }}
+        inPanel
+        layout="stack"
+        flush
+      />
+    )
+    const view = render(tree(1))
+    expect(await screen.findByText("inside.ts")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("/repo"))
+    expect(await screen.findByText("outside.ts")).toBeTruthy()
+    view.rerender(tree(1, { ...device }))
+    await Promise.resolve()
+    expect(listDirs.mock.calls.map(([, path]) => path)).toEqual(["/repo/docs", "/repo"])
+    expect(screen.getByText("outside.ts")).toBeTruthy()
+    view.rerender(tree(2))
+    expect(await screen.findByText("inside.ts")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("Find a file"))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "query" } })
+    view.rerender(tree(3))
+    expect(screen.queryByRole("textbox")).toBeNull()
+    await waitFor(() => expect(listDirs).toHaveBeenCalledTimes(4))
+    expect(screen.getByText("inside.ts")).toBeTruthy()
+  })
+  it("retries an empty path search by name inside its subdirectory on older devices", async () => {
+    const searchFiles = vi
+      .fn()
+      .mockResolvedValueOnce({ entries: [] })
+      .mockResolvedValueOnce({
+        entries: [{ ...entry("test.ts"), path: "test.ts" }],
+        truncated: false,
+      })
     const go = vi.fn()
+    const tm = manager({ listDirs: async () => ({ path: "/repo", entries: [] }), searchFiles })
+    render(
+      <FileBrowser
+        device={device}
+        tunnelManager={tm}
+        initialPath="/repo"
+        inPanel
+        onOpenFile={go}
+        layout="stack"
+        flush
+      />
+    )
+    fireEvent.click(await screen.findByLabelText("Find a file"))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "docs/test" } })
+    fireEvent.click(await screen.findByTitle("/repo/docs/test.ts"))
+    expect(searchFiles.mock.calls).toEqual([
+      [device, "/repo", "docs/test"],
+      [device, "/repo/docs", "test"],
+    ])
+    expect(go).toHaveBeenCalledWith("/repo/docs/test.ts")
+    expect(nestedFileQuery("C:\\repo", "src\\app")).toEqual({ folder: "C:\\repo\\src", name: "app" })
+    for (const query of ["file.ts", "../outside", "docs/../test", "C:/src/app", "/tmp/test", "~/test"])
+      expect(nestedFileQuery("/repo", query)).toBeUndefined()
+  })
+  it("shows Git labels in the tree and path matches on one line without diff controls", async () => {
+    const go = vi.fn()
+    const searchFiles = vi.fn(async () => ({
+      entries: [{ ...entry("test.HTML"), path: "/repo/docs/test.HTML" }, entry("docs/specs/tes-t.ts")],
+      truncated: false,
+    }))
     const tm = manager({
       listDirs: async () => ({ path: "/repo", entries: [entry("readme.ts")] }),
       gitStatus: async () => ({ modified: ["readme.ts"] }),
-      searchFiles: async () => ({
-        entries: [{ ...entry("test.HTML"), path: "/repo/docs/test.HTML" }],
-        truncated: false,
-      }),
+      searchFiles,
     })
     render(
       <FileBrowser
         device={device}
         tunnelManager={tm}
         initialPath="/repo"
-        editSummaries={[edit]}
+        inPanel
         selectedPath="readme.ts"
         onOpenFile={go}
         layout="stack"
@@ -362,17 +528,20 @@ describe("file pages", () => {
     )
     expect((await screen.findByText("readme.ts")).closest("[data-active]")).toBeTruthy()
     expect(await screen.findByText("Modified")).toBeTruthy()
-    fireEvent.click(screen.getByLabelText("Show changes in this chat"))
-    expect(screen.queryByText("readme.ts")).toBeNull()
-    fireEvent.click(screen.getByText("test.HTML"))
-    expect(go).toHaveBeenCalledWith("/repo/docs/test.HTML")
-    fireEvent.click(screen.getByText("Back to files"))
+    expect(screen.queryByLabelText("Show changes in this chat")).toBeNull()
     fireEvent.click(screen.getByLabelText("Find a file"))
     const field = screen.getByRole("textbox")
-    fireEvent.change(field, { target: { value: "test" } })
-    await waitFor(() => expect(screen.getByText("test")).toBeTruthy())
-    expect(screen.getByText("docs")).toBeTruthy()
-    expect(within(screen.getByText("test").closest("button")!).getByText("+7")).toBeTruthy()
+    fireEvent.change(field, { target: { value: "docs/test" } })
+    const match = await screen.findByTitle("/repo/docs/test.HTML")
+    expect(searchFiles).toHaveBeenCalledTimes(1)
+    expect(searchFiles).toHaveBeenCalledWith(device, "/repo", "docs/test")
+    expect(within(match).getByText("test").className).toContain("font-semibold")
+    expect(within(match).getByText("docs").className).toContain("font-semibold")
+    expect(match.textContent).not.toMatch(/[+−]\d/)
+    const fuzzy = screen.getByTitle("/repo/docs/specs/tes-t.ts")
+    expect(within(fuzzy).getByText("tes").className).toContain("font-semibold")
+    fireEvent.click(match)
+    expect(go).toHaveBeenCalledWith("/repo/docs/test.HTML")
     fireEvent.keyDown(field, { key: "Escape" })
     expect(screen.getByText("readme.ts")).toBeTruthy()
   })
@@ -415,6 +584,19 @@ describe("host actions and viewer ownership", () => {
     fireEvent.click(screen.getByText("Run checks"))
     expect(watchSlot.mock.calls[0][3].aborted).toBe(true)
   })
+  it("keeps the disabled download label short and explains the size limit separately", async () => {
+    const tm = manager({
+      statFile: async () => ({ size: 20 * 1024 * 1024, mtime: "2025-05-06", kind: "file" }),
+    })
+    render(
+      <FilePreview device={device} path="/repo/archive.zip" tunnelManager={tm} onFolder={vi.fn()} flush />
+    )
+    await screen.findByText(/exceeds the direct download limit/)
+    fireEvent.click(screen.getByLabelText("More actions"))
+    const download = await screen.findByRole("button", { name: "Download" })
+    expect(download.hasAttribute("disabled")).toBe(true)
+    expect(download.title).toContain("direct download limit")
+  })
   it("keeps PDF open and download in the host header only", async () => {
     // Mount off-document to check the host header without navigating the test browser to a PDF.
     const path = "/repo/guide.pdf"
@@ -431,6 +613,10 @@ describe("host actions and viewer ownership", () => {
     expect(within(header).getByLabelText("Open PDF in new tab")).toBeTruthy()
     expect(within(header).getByLabelText("Download")).toBeTruthy()
     expect(frame.parentElement?.querySelector("button")).toBeNull()
+    vi.spyOn(nativeUi, "isNativeMobileBridgeActive").mockReturnValue(true)
+    const open = vi.spyOn(nativeUi, "nativeOpenFile").mockImplementation(() => {})
+    fireEvent.click(within(header).getByLabelText("Open PDF in new tab"))
+    expect(open).toHaveBeenCalledWith(device.id, path)
   })
   it("dispatches a registered viewer without replacing the built-in toolbar", async () => {
     const registry = new SlotRegistry()

@@ -54,6 +54,7 @@ export function FileLocation({
     >
       {page ? (
         <button
+          type="button"
           title={path}
           onClick={() => open(dir)}
           className="flex items-center gap-2 min-w-0 text-foreground hover:underline min-h-9"
@@ -70,6 +71,7 @@ export function FileLocation({
               <ChevronRight className="size-3 shrink-0" />
             )}
             <button
+              type="button"
               title={folder}
               aria-label={folder}
               onClick={() => open(folder)}

@@ -61,7 +61,7 @@ export function LocalPagePreview({
         onPageInfo?.(path, { title: result.title, cover: result.cover })
       })
       .catch(() => {
-        if (!controller.signal.aborted) set({ title: "", cover: undefined, missing: true, src: "" })
+        if (!controller.signal.aborted) set({ title: "", cover: undefined, missing: false, src: "" })
       })
     return () => controller.abort()
   }, [visited, id, mode_hint, presence, file.content, manager, path, onPageInfo])
@@ -88,7 +88,9 @@ export function LocalPagePreview({
           )}
         />
       ) : (
-        !page && <p className="p-4">{t("common.loading")}</p>
+        <p role="status" className="m-auto px-5 py-4 text-center text-sm text-muted-foreground">
+          {page ? t("panel.htmlUnavailable") : t("common.loading")}
+        </p>
       )}
       {(phone || page?.missing || !file.eof) && (
         <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-1 text-xs text-muted-foreground">

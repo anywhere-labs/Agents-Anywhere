@@ -2,7 +2,7 @@ import type { Message, PlanEntry, Control } from "@/lib/types/v3"
 import type { GitStatusResult } from "@/lib/mesh/tunnel/types"
 import type { DiffFile } from "./unified-diff"
 import type { RecentFile } from "./recent-files"
-import { canonicalFileTabPathKey, devicePathBaseName, devicePathDirName, resolveDevicePath } from "./tree"
+import { canonicalFileTabPathKey, isAbsoluteDevicePath, resolveDevicePath } from "./tree"
 
 export type EditSummary = Pick<DiffFile, "path" | "additions" | "deletions" | "status">
 export const isLocalPage = (path?: string) => !!path && /\.html?$/i.test(path)
@@ -13,6 +13,23 @@ export function shortPath(path: string, cwd?: string) {
   const root = fileKey(cwd).replace(/\/$/, "")
   const resolved = resolveDevicePath(path, cwd)
   return fileKey(resolved).startsWith(root + "/") ? resolved.replace(/\\/g, "/").slice(root.length + 1) : path
+}
+
+export type FolderRequest = { path: string; nonce: number }
+
+// Older devices match names only. Never turn a search into navigation outside the current root.
+export function nestedFileQuery(root: string, query: string) {
+  const parts = query.replaceAll("\\", "/").replace(/^\.\//, "").split("/")
+  const name = parts.pop()
+  if (
+    !name ||
+    !parts.length ||
+    parts.some((part) => !part.trim() || part.trim() === ".." || part.includes(":"))
+  )
+    return
+  const dir = parts.join("/")
+  if (isAbsoluteDevicePath(dir)) return
+  return { folder: resolveDevicePath(dir, root), name }
 }
 
 export function latestPlan(messages: Message[]): PlanEntry[] {
@@ -62,46 +79,10 @@ export function panelProgress(
   }
 }
 
-export function groupFileResults(paths: string[], root?: string) {
-  const groups = new Map<string, string[]>()
-  for (const path of paths) {
-    const dir = devicePathDirName(path) || root || ""
-    const files = groups.get(dir) ?? []
-    files.push(path)
-    groups.set(dir, files)
-  }
-  return [...groups]
-}
-export function matchingEdits(edits: readonly EditSummary[], query: string, cwd?: string) {
-  return edits
-    .filter(
-      (e) =>
-        e.status !== "deleted" &&
-        devicePathBaseName(e.path).toLowerCase().includes(query.trim().toLowerCase())
-    )
-    .map((e) => resolveDevicePath(e.path, cwd))
-}
 export function gitLabels(git: GitStatusResult, cwd: string) {
   const labels = new Map<string, "staged" | "modified" | "untracked" | "conflicted">()
   for (const kind of ["staged", "untracked", "modified", "conflicted"] as const) {
     for (const p of git[kind] ?? []) labels.set(fileKey(p, cwd), kind)
   }
   return labels
-}
-
-// File rows only consume the counters, not each streamed line of the underlying patch.
-export function sameEditSummaries(a: readonly EditSummary[], b: readonly EditSummary[]) {
-  return (
-    a === b ||
-    (a.length === b.length &&
-      a.every((item, index) => {
-        const next = b[index]
-        return (
-          item.path === next.path &&
-          item.status === next.status &&
-          item.additions === next.additions &&
-          item.deletions === next.deletions
-        )
-      }))
-  )
 }

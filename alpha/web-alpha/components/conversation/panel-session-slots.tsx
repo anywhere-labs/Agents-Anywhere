@@ -467,7 +467,7 @@ export function TaskRow({
   const summary = slot?.summary || task?.output_tail?.trim().split("\n").at(-1)
   return (
     <div className="flex flex-col">
-      <button className={cn(panelRow, "h-11")} aria-expanded={open} onClick={toggle}>
+      <button type="button" className={cn(panelRow, "h-11")} aria-expanded={open} onClick={toggle}>
         <SquareTerminalIcon className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.65} />
         <span className="truncate">{slot?.title || task?.title || t("panel.background")}</span>
         <span className={cn(quiet, "ml-auto max-w-[45%] truncate tabular-nums shrink-0")}>

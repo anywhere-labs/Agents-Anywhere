@@ -7,7 +7,8 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover
 import { useI18n } from "@/components/i18n-provider"
 import { cn } from "@/lib/utils"
 import { isImeComposing } from "@/lib/ui/ime"
-import type { EditSummary } from "@/lib/workbench/panel-files"
+import { nestedFileQuery, type EditSummary } from "@/lib/workbench/panel-files"
+import { resolveDevicePath } from "@/lib/workbench/tree"
 import type { SidePanelTunnelDevice } from "@/lib/plugins/slot-contracts"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 
@@ -44,7 +45,7 @@ export function PanelAction({
     </Button>
   )
 }
-export type MenuAction = [LucideIcon, string, () => void, boolean?]
+export type MenuAction = [icon: LucideIcon, label: string, run: () => void, disabled?: boolean, hint?: string]
 export function PanelMore({
   items,
   title,
@@ -75,13 +76,17 @@ export function PanelMore({
         sideOffset={6}
         className="gap-0.5 w-auto max-w-[min(88vw,22rem)] min-w-44 rounded-2xl p-1.5 max-h-(--available-height) overflow-y-auto"
       >
-        {items.map(([I, label, fn, disabled]) => (
+        {items.map(([I, label, fn, disabled, hint]) => (
           <Button
             key={label}
+            title={hint}
             variant="ghost"
             size="sm"
             disabled={disabled}
-            className="justify-start px-3 h-auto min-h-9 gap-2.5 text-left whitespace-normal font-normal rounded-xl"
+            className={cn(
+              "justify-start px-3 h-auto min-h-9 gap-2.5 text-left whitespace-normal font-normal rounded-xl",
+              hint && "disabled:pointer-events-auto disabled:cursor-not-allowed"
+            )}
             onClick={() => {
               set(false)
               fn()
@@ -216,23 +221,22 @@ export function useFileMatches(
   useEffect(() => {
     if (!enabled || !manager || !device) return
     let live = true
-    const timer = setTimeout(
-      () =>
-        void manager.searchFiles(device, root, q).then(
-          (data) => {
-            if (live)
-              set({
-                key,
-                paths: data.entries.filter((e) => !e.is_dir).map((e) => e.path),
-                truncated: data.truncated,
-              })
-          },
-          () => {
-            if (live) set({ key, paths: [], failed: true })
-          }
-        ),
-      220
-    )
+    const search = async () => {
+      try {
+        let data = await manager.searchFiles(device, root, q)
+        if (!live) return
+        const fallback = !data.entries.length && nestedFileQuery(root, q)
+        if (fallback) data = await manager.searchFiles(device, fallback.folder, fallback.name)
+        if (!live) return
+        const paths = data.entries
+          .filter((e) => !e.is_dir)
+          .map((e) => (fallback ? resolveDevicePath(e.path, fallback.folder) : e.path))
+        set({ key, paths, truncated: data.truncated })
+      } catch {
+        if (live) set({ key, paths: [], failed: true })
+      }
+    }
+    const timer = setTimeout(() => void search(), 220)
     return () => {
       live = false
       clearTimeout(timer)

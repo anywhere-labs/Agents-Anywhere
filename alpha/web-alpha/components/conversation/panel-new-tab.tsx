@@ -55,7 +55,12 @@ function Progress({ plan, done, current }: { plan: PlanEntry[]; done: number; cu
   const gap = Math.min(7, arc * 0.38)
   return (
     <div className="flex flex-col">
-      <button aria-expanded={open} onClick={() => toggle(!open)} className={cn(panelRow, "py-2 gap-3.5")}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => toggle(!open)}
+        className={cn(panelRow, "py-2 gap-3.5")}
+      >
         {done === total ? (
           <CircleCheck strokeWidth={1.65} className="size-7 shrink-0" />
         ) : (
@@ -183,7 +188,11 @@ export function PanelNewTab({
   const getScrollRoot = useCallback(() => scrollRef.current, [])
   const host = { device, tunnelManager, sessionId, active }
   const { slots, hasNotice } = usePanelSlots({ ...host, control })
-  const recent = active && device ? readRecentFiles(device.id, sessionId) : []
+  const deviceId = device?.id
+  const recent = useMemo(
+    () => (active && deviceId ? readRecentFiles(deviceId, sessionId) : []),
+    [active, deviceId, sessionId]
+  )
   const agents = slots.filter((s) => s.kind === "timeline")
   const logs = slots.filter((s) => s.kind === "log")
   const background = control?.background ?? []
@@ -253,7 +262,7 @@ export function PanelNewTab({
   }
   function file(p: string, tail?: React.ReactNode) {
     return (
-      <button key={p} onClick={() => choose(p)} title={p} className={cn(panelRow, "h-11")}>
+      <button type="button" key={p} onClick={() => choose(p)} title={p} className={cn(panelRow, "h-11")}>
         {url ? (
           <Globe className="size-4" />
         ) : (
@@ -302,6 +311,7 @@ export function PanelNewTab({
       <div className="flex min-h-0 overflow-auto flex-1 px-8 py-5">
         <div className="w-full max-w-[365px] flex flex-col items-center gap-5 m-auto pb-10">
           <button
+            type="button"
             className="flex w-full items-center h-12 px-4 rounded-full bg-card gap-2.5 text-sm text-muted-foreground"
             onClick={find}
           >
@@ -312,6 +322,7 @@ export function PanelNewTab({
           {tools(true)}
           {cwd && (
             <button
+              type="button"
               onClick={() => onOpen("files")}
               className="flex items-center gap-1.5 mt-4 text-sm text-muted-foreground max-w-full"
             >
@@ -329,6 +340,7 @@ export function PanelNewTab({
       {agents.map((s) => (
         <div key={s.id} className="flex flex-col">
           <button
+            type="button"
             className={cn(panelRow, "h-11")}
             onClick={() => toggle(s.id)}
             aria-expanded={detail === s.id}
@@ -360,6 +372,7 @@ export function PanelNewTab({
               {s.summary && <p className="leading-6 wrap-anywhere">{s.summary}</p>}
               {onOpenSubagent && (
                 <button
+                  type="button"
                   className="flex gap-1.5 items-center self-start text-muted-foreground"
                   onClick={() => onOpenSubagent(s.id, s.title)}
                 >
@@ -386,7 +399,6 @@ export function PanelNewTab({
       path={p}
       cwd={cwd}
       compact={compact}
-      ready={!compact}
       open={() => onOpenPath(p)}
     />
   )
@@ -422,6 +434,7 @@ export function PanelNewTab({
             >
               {edits.map((e) => (
                 <button
+                  type="button"
                   key={e.path}
                   onClick={() => (e.status === "deleted" ? onOpen("diff") : onOpenPath(e.path))}
                   title={e.path}
@@ -475,6 +488,7 @@ export function PanelNewTab({
           {past && (
             <div className="flex flex-col shrink-0">
               <button
+                type="button"
                 aria-expanded={history}
                 onClick={() => showHistory(!history)}
                 className={cn(panelRow, "text-muted-foreground h-10")}

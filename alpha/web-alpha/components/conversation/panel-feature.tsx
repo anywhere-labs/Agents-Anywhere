@@ -15,7 +15,7 @@ export function PanelFeature({
   open,
   compact = false,
   info,
-  ready = false,
+  ready = !compact || !!info,
 }: {
   path: string
   cwd?: string
@@ -28,6 +28,7 @@ export function PanelFeature({
   const title = info?.title || devicePathBaseName(path)
   return (
     <button
+      type="button"
       onClick={open}
       className={cn(
         "group relative flex shrink-0 items-center bg-card overflow-hidden rounded-2xl text-left hover:bg-secondary gap-3",
@@ -76,7 +77,7 @@ export function PanelFeature({
       </span>
       {compact && (
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-muted-foreground">
-          {t("panel.rendered")}
+          {t(ready ? "panel.rendered" : "panel.openItem")}
           <ArrowUpRight className="size-4" />
         </span>
       )}

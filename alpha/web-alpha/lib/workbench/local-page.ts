@@ -34,14 +34,15 @@ function encode(text: string) {
 // The isolated frame has no file bridge. Only rewrite static references to regular siblings.
 // Never attach untrusted nodes to the host document or grant same-origin access to srcdoc.
 export async function buildLocalPage(content: string, path: string, reader: Reader, signal: AbortSignal) {
-  const owner = document.implementation.createHTMLDocument("")
-  const doc = owner.createElement("html")
-  doc.innerHTML = content
+  signal.throwIfAborted()
+  const owner = new DOMParser().parseFromString(content, "text/html")
+  const doc = owner.documentElement
+  doc.remove()
   doc
     .querySelectorAll("base,meta[http-equiv],iframe,object,embed,link:not([rel~=stylesheet])")
     .forEach((el) => el.remove())
   doc.querySelectorAll("a[href],area[href]").forEach((el) => {
-    if (!el.getAttribute("href")?.startsWith("#")) el.removeAttribute("href")
+    if (!el.getAttribute("href")?.trim().startsWith("#")) el.removeAttribute("href")
   })
   const title = doc.querySelector("title")?.textContent?.trim().slice(0, 120) ?? ""
   const dir = devicePathDirName(path)
@@ -52,10 +53,11 @@ export async function buildLocalPage(content: string, path: string, reader: Read
   const cache = new Map<string, string>()
   let attempts = 0
   async function asset(raw: string, kind: "css" | "js" | "image" | "url"): Promise<string> {
-    if (!raw || raw.startsWith("#") || /^data:/i.test(raw)) return raw
     signal.throwIfAborted()
+    raw = raw.trim()
+    if (!raw || raw.startsWith("#") || /^data:/i.test(raw)) return raw
     try {
-      const name = decodeURIComponent(raw.trim().split(/[?#]/)[0]).replace(/^\.\//, "")
+      const name = decodeURIComponent(raw.split(/[?#]/)[0]).replace(/^\.\//, "")
       const type = mime.get(name.split(".").pop()?.toLowerCase() ?? "")
       if (
         !dir ||
@@ -76,7 +78,9 @@ export async function buildLocalPage(content: string, path: string, reader: Read
       }
       if (cached || attempts >= 24 || budget < 256) throw Error()
       listing ??= reader.list(dir)
-      const entry = (await listing).entries.find((e) => e.name === name)
+      const entries = (await listing).entries
+      signal.throwIfAborted()
+      const entry = entries.find((e) => e.name === name)
       const expected = resolveDevicePath(name, dir)
       if (
         !entry ||
@@ -90,6 +94,7 @@ export async function buildLocalPage(content: string, path: string, reader: Read
       signal.throwIfAborted()
       attempts++
       const data = await reader.read(expected, assetLimit)
+      signal.throwIfAborted()
       if (!data.eof || data.size > assetLimit || fileKey(data.path) !== fileKey(expected)) throw Error()
       const bytes =
         data.encoding === "base64"
@@ -100,7 +105,8 @@ export async function buildLocalPage(content: string, path: string, reader: Read
       budget -= value.length
       cache.set(name, value)
       return value
-    } catch {
+    } catch (err) {
+      if (signal.aborted) throw err
       missing = true
       return ""
     }
@@ -109,14 +115,15 @@ export async function buildLocalPage(content: string, path: string, reader: Read
     let result = "",
       offset = 0
     for (const match of text.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
-      const src = await asset(match[2], "url")
+      const raw = match[2].trim()
+      const src = await asset(raw, "url")
       result +=
         text.slice(offset, match.index) +
-        (src.startsWith("data:") && !match[2].startsWith("data:")
+        (src.startsWith("data:") && src !== raw
           ? 'url("' + src + '")'
           : src
             ? match[0]
-            : "none")
+            : 'url("about:invalid")')
       offset = match.index + match[0].length
     }
     return result + text.slice(offset)
@@ -145,6 +152,7 @@ export async function buildLocalPage(content: string, path: string, reader: Read
     )
       cover = url
   }
+  signal.throwIfAborted()
   const policy =
     "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline' data:; img-src data:; style-src 'unsafe-inline' data:; font-src data:; media-src data:"
   const csp = owner.createElement("meta")

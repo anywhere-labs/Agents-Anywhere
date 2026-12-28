@@ -35,6 +35,18 @@ const VIRTUALIZE_LINE_THRESHOLD = 250
 const OVERSCAN_LINES = 30
 const WRAP_CHUNK_SIZE = 50
 
+export function canFindInFile(container: HTMLElement | null, target: EventTarget | null) {
+  const focus = document.activeElement
+  const editable = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+  return !!(
+    focus &&
+    container?.contains(focus) &&
+    !focus.closest(editable) &&
+    !(target instanceof Element && target.closest(editable)) &&
+    !document.querySelector('[role="dialog"][aria-modal="true"]')
+  )
+}
+
 function resolveActiveHitLocation(
   matches: FileSearchResult["matches"],
   totalHits: number,
@@ -325,6 +337,7 @@ export const CodeFileViewer = memo(function CodeFileViewer({
       onKeyDown={(e) => {
         if (isImeComposing(e)) return
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          if (e.defaultPrevented || !canFindInFile(e.currentTarget, e.target)) return
           e.preventDefault()
           onSearchOpenChange?.(true)
           searchInputRef.current?.focus()

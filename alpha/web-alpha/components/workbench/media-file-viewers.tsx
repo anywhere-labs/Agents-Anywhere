@@ -598,12 +598,14 @@ export function PdfFileViewer({ blobUrl, name }: { blobUrl: string; name: string
 }
 
 export function PdfOpenAction({
+  deviceId,
   blobUrl,
   blob,
   name,
   localPath,
   isLocalDesktop,
 }: {
+  deviceId?: string
   blobUrl: string
   blob?: Blob | null
   name: string
@@ -623,7 +625,7 @@ export function PdfOpenAction({
   const handleOpenExternal = useCallback(async () => {
     if (isNativeMobileBridgeActive()) {
       if (localPath) {
-        nativeOpenFile("", localPath)
+        nativeOpenFile(deviceId ?? "", localPath)
       } else {
         nativeOpenLink(blobUrl)
       }
@@ -646,7 +648,7 @@ export function PdfOpenAction({
       return
     }
     window.open(blobUrl, "_blank", "noopener,noreferrer")
-  }, [blob, blobUrl, canOpenDesktopLocal, canOpenDesktopTemp, localPath, name, t])
+  }, [blob, blobUrl, canOpenDesktopLocal, canOpenDesktopTemp, deviceId, localPath, name, t])
 
   if (!showExternalOpen) return null
   const label = desktop ? t("localFile.openDefault") : t("preview.pdfOpenNewTab")

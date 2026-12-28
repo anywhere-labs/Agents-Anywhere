@@ -7,11 +7,12 @@
 // - Renders virtualized, syntax-guarded code with line numbers, `#L123` jump, `Cmd/Ctrl+F` search, word wrap and
 //   chunked "load more" pagination; Markdown (with relative device images), SVG (rendered/source), raster images
 //   (zoom/fit/checkerboard/dimensions), PDF (with new-tab fallback), audio, video, CSV/TSV tables, and JSON trees.
+import { useIsMobile } from "@/hooks/use-mobile"
 import { KeyedSlot } from "@/lib/kernel"
 import type { PageInfo } from "@/components/conversation/panel-feature"
 import { isImeComposing } from "@/lib/ui/ime"
-import { PanelFileTree, useTreeStatus } from "./panel-file-tree"
-import { fileKey, shortPath, type EditSummary } from "@/lib/workbench/panel-files"
+import { PanelFileTree, useFolderNavigation, useTreeStatus } from "./panel-file-tree"
+import { fileKey, shortPath, type FolderRequest } from "@/lib/workbench/panel-files"
 import { FileTypeIcon, FileLocation, PreviewModes, type ViewMode } from "./panel-file-header"
 import { PanelAction, PanelMore, usePanelFind, type MenuAction } from "./panel-controls"
 import { LocalPagePreview } from "./local-page-preview"
@@ -58,7 +59,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useFixedWindowRange } from "@/components/ui/virtual-list"
-import { CodeFileViewer, HighlightedText } from "@/components/workbench/code-file-viewer"
+import { CodeFileViewer, HighlightedText, canFindInFile } from "@/components/workbench/code-file-viewer"
 import {
   LocalFileOpenButton,
   LocalFolderOpenButton,
@@ -902,6 +903,7 @@ export function FilePreview({
   const expandPreview = useCallback(() => {
     void stage?.requestFullscreen().catch(() => undefined)
   }, [stage])
+  const previewRef = useRef<HTMLDivElement>(null)
   const panel = Boolean(onFolder)
   const localPage = fileKind === "html" && panel && isTextReady && Boolean(device && tunnelManager)
   const openSearch = () => {
@@ -909,19 +911,6 @@ export function FilePreview({
     setSearchOpen(true)
   }
   usePanelFind(active && panel && isTextReady && !editing && !searchOpen && showingCode, openSearch)
-  useEffect(() => {
-    if (!active || !panel || !isTextReady || editing) return
-    function handleFind(e: KeyboardEvent) {
-      if (e.defaultPrevented || isImeComposing(e) || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f")
-        return
-      if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable=true]")) return
-      e.preventDefault()
-      if (!showingCode) setViewMode("source")
-      setSearchOpen(true)
-    }
-    window.addEventListener("keydown", handleFind)
-    return () => window.removeEventListener("keydown", handleFind)
-  }, [active, panel, isTextReady, editing, showingCode, setViewMode])
 
   if (payload?.kind === "directory") {
     return (
@@ -973,12 +962,13 @@ export function FilePreview({
   if (tooLargeForDirectDownload && !driveEnabled)
     menu.push([
       DownloadIcon,
+      t("attach.download"),
+      download,
+      true,
       t("preview.tooLargeForDirectDownloadNoDrive", {
         size: formatSize(displaySize!),
         limit: formatSize(DOWNLOAD_MAX_BYTES),
       }),
-      download,
-      true,
     ])
   if (panel) menu.push([RefreshCwIcon, t("common.refresh"), triggerRefresh, loadingFile])
 
@@ -1148,7 +1138,18 @@ export function FilePreview({
   )
 
   return (
-    <div className={cn("flex min-h-0 flex-col", flush ? "gap-0" : "gap-2.5", className)}>
+    <div
+      ref={previewRef}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (!active || !panel || !isTextReady || editing || e.defaultPrevented || isImeComposing(e)) return
+        if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "f") return
+        if (!canFindInFile(previewRef.current, e.target)) return
+        e.preventDefault()
+        openSearch()
+      }}
+      className={cn("flex min-h-0 flex-col", flush ? "gap-0" : "gap-2.5", className)}
+    >
       <div
         className={cn(
           "flex min-w-0 items-center shrink-0 gap-1",
@@ -1229,6 +1230,7 @@ export function FilePreview({
             )}
             {fileKind === "pdf" && blobUrl && (
               <PdfOpenAction
+                deviceId={device?.id}
                 blobUrl={blobUrl}
                 blob={previewBlob}
                 name={name}
@@ -1278,10 +1280,11 @@ export function FilePreview({
 
       {/* Main preview surface */}
       <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", flush && "[&>*]:rounded-none")}>
-        {result && !editing ? (
+        {/* Keep the fallback mounted while editing so the sandbox keeps its browsing context. */}
+        {result ? (
           <KeyedSlot
             name="file.viewer"
-            entryKey={fileKind}
+            entryKey={editing ? null : fileKind}
             props={{
               path: effectivePath,
               active,
@@ -1304,7 +1307,9 @@ export function FilePreview({
 
 /** A file tree rooted anywhere on the device, with up / refresh, and a preview of the picked file. */
 export function FileBrowser({
-  editSummaries, selectedPath, folderRequest,
+  inPanel = false,
+  selectedPath,
+  folderRequest,
   tunnelManager,
   device,
   initialPath,
@@ -1323,9 +1328,9 @@ export function FileBrowser({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   initialPath?: string
-  editSummaries?: readonly EditSummary[]
+  inPanel?: boolean
   selectedPath?: string
-  folderRequest?: {path:string}
+  folderRequest?: FolderRequest
   /** False while hidden in an inactive side-panel tab so its error capsule stays scoped to the active tab. */
   active?: boolean
   /** Incremented by SidePanel tab context menu to reload directory listings and invalidate preview caches. */
@@ -1557,15 +1562,14 @@ export function FileBrowser({
     queueMicrotask(() => refreshBrowser())
   }, [refreshBrowser, reloadNonce])
 
-  useEffect(() => {
-    let alive = true
-    queueMicrotask(() => {
-      if (alive) void load(folderRequest?.path ?? initialPath)
-    })
-    return () => {
-      alive = false
-    }
-  }, [initialPath, load, folderRequest])
+  useFolderNavigation({
+    device,
+    tunnelManager,
+    initialPath,
+    currentPath: listing?.path,
+    folderRequest,
+    load,
+  })
 
   const downloadEntry = useCallback(
     async (entry: DirEntry) => {
@@ -1670,9 +1674,9 @@ export function FileBrowser({
     () => flattenVisibleFileTree(listing?.entries, expanded, children),
     [children, expanded, listing?.entries]
   )
-  const handset = typeof window !== "undefined" && window.innerWidth < 768
-  const treeRowHeight = editSummaries ? (handset ? 44 : 34) : (handset ? 38 : 30)
-  const git = useTreeStatus(tunnelManager, device, initialPath ?? listing?.path, Boolean(editSummaries && active), listing)
+  const handset = useIsMobile()
+  const treeRowHeight = inPanel ? (handset ? 44 : 34) : (handset ? 38 : 30)
+  const git = useTreeStatus(tunnelManager, device, initialPath ?? listing?.path, inPanel && active, listing)
   const selected = selectedPath ? fileKey(selectedPath, initialPath) : undefined
   const treeWindow = useFixedWindowRange({
     containerRef: treeScrollRef,
@@ -1739,8 +1743,8 @@ export function FileBrowser({
           data-active={active || undefined}
           className={cn(
             "group/row flex min-w-0 items-center rounded-lg transition-colors hover:bg-surface-hover",
-            editSummaries && "relative rounded-xl hover:bg-card",
-            active && (editSummaries ? "bg-card font-medium" : "bg-surface-raised")
+            inPanel && "relative rounded-xl hover:bg-card",
+            active && (inPanel ? "bg-card font-medium" : "bg-surface-raised")
           )}
           onContextMenu={(e) => {
             openLocalPathContextMenu(e, {
@@ -1833,14 +1837,14 @@ export function FileBrowser({
             })
           }}
         >
-          {editSummaries && Array.from({length:depth},(_,i) => (
+          {inPanel && Array.from({length:depth},(_,i) => (
             <span key={i} aria-hidden style={{left:14+22*i}} className="absolute inset-y-0 border-l border-border/75 pointer-events-none" />
           ))}
           <button
             type="button"
             aria-expanded={entry.is_dir ? open : undefined}
             className="flex h-9 min-w-0 flex-1 items-center gap-1.5 pr-1 text-left text-sm md:h-7"
-            style={editSummaries ? {paddingLeft: 7 + depth * 22, height:treeRowHeight - 2, gap:8} : {paddingLeft:6+depth*14}}
+            style={inPanel ? {paddingLeft: 7 + depth * 22, height:treeRowHeight - 2, gap:8} : {paddingLeft:6+depth*14}}
             onClick={() => (entry.is_dir ? void toggleDir(entry.path) : openEntryFile(entry.path))}
           >
             {entry.is_dir ? (
@@ -1871,7 +1875,7 @@ export function FileBrowser({
                 {isDownloading || isSavingRow ? (
                   <LoaderCircleIcon className="size-3.5 animate-spin" />
                 ) : (
-                  editSummaries ? (status ? t(`panel.${status}`) : null) : formatSize(entry.size)
+                  inPanel ? (status ? t(`panel.${status}`) : null) : formatSize(entry.size)
                 )}
               </span>
             )}
@@ -2025,7 +2029,7 @@ export function FileBrowser({
         ref={treeScrollRef}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]",
-          flush && (editSummaries ? "px-3.5 py-1 pb-4" : "px-2 py-1.5")
+          flush && (inPanel ? "px-3.5 py-1 pb-4" : "px-2 py-1.5")
         )}
       >
         {!listing && loading && !error && !missingPath && (
@@ -2054,16 +2058,15 @@ export function FileBrowser({
   )
   const list = (
     <div className={cn("flex min-h-0 flex-1 flex-col", flush ? "gap-0" : "gap-2")}>
-      {editSummaries ? (
+      {inPanel ? (
         <PanelFileTree
-          key={folderRequest?.path}
+          key={folderRequest?.nonce ?? 0}
           manager={tunnelManager}
           device={device}
           active={active}
           cwd={initialPath}
           root={listing?.path ?? initialPath ?? "~"}
           parent={listing?.parent}
-          edits={editSummaries}
           hidden={showHidden}
           loading={loading}
           local={isLocalDesktop}

@@ -67,6 +67,7 @@ export function PanelPorts({
       <div key={id}>
         <div className="flex items-center gap-1">
           <button
+            type="button"
             title={id}
             onClick={() => (preview ? visit(preview) : port && direct ? direct(port) : confirm())}
             disabled={busy}

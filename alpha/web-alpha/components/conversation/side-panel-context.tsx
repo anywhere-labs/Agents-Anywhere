@@ -13,7 +13,7 @@
 
 import { useState } from "react"
 import type { PageInfo } from "./panel-feature"
-import { fileKey } from "@/lib/workbench/panel-files"
+import { fileKey, type FolderRequest } from "@/lib/workbench/panel-files"
 import { createScopedStoreContext } from "@/lib/kernel"
 import type { ThreadEnv } from "@/components/conversation/env"
 import type { DetailMode } from "@/components/conversation/steps"
@@ -34,7 +34,7 @@ export interface SidePanelSessionState {
   readonly control: Control | null
   readonly previews?: ReadonlyMap<string, PageInfo>
   readonly selectedPath?: string
-  readonly folderRequest?: { path: string }
+  readonly folderRequest?: FolderRequest
   readonly edits: readonly DiffFile[]
   readonly threadEnv?: ThreadEnv
   readonly detail: DetailMode
@@ -120,7 +120,7 @@ export function usePanelLocations(
     key: string
     previews: Map<string, PageInfo>
     selectedPath?: string
-    folderRequest?: { path: string }
+    folderRequest?: FolderRequest
   }>(() => ({ key, previews: new Map() }))
   const selectedPath = tab?.kind === "file" ? tab.path : undefined
   if (state.key !== key) set({ key, previews: new Map(), selectedPath })
@@ -129,7 +129,7 @@ export function usePanelLocations(
     state: { previews: state.previews, selectedPath: state.selectedPath, folderRequest: state.folderRequest },
     actions: {
       onFolder(path: string) {
-        set((s) => ({ ...s, folderRequest: { path } }))
+        set((s) => ({ ...s, folderRequest: { path, nonce: (s.folderRequest?.nonce ?? 0) + 1 } }))
         open("files")
       },
       onPageInfo(path: string, info: PageInfo) {

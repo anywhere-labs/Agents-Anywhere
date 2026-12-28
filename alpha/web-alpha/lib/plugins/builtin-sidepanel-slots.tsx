@@ -10,8 +10,6 @@
  * same registrations cleanly.
  */
 
-import { sameEditSummaries } from "@/lib/workbench/panel-files"
-import type { DiffFile } from "@/lib/workbench/unified-diff"
 import { memo, useCallback } from "react"
 import {
   BotIcon,
@@ -87,8 +85,6 @@ const BlankPanelSlotView = memo(function BlankPanelSlotView({ tab, active }: Sid
   )
 })
 
-const noEdits: readonly DiffFile[] = []
-
 const FilesPanelSlotView = memo(function FilesPanelSlotView({ active, tabReloadNonce }: SidePanelViewSlotProps) {
   const s = useSidePanelSlice((st) => ({
     tunnelManager: st.tunnelManager,
@@ -97,14 +93,13 @@ const FilesPanelSlotView = memo(function FilesPanelSlotView({ active, tabReloadN
     folderRequest: st.folderRequest,
     selectedPath: st.selectedPath,
   }))
-  const edits = useSidePanelSlice((st) => (active ? st.edits : noEdits), sameEditSummaries)
   const actions = useSidePanelActions()
   return (
     <FileBrowser
       tunnelManager={s.tunnelManager}
       device={s.device}
       initialPath={s.cwd}
-      editSummaries={edits}
+      inPanel
       selectedPath={s.selectedPath}
       folderRequest={s.folderRequest}
       active={active}
@@ -245,6 +240,12 @@ const SubagentPanelSlotView = memo(function SubagentPanelSlotView({
 })
 
 const BrowserPanelSlotView = memo(function BrowserPanelSlotView(props: SidePanelViewSlotProps) {
+  // Local HTML keeps its file identity and needs no remote browser subscriptions.
+  if (props.tab.kind === "file") return <FilePreviewPanelSlotView {...props} />
+  return <RemoteBrowserPanelSlotView {...props} />
+})
+
+const RemoteBrowserPanelSlotView = memo(function RemoteBrowserPanelSlotView(props: SidePanelViewSlotProps) {
   const { tab, active, browserReloadNonce } = props
   const s = useSidePanelSlice((st) => ({
     tunnelManager: st.tunnelManager,
@@ -259,8 +260,6 @@ const BrowserPanelSlotView = memo(function BrowserPanelSlotView(props: SidePanel
     (patch: { url?: string; title?: string }) => actions.onBrowserMeta(tab.id, patch),
     [actions, tab.id]
   )
-  // Local HTML uses a sandbox, never file:// in the native browser. Keep its file key for dedup and reload.
-  if (tab.kind === "file") return <FilePreviewPanelSlotView {...props} />
   return (
     <SideBrowserView
       key={s.device?.id}
