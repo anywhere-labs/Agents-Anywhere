@@ -6,9 +6,11 @@
 ### 环境要求与基本红线
 
 - **工具链**：Node.js **≥ 22.5**（CI 固定 `22.23.2`，Corepack + Yarn 4）、Python **3.12+**（`uv`）、Go **≥ 1.24**、Docker Compose、Xcode **26+**（iOS）、JDK **17** + Android SDK `platforms;android-37.0` / `build-tools;36.0.0`（Android）。
-- **无根目录统一构建命令**：7 个子项目各自独立安装依赖与检查。
+- **无根目录统一构建命令**：各子项目独立安装依赖与检查。
 - **严禁提交任何 lockfile**：`yarn.lock`、`uv.lock`、`package-lock.json` 均被 `.gitignore` 忽略。
-- **分支与提交**：从最新 `main` 建 `<type>/<domain>/<topic>`（domain：`fe` / `be` / `con` / `dsk` / `apk` / `ios` / `cli` / `docs` / `all`），提交遵循 Conventional Commits，用户可见改动同 PR 更新 [CHANGELOG.md](../../CHANGELOG.md)。
+- 日常开发和验证在 [Alpha](../../alpha/AGENTS.md) 完成。下文的正式版目录与命令供 Stable 维护参考。开发时进入同通道模块，按该端指南执行。
+- 每个独立目标从最新 `main` 建一个短期分支，命名为 `<type>/<domain>/<topic>`。模块用 `fe` / `be` / `conn` / `dsk` / `apk` / `ios` / `cli` / `docs` / `all`，多端用 `+` 连接。Windows 保留名 `con` 不能作目录，Connector 分支用 `conn`。
+- 同一目标的实现、测试、文档和评审修改用同一个 PR。提交遵循 Conventional Commits，用户可见改动同 PR 更新 [CHANGELOG.md](../../CHANGELOG.md)。仅在并行工作时使用独立工作树。合并后确认最新提交已合入且没有本地改动，再清理自己的临时工作树和分支。
 
 ### 本地基础设施（PostgreSQL 17 + Redis 8）
 
