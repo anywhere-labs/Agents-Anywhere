@@ -1,6 +1,6 @@
 import type { Delivery, RoomInviteView, ViewerRoomCapabilities } from "@/lib/generated/chat"
 import type { Artifact } from "./artifacts"
-import type { Message, PendingRequest } from "@/lib/types/v3"
+import type { DeviceRecord, Message, PendingRequest } from "@/lib/types/v3"
 
 // Only viewer-safe fields are allowed in this projection. Private reads go through
 // the host callbacks below, never a field in the room timeline or its cache.
@@ -96,6 +96,7 @@ export type SessionChoice = { id: string; title: string; agent: string; device: 
 export type AgentDraft = { agent: string; device_id: string; cwd?: string; display_name: string }
 export type JoinChoice = { session: SessionChoice } | { create: AgentDraft }
 export type GroupDirectory = {
+  blocked?: { devices: DeviceRecord[]; sessions: SessionChoice[] }
   devices: { id: string; name: string; cwd?: string; engines: { id: string; name: string }[] }[]
   sessions: SessionChoice[]
 }

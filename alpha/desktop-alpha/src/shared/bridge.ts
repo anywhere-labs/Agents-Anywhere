@@ -161,6 +161,7 @@ export const IPC = {
   factoryResetProgressEvent: "aa:factory-reset:progress-event",
 
   // One-click CLI PATH installer (`orches` & `anywhere-cli`) & bundled Agent Skill installer
+  cliChanged: "aa:cli:changed",
   cliGetStatus: "aa:cli:get-status",
   cliInstall: "aa:cli:install",
   cliUninstall: "aa:cli:uninstall",
@@ -653,6 +654,7 @@ export interface DesktopBridge {
     onProgress(listener: (event: FactoryResetProgressEvent) => void): () => void;
   };
   readonly cli: {
+    onChanged?(listener: (event: { deviceId: string; installed: boolean }) => void): () => void;
     getStatus(): Promise<DesktopCliStatus>;
     install(): Promise<DesktopCliInstallResult>;
     uninstall(): Promise<DesktopCliInstallResult>;

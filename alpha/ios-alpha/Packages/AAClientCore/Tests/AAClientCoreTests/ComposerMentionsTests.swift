@@ -147,27 +147,20 @@ struct ComposerMentionsTests {
         #expect(compiled.contains("@[Codex · HUAWEI-MateBook-Pro](#r5)"))
         #expect(compiled.contains("@[HUAWEI-MateBook-Pro](#r6)"))
         #expect(compiled.contains("<aa-refs>"))
-        #expect(compiled.contains("orches sessions read mac antigravity:abc-123 --max-turns 6"))
-        #expect(compiled.contains("orches sessions send mac antigravity:abc-123 - --delivery auto --wait"))
-        #expect(compiled.contains("orches files ls win \"C:\\\\code\\\\dsh-desktop\""))
-        #expect(compiled.contains("orches files read mac \"/Users/me/Agents-Anywhere/web-v3/composer.tsx\""))
-        #expect(compiled.contains("orches files read win \"C:\\\\My Projects\\\\README.md\""))
-        #expect(compiled.contains("orches sessions create win codex -C \"&lt;cwd&gt;\" -p \"&lt;prompt&gt;\" --wait"))
-        #expect(compiled.contains("orches projects win"))
-        #expect(compiled.contains("当前设备可直接读取本地路径"))
-
-        let occurrences = compiled.components(separatedBy: "orches sessions read mac antigravity:abc-123").count - 1
-        #expect(occurrences == 1)
-
-        let parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
-        #expect(parsed != nil)
-        #expect(parsed?.segments == ComposerMentions.normalizeSegments(segments))
+        #expect(!compiled.contains("--max-turns"))
+        #expect(!compiled.contains("client_msg_id"))
+        #expect(compiled.contains("orches --help"))
+        #expect(compiled.components(separatedBy: "session=\"antigravity:abc-123\"").count == 2)
+        let parsed = ComposerMentions.parseCompiledComposerPrompt(compiled, deviceId: "mac", deviceName: "MacBook Pro")
+        #expect(parsed?.mentions.count == 6)
+        #expect(parsed?.displayText == ComposerMentions.segmentsToDisplayText(segments))
     }
 
     @Test("compileComposerPrompt & parseCompiledComposerPrompt match shared SSOT contracts/aa-v3/composer-mentions-vectors.json")
     func sharedSSOTVectorsAllPass() throws {
         struct VectorContext: Decodable {
             let current_device_id: String?
+            let current_device_name: String?
             let is_orches_assistant: Bool
             let locale: String
         }
@@ -180,6 +173,7 @@ struct ComposerMentionsTests {
         }
         struct VectorFile: Decodable {
             let compile_and_parse_cases: [VectorCase]
+            let legacy_parse_cases: [VectorCase]
             let non_matching_raw_inputs: [String]
         }
 
@@ -195,6 +189,11 @@ struct ComposerMentionsTests {
         let vectors = try JSONDecoder().decode(VectorFile.self, from: data)
         #expect(vectors.compile_and_parse_cases.count >= 5)
 
+        for vec in vectors.legacy_parse_cases {
+            let parsed = ComposerMentions.parseCompiledComposerPrompt(vec.expected_compiled)
+            #expect(parsed?.segments == ComposerMentions.normalizeSegments(vec.segments))
+            #expect(parsed?.displayText == vec.expected_display_text)
+        }
         for vec in vectors.compile_and_parse_cases {
             let ctx = CompilePromptContext(
                 currentDeviceId: vec.context.current_device_id,
@@ -204,11 +203,11 @@ struct ComposerMentionsTests {
             let compiled = ComposerMentions.compileComposerPrompt(vec.segments, context: ctx)
             #expect(compiled == vec.expected_compiled, "compile mismatch on vector \(vec.name)")
 
-            let parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
-            #expect(parsed != nil, "parse returned nil on vector \(vec.name)")
-            #expect(parsed?.segments == ComposerMentions.normalizeSegments(vec.segments), "segments mismatch on vector \(vec.name)")
-            #expect(parsed?.displayText == vec.expected_display_text, "displayText mismatch on vector \(vec.name)")
-            #expect(ComposerMentions.decodeComposerDraft(compiled) == ComposerMentions.normalizeSegments(vec.segments))
+            let parsed = try #require(ComposerMentions.parseCompiledComposerPrompt(
+                compiled, deviceId: ctx.currentDeviceId, deviceName: vec.context.current_device_name))
+            #expect(ComposerMentions.compileComposerPrompt(parsed.segments, context: ctx) == compiled)
+            #expect(parsed.displayText == vec.expected_display_text)
+            #expect(ComposerMentions.segmentsToDisplayText(ComposerMentions.decodeComposerDraft(compiled)) == vec.expected_display_text)
         }
 
         for raw in vectors.non_matching_raw_inputs {
@@ -223,7 +222,7 @@ struct ComposerMentionsTests {
             context: CompilePromptContext(currentDeviceId: "mac", locale: "en")
         )
         #expect(encryptedCompiled.contains("@[Secret Mac](#r1)"))
-        #expect(encryptedCompiled.contains("End-to-end encrypted device (excluded from cloud orches MCP"))
+        #expect(encryptedCompiled.contains("E2EE and only accessible locally"))
         #expect(!encryptedCompiled.contains("orches projects secret-mac"))
 
         let orchesCompiled = ComposerMentions.compileComposerPrompt(
@@ -231,7 +230,7 @@ struct ComposerMentionsTests {
             context: CompilePromptContext(isOrchesAssistant: true, locale: "en")
         )
         #expect(orchesCompiled.contains("Agents Anywhere tools"))
-        #expect(orchesCompiled.contains("list_files / search_files / run_shell"))
+        #expect(!orchesCompiled.contains("orches CLI"))
     }
 
     @Test("MentionCandidateBuilder excludes self session, boosts current device, and formats relative paths")
@@ -423,6 +422,8 @@ struct ComposerMentionsTests {
         let appended = ComposerMentions.appendPromptToSegments([.text("补充：")], compiled)
         #expect(appended.count == 4)
         #expect(appended[0] == .text("补充：\n请看 "))
-        #expect(appended[1] == .mention(Self.sampleSession))
+        guard case .mention(let restored) = appended[1] else { Issue.record("Missing session"); return }
+        #expect(restored.key == Self.sampleSession.key)
+        #expect(restored.label == Self.sampleSession.label)
     }
 }

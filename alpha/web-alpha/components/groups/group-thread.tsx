@@ -280,7 +280,8 @@ export function GroupThread({
                     )
                   )
                     return null
-                  const reason = groupError(Error(d.reason_code || ""))
+                  const error = groupError(Error(d.error_code || ""))
+                  const reason = error === "group.failed" ? groupError(Error(d.reason_code || "")) : error
                   return (
                     <MessageFooter key={d.id} className="gap-2 flex-wrap font-normal">
                       {roster.get(d.target_participant_id)?.display_name} ·{" "}

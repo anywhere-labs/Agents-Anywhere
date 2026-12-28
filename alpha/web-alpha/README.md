@@ -32,6 +32,8 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
   - 废除 `aa-pair://v1` 与 `Noise_IKpsk2`；改用 Commit-Reveal + 8 位 Crockford Base32 安全核对码（`XXXX-XXXX`，已通过 `contracts/aa-v3/sas-vectors.json` 全量跨语言向量校验），确认一致后直接建立 `Noise_IK_25519_AESGCM_SHA256` 双向认证隧道。
   - 顶层静态路由 `/claim` 支持 `?code=XXXX-XXXX` 预填与手输，清晰区分 `full`（Desktop 完整用户权限）与 `device`（CLI 设备业务权限）。
 - **Orches 编排子产品与双工作台模式**：
+  - 在普通对话中用 `@` 引用资源，或将设备上的对话加入群聊前，请先在这台设备上安装 Orches CLI。自有设备在线时可直接点「安装」，共享设备需要由拥有者安装。内置 Orches 助手可直接引用资源。
+  - 群聊发给成员的通知在单聊中默认折叠。点群名可查看完整原文。
   - 独立路由 `/orches`（兼容 `/assistant`），经典模式下侧栏点击 Orches 向左翻页钻入，实验性 Orches 模式下点击设备向右翻页钻入，双向对称；`⌘J` / `Ctrl+J` 跳转到 `/orches`（再按一次返回原页面）。
   - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
 - **移动端嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3`）**：由纯 Next.js 16 静态导出生成 `out-mobile/`，复用于 iOS / Android 原生 WebView（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，协议见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)）。历史 Vite 渲染包 `embed/`（`aa.render/2`）已废弃。

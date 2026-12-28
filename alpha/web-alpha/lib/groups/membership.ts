@@ -11,6 +11,7 @@ const messages = {
   device_e2ee_unsupported: "group.e2ee",
   cloud_only: "group.cloud",
   device_offline: "group.offline",
+  device_orches_cli_required: "group.cliRequired",
   session_already_in_room: "group.bound",
   device_permission_required: "group.denied",
   connector_upgrade_required: "group.upgrade",
@@ -31,29 +32,36 @@ export function groupError(error: unknown) {
 }
 
 export function groupDirectory(devices: DeviceRecord[], sessions: SessionSummary[]): GroupDirectory {
-  const available = devices.filter((d) => d.mode_hint === "normal" && d.presence === "online" && !d.is_lan)
-  const names = new Map(available.map((d) => [d.id, d.name]))
-  return {
-    devices: available.map((d) => ({ id: d.id, name: d.name, engines: [] })),
-    sessions: sessions
-      .filter((s) => !s.hidden && !s.archived && names.has(s.device_id))
+  const cloud = devices.filter((d) => d.mode_hint === "normal" && !d.is_lan)
+  const allowed = (d: DeviceRecord) => d.presence === "online" && d.orches_cli_installed === true
+  const available = cloud.filter(allowed)
+  const blocked = cloud.filter((d) => !allowed(d))
+  const choices = (records: DeviceRecord[]) => {
+    const names = new Map(records.map((d) => [d.id, d.name]))
+    return sessions.filter((s) => !s.hidden && !s.archived && names.has(s.device_id))
       .map((s) => ({
         id: s.id,
         title: s.title || s.agent,
         agent: s.agent,
         device_id: s.device_id,
         device: names.get(s.device_id)!,
-      })),
+      }))
+  }
+  return {
+    devices: available.map((d) => ({ id: d.id, name: d.name, engines: [] })),
+    sessions: choices(available),
+    blocked: { devices: blocked, sessions: choices(blocked) },
   }
 }
 
-export function availableSessions(directory: GroupDirectory, members: Member[] = []) {
+export function availableSessions(directory: GroupDirectory, members: Member[] = [], includeBlocked = false) {
   const joined = new Set<string>()
   for (const member of members) {
     const ref = member.subject?.aap_session
     if (ref) joined.add(JSON.stringify([ref.device_id, ref.session_id]))
   }
-  return directory.sessions.filter((s) => !joined.has(JSON.stringify([s.device_id, s.id])))
+  const choices = includeBlocked ? directory.sessions.concat(directory.blocked?.sessions ?? []) : directory.sessions
+  return choices.filter((s) => !joined.has(JSON.stringify([s.device_id, s.id])))
 }
 
 type Binding = { ref: AgentSessionRef; request: string; added?: boolean }
@@ -78,6 +86,7 @@ export class MembershipDraft {
       if (!device || device.is_lan) throw Error("aa.chat.v1.cloud_only")
       if (device.mode_hint !== "normal") throw Error("aa.chat.v1.device_e2ee_unsupported")
       if (device.presence !== "online") throw Error("aa.chat.v1.device_offline")
+      if (device.orches_cli_installed !== true) throw Error("aa.chat.v1.device_orches_cli_required")
       return { choice, device }
     })
     for (const { choice, device } of candidates) {

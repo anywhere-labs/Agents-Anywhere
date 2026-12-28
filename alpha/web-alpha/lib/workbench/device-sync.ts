@@ -131,6 +131,7 @@ export function deviceRecordVisuallyEqual(a: DeviceRecord, b: DeviceRecord): boo
     (a.color ?? null) === (b.color ?? null) &&
     a.platform === b.platform &&
     a.connector_version === b.connector_version &&
+    a.orches_cli_installed === b.orches_cli_installed &&
     a.mode_hint === b.mode_hint &&
     a.presence === b.presence &&
     (a.e2e_public_key_hint ?? null) === (b.e2e_public_key_hint ?? null) &&

@@ -3,9 +3,14 @@
 // Inline `@` resource mention pills for sent & queued user messages.
 // Matches the live composer pill (`mention-editor.tsx`) 1:1 in iconography, device color dots,
 // typography, and semantic Anywhere UI tokens so sent messages read seamlessly like the input box.
-import { Fragment, useMemo } from "react"
-import { FileTextIcon, FolderIcon, LockIcon } from "lucide-react"
+import { Fragment, useMemo, useSyncExternalStore } from "react"
+import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, MessagesSquareIcon } from "lucide-react"
 
+import { useI18n } from "@/components/i18n-provider"
+import { useHostMirror, useHostTunnelManager } from "@/lib/kernel"
+import { deviceInfoCache } from "@/lib/workbench/device-info"
+import { parseGroupPrompt } from "@/lib/workbench/group-prompt"
+import { agentLabel } from "@/lib/workbench/tree"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { cn } from "@/lib/utils"
@@ -16,8 +21,32 @@ import {
   type ParsedCompiledPrompt,
 } from "@/lib/workbench/composer-mentions"
 
+// Read already available metadata only. Rendering scrollback must never initiate device RPCs.
+function useLiveMention(mention: ComposerMention): ComposerMention {
+  const id = mention.deviceId
+  const device = useHostMirror((s) => s.devices.find((d) => d.id === id))
+  const manager = useHostTunnelManager()
+  const info = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    () => deviceInfoCache.get(manager, id),
+    () => deviceInfoCache.get(null, id)
+  )
+  const live = {
+    deviceColor: device?.color ?? info.settings?.device_color ?? mention.deviceColor,
+    deviceName: device?.name || mention.deviceName,
+  }
+  if (mention.kind === "session" || mention.kind === "agent") {
+    const agent = mention.kind === "agent" ? mention.agentId : mention.agent
+    const runtime = info.status?.runtimes?.find((r) => r.id === agent)
+    const name = runtime?.name || (mention.agentName !== agent ? mention.agentName : agentLabel(agent))
+    return { ...mention, ...live, agentName: name }
+  }
+  if (mention.kind === "device") return { ...mention, ...live, presence: device?.presence ?? mention.presence }
+  return { ...mention, ...live }
+}
+
 export function MentionPill({
-  mention,
+  mention: original,
   onClick,
   compact = false,
 }: {
@@ -25,6 +54,7 @@ export function MentionPill({
   onClick?: (mention: ComposerMention) => void
   compact?: boolean
 }) {
+  const mention = useLiveMention(original)
   const swatch = resolveDeviceColor(mention.deviceId, mention.deviceColor)
   const tip = mentionTooltip(mention)
   const interactive = Boolean(onClick)
@@ -146,12 +176,14 @@ export function MentionPill({
 export function UserMessageContent({
   text,
   parsed: preParsed,
+  group: preGroup,
   onOpenMention,
   canOpenMention,
   compact = false,
 }: {
   text: string
   parsed?: ParsedCompiledPrompt | null
+  group?: ReturnType<typeof parseGroupPrompt>
   onOpenMention?: (mention: ComposerMention) => void
   canOpenMention?: (mention: ComposerMention) => boolean
   compact?: boolean
@@ -161,6 +193,28 @@ export function UserMessageContent({
     [preParsed, text]
   )
 
+  const { t } = useI18n()
+  const group = preGroup === undefined ? parseGroupPrompt(text) : preGroup
+  if (group) {
+    const role = group.role === "leader_cc" ? "group.ccLeader" : group.role === "nudge" ? "group.replyReminder" : "group.primary"
+    const title = t("group.fromChat", { title: group.title })
+    if (compact) return <>{title}</>
+    return (
+      <details data-slot="group-prompt" className="group/prompt text-sm whitespace-normal">
+        <summary className="flex cursor-pointer list-none items-center gap-2 outline-offset-2 [&::-webkit-details-marker]:hidden">
+          <MessagesSquareIcon aria-hidden className="size-4 shrink-0" />
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="font-medium wrap-anywhere">{title}</span>
+            <span className="text-xs text-muted-foreground">
+              {t(role)}{group.unread ? " · " + t("group.newCount", { count: group.unread }) : null}
+            </span>
+          </span>
+          <ChevronDownIcon aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground group-open/prompt:rotate-180" />
+        </summary>
+        <div className="mt-2 border-t border-border/60 pt-2 whitespace-pre-wrap wrap-anywhere">{text}</div>
+      </details>
+    )
+  }
   if (!parsed) {
     return <>{text}</>
   }

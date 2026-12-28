@@ -533,8 +533,25 @@ export function DesktopIpcPlugin(ctx: Context, config: DesktopIpcPluginConfig): 
     };
   };
   handleIpc(IPC.cliGetStatus, () => getDesktopCliStatus(cliInstallerOpts()));
-  handleIpc(IPC.cliInstall, () => installDesktopCli(cliInstallerOpts()));
-  handleIpc(IPC.cliUninstall, () => uninstallDesktopCli(cliInstallerOpts()));
+  const changeCli = async (change: typeof installDesktopCli) => {
+    const result = await change(cliInstallerOpts());
+    if (result.ok) {
+      const { localConnection } = supervisor.getState();
+      if (localConnection) {
+        try {
+          windowSvc.broadcast(IPC.cliChanged, {
+            deviceId: localConnection.deviceId,
+            installed: result.status.commands.orches.installed,
+          });
+        } catch {
+          // A window closing during install must not turn success into an IPC error.
+        }
+      }
+    }
+    return result;
+  };
+  handleIpc(IPC.cliInstall, () => changeCli(installDesktopCli));
+  handleIpc(IPC.cliUninstall, () => changeCli(uninstallDesktopCli));
   handleIpc(IPC.cliInstallSkill, (targets) =>
     installDesktopCliSkill(
       cliInstallerOpts(),

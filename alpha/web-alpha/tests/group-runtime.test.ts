@@ -28,6 +28,7 @@ const start = () => reduceRoomState(null, { type: "snapshot", snapshot: initial 
 const view = () => toRoomView(start(), (key, vars) => translate("zh-CN", key, vars), "zh-CN", 0)
 const device = {
   id: "dev_alice_mac",
+  orches_cli_installed: true,
   mode_hint: "normal",
   presence: "online",
   name: "Studio",
@@ -179,6 +180,10 @@ describe("membership", () => {
     await expect(submit({ ...device, mode_hint: "encrypted" })).rejects.toThrow(/device_e2ee/)
     await expect(submit({ ...device, is_lan: true })).rejects.toThrow(/cloud_only/)
     await expect(submit({ ...device, presence: "offline" })).rejects.toThrow(/device_offline/)
+    for (const orches_cli_installed of [false, undefined]) {
+      await expect(submit({ ...device, orches_cli_installed })).rejects.toThrow(/device_orches_cli_required/)
+    }
+    expect(groupError(Error("aa.chat.v1.device_orches_cli_required"))).toBe("group.cliRequired")
     expect(rpc).not.toHaveBeenCalled()
     await expect(submit(device)).rejects.toThrow(/sync_pin/)
     expect(createSession).not.toHaveBeenCalled()
