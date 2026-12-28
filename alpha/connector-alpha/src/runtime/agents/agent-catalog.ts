@@ -38,7 +38,7 @@ import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "pi" | "workbuddy";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "pi" | "workbuddy" | "opencode";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -298,6 +298,9 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     name: "OpenCode",
     website: "https://opencode.ai/docs",
     protocol: "acp",
+    // Driven by the native OpenCode V2 HTTP+SSE adapter; `protocol: "acp"` + `args: ["acp"]`
+    // stay as the ACP fallback (and keep cold-cache static manifests unchanged).
+    native: "opencode",
     programs: ["opencode"],
     folders: ["~/.opencode/bin"],
     args: ["acp"],
