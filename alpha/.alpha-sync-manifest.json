@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "base_commit": "fa5bf2b3a10cf7328e9abd2517843dbc112c3dd9",
-  "updated_at": "2026-12-26T18:26:32.075Z",
+  "updated_at": "2026-12-28T16:51:23.703Z",
   "modules": {
     "connector": {
       "stable": "connector-v3",
@@ -9008,6 +9008,20 @@
         "aa-v3/telemetry.json": {
           "sha256": "5c0f3dcacc4c0207fc2643d0f5eb42ac683a328c2e8591766c84af59938878b1",
           "base_git_blob": "4726e69a8a1d327897cbdb0f0289fcbc4b9c2d42"
+        }
+      }
+    },
+    "orches-skill": {
+      "stable": "skills/agents-anywhere",
+      "alpha": "alpha/skills/agents-anywhere",
+      "files": {
+        "SKILL.md": {
+          "sha256": "ceaa9bcdf64d0390f7741a2809278b7e481e2db34520e0ef9bee462a37db338e",
+          "base_git_blob": "91d3974bccdd6f9461fa8cf357ad5e8743fc5cc2"
+        },
+        "references/tools.md": {
+          "sha256": "580d7d48699a31b0df9504883bba0249558d4aa45cc6a25c23bc23965a2377c6",
+          "base_git_blob": "955a7b064c2345684a1486532d202592bb3dda71"
         }
       }
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 3-way git-powered synchronization & identity guard between Stable (`*-v3`, `orches-cli`, `codex-bridge`, `contracts`)
- * and Alpha parallel directories (`alpha/*-alpha`, `alpha/contracts`).
+ * and Alpha parallel directories, including the two official Orches skill sources.
  *
  * Subcommands:
  *   bootstrap      [--module <m>] [--force]
@@ -40,6 +40,11 @@ export const MODULE_MAP = Object.freeze({
   android: Object.freeze({ stable: "android-v3", alpha: "alpha/android-alpha" }),
   "codex-bridge": Object.freeze({ stable: "codex-bridge", alpha: "alpha/codex-bridge-alpha" }),
   contracts: Object.freeze({ stable: "contracts", alpha: "alpha/contracts" }),
+  "orches-skill": Object.freeze({
+    stable: "skills/agents-anywhere",
+    alpha: "alpha/skills/agents-anywhere",
+    sources: Object.freeze(["SKILL.md", "references/tools.md"]),
+  }),
 });
 
 /**
@@ -66,6 +71,7 @@ export const PROTECTED_IDENTITY_FILES = Object.freeze({
   android: Object.freeze(["channel.properties"]),
   "codex-bridge": Object.freeze([]),
   contracts: Object.freeze([]),
+  "orches-skill": Object.freeze([]),
 });
 
 /**
@@ -204,6 +210,10 @@ export function isAlphaOnlyPath(repoRelPath) {
 export function isIgnoredPath(moduleName, relPath, isDirectory = false) {
   const norm = toPosix(relPath).replace(/^\/+/, "").replace(/\/+$/, "");
   if (!norm) return false;
+  const sources = MODULE_MAP[moduleName]?.sources;
+  if (sources) {
+    return isDirectory ? !sources.some((file) => file.startsWith(`${norm}/`)) : !sources.includes(norm);
+  }
   const segments = norm.split("/");
 
   if (IGNORED_ROOT_DIRS.has(segments[0])) return true;
@@ -1024,7 +1034,11 @@ export function computeStatus({ repoRoot = DEFAULT_REPO_ROOT, modules = MODULE_N
     const allRels = new Set();
     for (const rel of walkModuleFiles(stableDir, modName)) allRels.add(rel);
     for (const rel of walkModuleFiles(alphaDir, modName)) allRels.add(rel);
-    for (const rel of Object.keys(modManifestFiles)) allRels.add(rel);
+    // Manifest entries for deleted files must respect the same scope as the directory walk.
+    const sources = MODULE_MAP[modName].sources;
+    for (const rel of Object.keys(modManifestFiles)) {
+      if (!sources || sources.includes(rel)) allRels.add(rel);
+    }
 
     const sortedRels = [...allRels].sort();
     for (const rel of sortedRels) {
@@ -1421,6 +1435,12 @@ function syncDirection({
     const dstBuf = fs.readFileSync(dstFull);
     const manifestEntry = manifest.modules[modName].files[relPath] ?? null;
     const baseRes = resolveBaseContent(repoRoot, manifest, modName, relPath, manifestEntry);
+    // The skill predates its manifest entry. A global base_commit can advance independently
+    // of these files, so never use an unverified Stable revision as their common ancestor.
+    if (modName === "orches-skill" && (!baseRes.content || sha256Buffer(baseRes.content) !== manifestEntry?.sha256)) {
+      result.conflicts.push({ module: modName, relPath, target: dstLabel, reason: "missing-or-mismatched-base" });
+      continue;
+    }
 
     const mergeRes = runThreeWayMerge({
       oursBuf: dstBuf,
