@@ -158,6 +158,7 @@ jobs:
       - name: Typecheck, test and check generated contracts
         run: |
           node --test ../scripts/build-aap.test.mjs
+          node scripts/sync-orches-skill.mjs check
           corepack yarn check
 
   web-v3:

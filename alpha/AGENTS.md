@@ -39,3 +39,19 @@ node --test scripts/alpha-sync.test.mjs
 用 `node scripts/alpha-sync.mjs status` 看分歧，`node scripts/alpha-sync.mjs diff --module web` 看某一端的差异。只有发版或明确获准时才把验证通过的改动同步回 Stable。先用 `node scripts/alpha-sync.mjs promote --dry-run` 预演，按批准范围使用 `--module` 或 `--file`。反向同步用 `pull`，同样先预演。
 
 受保护文件和模块映射以 [同步脚本](../scripts/alpha-sync.mjs) 为准。依赖变更和删除需单独核对，不要手改 `.alpha-sync-manifest.json` 或复制通道身份文件。同步退出码 `2` 表示三方冲突，查看两侧真实改动并解决冲突后重查 `check`、`status` 和两端测试。部署步骤见 [Alpha README](README.md)，部署后核对 `/healthz` 的状态和通道。
+
+### Orches Skill
+
+日常修改 `alpha/skills/agents-anywhere/` 中的 `SKILL.md` 和 `references/tools.md` 两份原文。在仓库根目录运行以下命令，连同生成的 Connector 和 Web 文件一起提交。
+
+```bash
+node alpha/connector-alpha/scripts/sync-orches-skill.mjs generate
+node alpha/connector-alpha/scripts/sync-orches-skill.mjs check
+node scripts/alpha-sync.mjs promote --module orches-skill --dry-run
+```
+
+全量同步会同时处理原文和内嵌文本。`--module orches-skill` 只同步原文。若只同步这个模块，请核对目标通道的原文，再在目标通道重新生成并校验内嵌文本。
+
+Stable 运行 `node connector-v3/scripts/sync-orches-skill.mjs check`。如果仍保留 Go CLI，它的内嵌资源由 Stable 单独生成。检查发现差异时，核对原文后运行 `node connector-v3/scripts/sync-orches-skill.mjs generate`，再执行检查。
+
+首次基线取自 `1b4972492^` 中的 Stable 原文，两个 Git blob 均与当时清单的 `base_commit` 一致。此后沿用清单中的逐文件基线。若双方都有改动且无法验证基线，先核对 Git 历史再处理冲突。

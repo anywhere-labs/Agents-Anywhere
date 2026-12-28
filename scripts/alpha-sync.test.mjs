@@ -56,7 +56,7 @@ function runCliProc(cwd, args) {
 }
 
 /**
- * Create a realistic temporary git repository containing all 9 Stable modules
+ * Create a realistic temporary git repository containing the Stable modules
  * with all identity files, runtime channel lookup tables, and sample source files.
  */
 function createFixtureRepo(t) {
@@ -307,7 +307,13 @@ function createFixtureRepo(t) {
   // 9. contracts
   writeFile(dir, "contracts/aa-v3/sas-vectors.json", '{"version":1}\n');
 
-  // 10. dual AAP git submodules declaration
+  // 10. Only the two inputs to the Orches bundle generator are mirrored.
+  writeFile(dir, "skills/agents-anywhere/SKILL.md", "---\nname: agents-anywhere\ndescription: Test skill\n---\nSessions\n");
+  writeFile(dir, "skills/agents-anywhere/references/tools.md", "First\nMiddle\nLast\n");
+  writeFile(dir, "skills/agents-anywhere/references/notes.md", "Stable notes\n");
+  writeFile(dir, "skills/other/SKILL.md", "Other skill\n");
+
+  // 11. dual AAP git submodules declaration
   writeFile(
     dir,
     ".gitmodules",
@@ -331,7 +337,7 @@ function createFixtureRepo(t) {
   return dir;
 }
 
-test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 active Alpha modules, track retired orches, and ignore rules respect Android app/src/release", () => {
+test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 9 active Alpha modules, track retired orches, and ignore rules respect Android app/src/release", () => {
   assert.deepEqual(MODULE_NAMES, [
     "connector",
     "server",
@@ -341,6 +347,7 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 active Alpha modules, 
     "android",
     "codex-bridge",
     "contracts",
+    "orches-skill",
   ]);
   assert.deepEqual(RETIRED_ALPHA_MODULES, ["orches"]);
   assert.equal(MODULE_MAP.connector.stable, "connector-v3");
@@ -348,6 +355,9 @@ test("MODULE_MAP and PROTECTED_IDENTITY_FILES cover all 8 active Alpha modules, 
   assert.equal(MODULE_MAP["codex-bridge"].stable, "codex-bridge");
   assert.equal(MODULE_MAP["codex-bridge"].alpha, "alpha/codex-bridge-alpha");
   assert.equal(MODULE_MAP.contracts.alpha, "alpha/contracts");
+  assert.equal(MODULE_MAP["orches-skill"].stable, "skills/agents-anywhere");
+  assert.equal(MODULE_MAP["orches-skill"].alpha, "alpha/skills/agents-anywhere");
+  assert.deepEqual(PROTECTED_IDENTITY_FILES["orches-skill"], []);
   assert.ok(PROTECTED_IDENTITY_FILES.connector.includes("src/common/channel.ts"));
   assert.ok(PROTECTED_IDENTITY_FILES.ios.includes("Config/Channel.xcconfig"));
   assert.ok(PROTECTED_IDENTITY_FILES.android.includes("channel.properties"));
@@ -1006,6 +1016,153 @@ test("codex-bridge supports bidirectional status, promote, and pull without leak
   assert.equal(pulled.fastForwarded.length, 1);
   assert.match(readFile(dir, "alpha/codex-bridge-alpha/main.go"), /stable follow-up/);
   assert.equal(checkIdentities({ repoRoot: dir }).ok, true);
+});
+
+test("official Orches sources and their two bundles round-trip without syncing neighboring files", (t) => {
+  const dir = createFixtureRepo(t);
+  const stable = "skills/agents-anywhere";
+  const alpha = `alpha/${stable}`;
+  const files = ["SKILL.md", "references/tools.md"];
+  const stableScript = "connector-v3/scripts/sync-orches-skill.mjs";
+  const alphaScript = "alpha/connector-alpha/scripts/sync-orches-skill.mjs";
+  const runGenerator = (script, mode) =>
+    spawnSync(process.execPath, [script, mode], { cwd: dir, encoding: "utf8" });
+  const generate = (script) => {
+    const res = runGenerator(script, "generate");
+    assert.equal(res.status, 0, res.stderr);
+  };
+  writeFile(dir, stableScript, readFile(path.resolve(THIS_DIR, ".."), stableScript));
+  generate(stableScript);
+  const boot = bootstrapAlpha({ repoRoot: dir });
+  const bases = boot.manifest.modules["orches-skill"].files;
+  assert.deepEqual(Object.keys(bases), files);
+  for (const file of files) {
+    assert.equal(bases[file].base_git_blob, git(dir, ["rev-parse", `HEAD:${stable}/${file}`]));
+  }
+  assert.equal(fs.existsSync(path.join(dir, alpha, "references/notes.md")), false);
+  assert.equal(fs.existsSync(path.join(dir, "alpha/skills/other")), false);
+  writeFile(dir, alphaScript, readFile(path.resolve(THIS_DIR, ".."), alphaScript));
+  writeFile(dir, `${alpha}/references/notes.md`, "Alpha notes\n");
+  writeFile(dir, "alpha/skills/other/SKILL.md", "Another skill\n");
+
+  const opts = { repoRoot: dir, modules: ["orches-skill"] };
+  for (const file of files) {
+    const source = `${alpha}/${file}`;
+    writeFile(dir, source, readFile(dir, source) + "Group commands\n");
+    // Changing just one source must break the same check that CI runs.
+    const drift = runGenerator(alphaScript, "check");
+    assert.equal(drift.status, 1, drift.stderr);
+    assert.match(drift.stderr, /DRIFT: .*orches-skill-bundle\.ts/);
+    if (file === "SKILL.md") assert.match(drift.stderr, /DRIFT: .*web-alpha.*skill-bundle\.ts/);
+    generate(alphaScript);
+  }
+  assert.equal(runGenerator(alphaScript, "check").status, 0);
+  assert.deepEqual(computeStatus(opts).entries.map((e) => e.state), ["alpha-only", "alpha-only"]);
+  assert.match(computeDiff({ repoRoot: dir, file: `${stable}/references/tools.md` }), /\+Group commands/);
+
+  const snapshot = () => [MANIFEST_REL_PATH, ...files.flatMap((f) => [`${alpha}/${f}`, `${stable}/${f}`])]
+    .map((file) => readFile(dir, file));
+  const before = snapshot();
+  assert.equal(pullStable({ ...opts, dryRun: true }).skippedOtherSideOnly.length, 2);
+  const preview = promoteAlpha({ ...opts, dryRun: true });
+  assert.deepEqual(preview.fastForwarded.map((e) => e.relPath), files);
+  assert.deepEqual(snapshot(), before);
+
+  // Exercise the default, all-module release path in this disposable Git repository.
+  const promoted = promoteAlpha({ repoRoot: dir });
+  assert.deepEqual(promoted.conflicts, []);
+  for (const file of files) {
+    assert.equal(readFile(dir, `${stable}/${file}`), readFile(dir, `${alpha}/${file}`));
+  }
+  const bundles = () => ["connector-v3/src/cli/orches-skill-bundle.ts", "web-v3/lib/orches/skill-bundle.ts"]
+    .map((file) => readFile(dir, file));
+  const promotedBundles = bundles();
+  generate(stableScript);
+  assert.deepEqual(bundles(), promotedBundles, "regeneration must retain Alpha's group commands");
+  assert.equal(runGenerator(stableScript, "check").status, 0);
+
+  for (const file of files) {
+    const source = `${stable}/${file}`;
+    writeFile(dir, source, readFile(dir, source) + "Stable follow-up\n");
+  }
+  const stableDrift = runGenerator(stableScript, "check");
+  assert.equal(stableDrift.status, 1, stableDrift.stderr);
+  assert.match(stableDrift.stderr, /DRIFT: .*web-v3.*skill-bundle\.ts/);
+  generate(stableScript);
+  const pulled = pullStable({ repoRoot: dir });
+  assert.deepEqual(pulled.conflicts, []);
+  assert.deepEqual(pulled.fastForwarded.filter((e) => e.module === "orches-skill").map((e) => e.relPath), files);
+  for (const file of files) assert.equal(readFile(dir, `${alpha}/${file}`), readFile(dir, `${stable}/${file}`));
+  assert.equal(runGenerator(alphaScript, "check").status, 0);
+  assert.equal(computeStatus(opts).counts.unchanged, 2);
+  assert.equal(readFile(dir, `${stable}/references/notes.md`), "Stable notes\n");
+  assert.equal(readFile(dir, `${alpha}/references/notes.md`), "Alpha notes\n");
+  assert.equal(readFile(dir, "skills/other/SKILL.md"), "Other skill\n");
+  assert.equal(readFile(dir, "alpha/skills/other/SKILL.md"), "Another skill\n");
+});
+
+test("Orches skill three-way merge preserves independent edits and reports overlapping edits", (t) => {
+  const dir = createFixtureRepo(t);
+  const opts = { repoRoot: dir, modules: ["orches-skill"] };
+  const stable = "skills/agents-anywhere/references/tools.md";
+  const alpha = `alpha/${stable}`;
+  bootstrapAlpha(opts);
+  writeFile(dir, stable, "Stable first\nMiddle\nLast\n");
+  writeFile(dir, alpha, "First\nMiddle\nAlpha last\n");
+  assert.equal(promoteAlpha(opts).mergedClean.length, 1);
+  assert.equal(readFile(dir, stable), "Stable first\nMiddle\nAlpha last\n");
+  assert.equal(pullStable(opts).fastForwarded.length, 1);
+  assert.equal(readFile(dir, alpha), readFile(dir, stable));
+
+  writeFile(dir, stable, "Stable first\nStable change\nAlpha last\n");
+  writeFile(dir, alpha, "Stable first\nAlpha change\nAlpha last\n");
+  const original = [stable, alpha, MANIFEST_REL_PATH].map((file) => readFile(dir, file));
+  for (const command of ["pull", "promote"]) {
+    const preview = runCliProc(dir, [command, "--file", alpha, "--dry-run"]);
+    assert.equal(preview.status, 2, preview.stderr);
+    assert.match(preview.stdout, /CONFLICT.*references\/tools.md/);
+    assert.deepEqual([stable, alpha, MANIFEST_REL_PATH].map((file) => readFile(dir, file)), original);
+  }
+  assert.equal(runCliProc(dir, ["pull", "--module", "orches-skill"]).status, 2);
+  assert.match(readFile(dir, alpha), /<<<<<<< alpha\nAlpha change\n=======\nStable change\n>>>>>>> stable/);
+  assert.equal(readFile(dir, stable), original[0]);
+  assert.equal(readFile(dir, MANIFEST_REL_PATH), original[2]);
+});
+
+test("a missing Orches base cannot silently turn the latest Stable commit into a common ancestor", (t) => {
+  const dir = createFixtureRepo(t);
+  const opts = { repoRoot: dir, modules: ["orches-skill"] };
+  const stable = "skills/agents-anywhere/SKILL.md";
+  const alpha = `alpha/${stable}`;
+  const { manifest } = bootstrapAlpha(opts);
+  writeFile(dir, stable, "Stable edit\n");
+  writeFile(dir, alpha, "Alpha edit\n");
+  git(dir, ["add", stable]);
+  git(dir, ["commit", "-m", "Independent Stable change"]);
+  manifest.base_commit = git(dir, ["rev-parse", "HEAD"]);
+  manifest.modules["orches-skill"].files["SKILL.md"].base_git_blob = "0".repeat(40);
+  writeManifest(dir, manifest);
+  assert.equal(promoteAlpha(opts).conflicts[0]?.reason, "missing-or-mismatched-base");
+  delete manifest.modules["orches-skill"];
+  writeManifest(dir, manifest);
+  assert.equal(pullStable(opts).conflicts[0]?.reason, "missing-or-mismatched-base");
+  assert.equal(readFile(dir, stable), "Stable edit\n");
+  assert.equal(readFile(dir, alpha), "Alpha edit\n");
+});
+
+test("CI checks Orches bundle drift even when only a skill source changes", (t) => {
+  const stableWorkflow = ".github/workflows/ci.yml";
+  const alphaWorkflow = ".github/workflows/alpha-ci.yml";
+  for (const file of ["SKILL.md", "references/tools.md"]) {
+    const selected = runWorkflowPathSelector(t, stableWorkflow, [`skills/agents-anywhere/${file}`]);
+    assert.equal(selected.connector_v3, "true");
+  }
+  const stable = extractWorkflowPathsScript(stableWorkflow).yml.split("\n  connector-v3:\n")[1].split("\n  web-v3:\n")[0];
+  assert.match(stable, /node scripts\/sync-orches-skill\.mjs check/);
+  // Alpha's sync job runs before any path-selected builds, including on skill-only PRs.
+  const alpha = extractWorkflowPathsScript(alphaWorkflow).yml.split("\n  changes:\n")[0];
+  assert.match(alpha, /pull_request:\s+paths:\s+- "alpha\/\*\*"/);
+  assert.match(alpha, /\n  alpha-sync:\n[\s\S]*node alpha\/connector-alpha\/scripts\/sync-orches-skill\.mjs check/);
 });
 
 function extractWorkflowPathsScript(workflowRelPath) {

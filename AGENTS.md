@@ -23,7 +23,7 @@ Agents Anywhere 是跨设备的 Agent 工作台。Connector 在工作设备上�
 | 浏览器、桌面工作台、移动端嵌入页 | [Web](alpha/web-alpha/AGENTS.md) | `fe` |
 | Electron 宿主、本机 Connector、系统集成、更新 | [Desktop](alpha/desktop-alpha/AGENTS.md) | `dsk` |
 | 原生应用、移动端业务与系统桥接 | [iOS](alpha/ios-alpha/AGENTS.md) · [Android](alpha/android-alpha/AGENTS.md) | `ios` · `apk` |
-| Orches 命令、内置 Skill | [Connector 的 TypeScript CLI](alpha/connector-alpha/src/cli/orches-cli.ts) · [Skill 源文](alpha/skills/agents-anywhere/SKILL.md) | `cli` |
+| Orches 命令、内置 Skill | [Connector 的 TypeScript CLI](alpha/connector-alpha/src/cli/orches-cli.ts) · [Skill 源文](alpha/skills/agents-anywhere/SKILL.md) · [同步与校验](alpha/AGENTS.md#orches-skill) | `cli` |
 
 - Codex 桥接在 `alpha/codex-bridge-alpha/`，共享契约在 `alpha/contracts/`。根目录 `orches-cli/` 是 Stable 的 Go 实现。HarmonyOS 尚无 Alpha 目录，涉及该端先确认范围并读 [HarmonyOS 指南](harmony-v3/README.md)。
 - AAP 与官方适配器在 [AAP 上游](https://github.com/anywhere-labs/anywhere-agent-protocol) 维护，DeepSeek Harness 桥接在 [独立仓库](https://github.com/anywhere-labs/dsh-agent-bridge) 维护。需要跨仓改动先说明原因和范围。
