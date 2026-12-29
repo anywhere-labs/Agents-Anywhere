@@ -4,7 +4,7 @@ import { AppSymbol } from "./AppSymbol";
 import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
-import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
+import { GlassKind, GlassMaterial, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
@@ -118,6 +118,17 @@ export struct FloatingTopBar {
           layerId: this.resolvedLayerId(),
           layerHeightVp: this.topEdgeHeightVp(),
         })
+      }
+
+      if (!this.customLiquidGlass) {
+        Column()
+          .width("100%")
+          .height(this.topEdgeHeightVp())
+          .backgroundEffect(
+            GlassMaterial.liveBackdropEffect(GlassKind.THIN, this.isDark),
+            { disableSystemAdaptation: true },
+          )
+          .hitTestBehavior(HitTestMode.None)
       }
 
       SoftEdgeOverlay({

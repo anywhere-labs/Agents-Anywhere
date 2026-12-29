@@ -19,3 +19,11 @@ entry/BuildProfile.ets
 local.properties
 vendor/
 entry/src/main/resources/rawfile/web-embed/
+
+# DevEco Studio IDE / clang analysis
+.idea/
+.clangd
+.clang-tidy
+# local build cache and signing artifacts
+.cache/
+.sign/

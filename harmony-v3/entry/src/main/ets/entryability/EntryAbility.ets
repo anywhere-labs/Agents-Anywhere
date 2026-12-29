@@ -3,10 +3,12 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 import { display, KeyboardAvoidMode, uiMaterial, window } from "@kit.ArkUI";
 import { hdsMaterial } from "@kit.UIDesignKit";
 import { webview } from "@kit.ArkWeb";
+import { LocalNotificationCenter } from "../push/LocalNotifications";
 import { AppStore } from "../state/AppStore";
 
 const LOG_DOMAIN: number = 0xAA01;
 const LOG_TAG: string = "AAEntry";
+const STORAGE_KEY_PENDING_CHAT: string = "aa_pending_chat";
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
@@ -61,6 +63,9 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>("aa_glass_lab_frost", isNaN(frostParsed) ? 0.5 : frostParsed);
 
     const previewFlag: boolean = want.parameters !== undefined && want.parameters["debugPreview"] === "1";
+    AppStorage.setOrCreate<string>(STORAGE_KEY_PENDING_CHAT, "");
+    LocalNotificationCenter.getInstance().configure(this.context);
+    this.consumeNotificationWant(want);
     const store: AppStore = AppStore.getInstance();
     store.onThemeChanged = () => {
       this.applySystemBarStyle();
@@ -71,6 +76,38 @@ export default class EntryAbility extends UIAbility {
   public onDestroy(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, "EntryAbility onDestroy");
     AppStore.getInstance().shutdown();
+  }
+
+  public onForeground(): void {
+    LocalNotificationCenter.getInstance().setAppForeground(true);
+    // Sessions/projects created on another client (Web/Desktop/another device) don't push a
+    // device-watch frame, so re-pull devices + sessions whenever the app returns to the foreground.
+    void AppStore.getInstance().refreshDevicesAndSessions();
+  }
+
+  public onBackground(): void {
+    LocalNotificationCenter.getInstance().setAppForeground(false);
+  }
+
+  public onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.consumeNotificationWant(want);
+  }
+
+  private consumeNotificationWant(want: Want): void {
+    const params: Record<string, Object> | undefined = want.parameters;
+    if (params === undefined) {
+      return;
+    }
+    const deviceRaw: Object | undefined = params["aa_device_id"];
+    const deviceId: string = typeof deviceRaw === "string" ? deviceRaw.trim() : "";
+    if (deviceId.length === 0) {
+      return;
+    }
+    const sessionRaw: Object | undefined = params["aa_session_id"];
+    const sessionId: string = typeof sessionRaw === "string" ? sessionRaw.trim() : "";
+    hilog.info(LOG_DOMAIN, LOG_TAG, "notification tap device=%{public}s session=%{public}s",
+      deviceId, sessionId.length > 0 ? sessionId : "(none)");
+    AppStorage.setOrCreate<string>(STORAGE_KEY_PENDING_CHAT, deviceId + "|" + sessionId);
   }
 
   public onWindowStageCreate(windowStage: window.WindowStage): void {

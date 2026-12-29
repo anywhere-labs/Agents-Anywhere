@@ -168,7 +168,7 @@ export struct SasPairingSheet {
               iconSize: 44,
               iconColor: AppTheme.STATUS_POSITIVE,
             })
-            Text("与「" + (this.device !== null ? this.device.name : "设备") + "」建立端到端加密")
+            Text("与「" + (this.device !== null ? AppStore.getInstance().deviceDisplayName(this.device) : "设备") + "」建立端到端加密")
               .fontSize(20)
               .fontWeight(FontWeight.Bold)
               .fontColor(AppTheme.primaryText(this.isDark))
@@ -197,7 +197,7 @@ export struct SasPairingSheet {
                 .width(24)
                 .height(24)
                 .color(AppTheme.primaryText(this.isDark))
-              Text("已向「" + (this.device !== null ? this.device.name : "设备") + "」发起配对请求，请在电脑桌面端或终端确认响应…")
+              Text("已向「" + (this.device !== null ? AppStore.getInstance().deviceDisplayName(this.device) : "设备") + "」发起配对请求，请在电脑桌面端或终端确认响应…")
                 .fontSize(14)
                 .fontColor(AppTheme.secondaryText(this.isDark))
                 .textAlign(TextAlign.Center)

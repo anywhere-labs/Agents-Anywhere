@@ -9,7 +9,7 @@ import { ChatComposer } from "../components/ChatComposer";
 import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
-import { AppStore } from "../state/AppStore";
+import { AppStore, ChatSelectionGroup } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GroupedDivider, GroupedSection } from "../uikit/InsetGroupedList";
 
@@ -43,6 +43,11 @@ export struct NewSessionView {
   @State private activePicker: string = "none";
   @State private pickerOpen: boolean = false;
   @State private customDirInput: string = "";
+
+  @State private liveSelections: Array<ChatSelectionGroup> = [];
+  private draftPicks: Map<string, string> = new Map<string, string>();
+  private inspectGen: number = 0;
+  private agentGen: number = 0;
 
   private isDark(): boolean {
     const _r: number = this.storeRev;
@@ -151,6 +156,60 @@ export struct NewSessionView {
     return this.selectedAgentId.length > 0 ? this.selectedAgentId : "选择 Agent";
   }
 
+  /**
+   * Pulls the selected agent's real conversation options so a DeepSeek Harness composer lists
+   * DeepSeek models instead of the hard-coded Claude/GPT fallback. `draft` re-inspects with the
+   * user's picks applied so dependent options stay consistent (mirrors iOS `inspectContext`).
+   */
+  private async refreshSelections(draft?: Map<string, string>): Promise<void> {
+    const store: AppStore = AppStore.getInstance();
+    if (store.isPreviewMode() || store.tunnels === null) {
+      this.liveSelections = [];
+      return;
+    }
+    if (this.selectedDeviceId.length === 0 || this.selectedAgentId.length === 0) {
+      this.liveSelections = [];
+      return;
+    }
+    this.inspectGen += 1;
+    const gen: number = this.inspectGen;
+    try {
+      const groups: Array<ChatSelectionGroup> = await store.inspectContextSelections(
+        this.selectedDeviceId,
+        this.selectedAgentId,
+        this.selectedCwd,
+        draft,
+      );
+      if (gen !== this.inspectGen) {
+        return;
+      }
+      this.liveSelections = groups;
+    } catch (err) {
+      if (gen !== this.inspectGen) {
+        return;
+      }
+      this.liveSelections = [];
+    }
+  }
+
+  private onSelectAgentOption(groupId: string, value: string): void {
+    this.draftPicks.set(groupId, value);
+    this.liveSelections = AppStore.withSelectionValue(this.liveSelections, groupId, value);
+    this.refreshSelections(this.draftPicks);
+  }
+
+  /** Explicit picks changed from the agent's baseline, sent as `selections` on create. */
+  private createSelections(): Map<string, string> | undefined {
+    if (this.draftPicks.size === 0) {
+      return undefined;
+    }
+    const out: Map<string, string> = new Map<string, string>();
+    this.draftPicks.forEach((value: string, key: string) => {
+      out.set(key, value);
+    });
+    return out;
+  }
+
   private deviceTrailingStatus(dev: ListDevicesResponseDeviceRecord): string {
     if (dev.presence !== "online") {
       return "离线";
@@ -179,6 +238,9 @@ export struct NewSessionView {
     this.selectedAgentId = "";
     this.agents = [];
     this.agentsError = "";
+    this.draftPicks.clear();
+    this.liveSelections = [];
+    this.inspectGen += 1;
     const dev: ListDevicesResponseDeviceRecord | null = AppStore.getInstance().deviceById(deviceId);
     if (dev === null || dev.presence !== "online") {
       return;
@@ -191,23 +253,57 @@ export struct NewSessionView {
       }
       return;
     }
-    this.loadingAgents = true;
+    const cached: Array<AgentsListResponseAgentInfo> | null = AppStore.getInstance().cachedAgentList(deviceId);
+    if (cached !== null && cached.length > 0) {
+      this.agents = cached;
+      this.selectedAgentId = cached[0].agentId;
+      this.loadingAgents = false;
+      this.refreshSelections();
+      this.loadAgentsForSelectedDevice(false);
+      return;
+    }
+    this.loadAgentsForSelectedDevice(true);
+  }
+
+  private async loadAgentsForSelectedDevice(showSpinner: boolean): Promise<void> {
+    const deviceId: string = this.selectedDeviceId;
+    if (deviceId.length === 0) {
+      return;
+    }
+    this.agentGen += 1;
+    const gen: number = this.agentGen;
+    if (showSpinner) {
+      this.loadingAgents = true;
+    }
     try {
       const list: Array<AgentsListResponseAgentInfo> = await AppStore.getInstance().listAgentsForDevice(deviceId);
-      const enabled: Array<AgentsListResponseAgentInfo> = [];
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].enabled && list[i].installed) {
-          enabled.push(list[i]);
+      if (gen !== this.agentGen || this.selectedDeviceId !== deviceId) {
+        return;
+      }
+      this.agents = list;
+      let keepCurrent: boolean = false;
+      for (let i = 0; i < this.agents.length; i++) {
+        if (this.agents[i].agentId === this.selectedAgentId) {
+          keepCurrent = true;
+          break;
         }
       }
-      this.agents = enabled.length > 0 ? enabled : list;
-      if (this.agents.length > 0) {
-        this.selectedAgentId = this.agents[0].agentId;
+      if (!keepCurrent) {
+        this.selectedAgentId = this.agents.length > 0 ? this.agents[0].agentId : "";
       }
+      this.agentsError = "";
     } catch (err) {
-      this.agentsError = err instanceof Error ? err.message : String(err);
+      if (gen !== this.agentGen) {
+        return;
+      }
+      if (this.agents.length === 0) {
+        this.agentsError = err instanceof Error ? err.message : String(err);
+      }
     } finally {
-      this.loadingAgents = false;
+      if (gen === this.agentGen) {
+        this.loadingAgents = false;
+        this.refreshSelections();
+      }
     }
   }
 
@@ -244,10 +340,12 @@ export struct NewSessionView {
         text,
         requestId,
         initialMsgId,
+        this.createSelections(),
       );
       this.draftText = "";
       this.pendingCreateKey = "";
       this.pendingCreateRequestId = "";
+      this.draftPicks.clear();
     } catch (err) {
       this.createError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -272,7 +370,7 @@ export struct NewSessionView {
       .width(22)
       .alignItems(HorizontalAlign.Center)
 
-      Text(dev.name)
+      Text(AppStore.getInstance().deviceDisplayName(dev))
         .fontSize(16)
         .fontWeight(dev.id === this.selectedDeviceId ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(
@@ -479,6 +577,9 @@ export struct NewSessionView {
                     .onClick(() => {
                       this.selectedAgentId = ag.agentId;
                       this.pickerOpen = false;
+                      this.draftPicks.clear();
+                      this.liveSelections = [];
+                      this.refreshSelections();
                     })
                   }
                 },
@@ -545,6 +646,7 @@ export struct NewSessionView {
             .onClick(() => {
               this.selectedCwd = "";
               this.pickerOpen = false;
+              this.refreshSelections();
             })
 
             GroupedDivider({ isDark: this.isDark() })
@@ -581,6 +683,7 @@ export struct NewSessionView {
             .onClick(() => {
               this.selectedCwd = "~";
               this.pickerOpen = false;
+              this.refreshSelections();
             })
           }
 
@@ -594,6 +697,7 @@ export struct NewSessionView {
                 onSubmitAction: () => {
                   this.selectedCwd = this.customDirInput.trim();
                   this.pickerOpen = false;
+                  this.refreshSelections();
                 },
               })
 
@@ -605,6 +709,7 @@ export struct NewSessionView {
                 .onClick(() => {
                   this.selectedCwd = this.customDirInput.trim();
                   this.pickerOpen = false;
+                  this.refreshSelections();
                 })
             }
             .width("100%")
@@ -800,6 +905,11 @@ export struct NewSessionView {
         bottomInsetVp: this.bottomInsetVp,
         keyboardVp: this.keyboardVp,
         isDark: this.isDark(),
+        allowDefaultSelectionFallback: AppStore.getInstance().isPreviewMode(),
+        selectionGroups: this.liveSelections,
+        onSelectOption: (groupId: string, value: string) => {
+          this.onSelectAgentOption(groupId, value);
+        },
         onSend: () => {
           this.handleCreateSession();
         },

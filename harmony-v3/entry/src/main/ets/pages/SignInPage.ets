@@ -1,3 +1,4 @@
+import { webview } from "@kit.ArkWeb";
 import { pasteboard } from "@kit.BasicServicesKit";
 import { scanBarcode, scanCore } from "@kit.ScanKit";
 import {
@@ -57,6 +58,13 @@ export struct SignInPage {
   @State private manualError: string = "";
   private pollCancelled: boolean = false;
 
+  // In-app auth browser sheet (keeps OAuth/device-flow approval inside the app)
+  @State private browserOpen: boolean = false;
+  @State private browserUrl: string = "";
+  @State private browserProgress: number = 0;
+  @State private browserLoading: boolean = false;
+  private browserController: webview.WebviewController = new webview.WebviewController();
+
   // QR login state
   @State private qrPayloadInput: string = "";
   @State private qrLoading: boolean = false;
@@ -76,6 +84,8 @@ export struct SignInPage {
 
   private resetManualSheet(): void {
     this.pollCancelled = true;
+    this.browserOpen = false;
+    this.browserUrl = "";
     this.manualStep = "chooser";
     this.serverUrlInput = "";
     this.probedServer = null;
@@ -138,6 +148,17 @@ export struct SignInPage {
     try {
       const client: ControlHttpClient = new ControlHttpClient(baseUrl);
       const started: DeviceAuthStartResponse = await client.startDeviceFlow("HarmonyOS");
+      const target: string =
+        started.verificationUriComplete !== undefined && started.verificationUriComplete.length > 0
+          ? started.verificationUriComplete
+          : started.verificationUri;
+      this.preconnect(target);
+      // Warm the in-app browser while the user reads the confirm code: the Web host is
+      // mounted with the confirm page, so this URL starts loading immediately.
+      this.browserController = new webview.WebviewController();
+      this.browserUrl = target;
+      this.browserProgress = 0;
+      this.browserLoading = true;
       this.deviceFlowStarted = started;
       this.manualStep = "deviceFlow";
       this.pollCancelled = false;
@@ -146,6 +167,43 @@ export struct SignInPage {
       this.manualError = err instanceof Error ? err.message : String(err);
     } finally {
       this.manualLoading = false;
+    }
+  }
+
+  private preconnect(url: string): void {
+    try {
+      webview.WebviewController.prepareForPageLoad(url, true, 2);
+    } catch (_err) {
+      // Best-effort DNS/TCP warm-up only.
+    }
+  }
+
+  private showInAppBrowser(): void {
+    this.browserOpen = true;
+  }
+
+  private browserHostLabel(): string {
+    const url: string = this.browserUrl;
+    if (url.length === 0) {
+      return "授权登录";
+    }
+    let rest: string = url;
+    const schemeIndex: number = rest.indexOf("://");
+    if (schemeIndex >= 0) {
+      rest = rest.substring(schemeIndex + 3);
+    }
+    const pathIndex: number = rest.indexOf("/");
+    if (pathIndex >= 0) {
+      rest = rest.substring(0, pathIndex);
+    }
+    return rest.length > 0 ? rest : "授权登录";
+  }
+
+  private reloadBrowserPage(): void {
+    try {
+      this.browserController.refresh();
+    } catch (_err) {
+      // Controller not attached yet; the Web component loads the URL on attach.
     }
   }
 
@@ -167,6 +225,7 @@ export struct SignInPage {
         }
         if (outcome.kind === DeviceFlowPollKind.APPROVED && outcome.tokens !== undefined) {
           await AppStore.getInstance().completeAuthTokens(baseUrl, outcome.tokens, false);
+          this.browserOpen = false;
           this.manualStep = "success";
           return;
         }
@@ -594,90 +653,102 @@ export struct SignInPage {
         .align(Alignment.TopStart)
         .layoutWeight(1)
       } else if (this.manualStep === "deviceFlow") {
-        SheetHeader({
-          title: "在浏览器中确认",
-          largeTitle: true,
-          showBack: true,
-          isDark: this.isDark(),
-          onBack: () => {
-            this.pollCancelled = true;
-            this.manualError = "";
-            this.manualStep = "chooser";
-          },
-          onClose: () => {
-            this.sheetOpen = false;
-            this.resetManualSheet();
-          },
-        })
+        Stack() {
+          Column() {
+            SheetHeader({
+              title: "在浏览器中确认",
+              largeTitle: true,
+              showBack: true,
+              isDark: this.isDark(),
+              onBack: () => {
+                this.pollCancelled = true;
+                this.browserOpen = false;
+                this.manualError = "";
+                this.manualStep = "chooser";
+              },
+              onClose: () => {
+                this.sheetOpen = false;
+                this.resetManualSheet();
+              },
+            })
 
-        Scroll() {
-          Column({ space: 22 }) {
-            Text("核对下方确认码并在浏览器中批准登录，完成后将自动返回。")
-              .fontSize(16)
-              .fontColor(AppTheme.secondaryText(this.isDark()))
-              .width("100%")
-
-            if (this.deviceFlowStarted !== null) {
-              Column({ space: 8 }) {
-                Text("确认码")
-                  .fontSize(14)
-                  .fontWeight(600)
+            Scroll() {
+              Column({ space: 22 }) {
+                Text("核对下方确认码并在浏览器中批准登录，完成后将自动返回。")
+                  .fontSize(16)
                   .fontColor(AppTheme.secondaryText(this.isDark()))
-                Text(this.deviceFlowStarted.userCode)
-                  .fontSize(30)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(AppTheme.primaryText(this.isDark()))
-                  .letterSpacing(2)
-                  .copyOption(CopyOptions.LocalDevice)
-              }
-              .width("100%")
-              .alignItems(HorizontalAlign.Start)
-              .padding(20)
-              .borderRadius(24)
-              .backgroundColor(AppTheme.cardFill(this.isDark()))
-              .border({ width: 0.8, color: AppTheme.border(this.isDark()) })
+                  .width("100%")
 
-              AppGlassButton({
-                title: "打开浏览器继续登录",
-                iconSymbol: "globe",
-                prominent: true,
-                isDark: this.isDark(),
-                onPress: () => {
-                  const s: DeviceAuthStartResponse | null = this.deviceFlowStarted;
-                  if (s !== null) {
-                    const target: string =
-                      s.verificationUriComplete !== undefined && s.verificationUriComplete.length > 0
-                        ? s.verificationUriComplete
-                        : s.verificationUri;
-                    AppStore.getInstance().openExternalUrl(target);
+                if (this.deviceFlowStarted !== null) {
+                  Column({ space: 8 }) {
+                    Text("确认码")
+                      .fontSize(14)
+                      .fontWeight(600)
+                      .fontColor(AppTheme.secondaryText(this.isDark()))
+                    Text(this.deviceFlowStarted.userCode)
+                      .fontSize(30)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(AppTheme.primaryText(this.isDark()))
+                      .letterSpacing(2)
+                      .copyOption(CopyOptions.LocalDevice)
                   }
-                },
-              })
-            }
+                  .width("100%")
+                  .alignItems(HorizontalAlign.Start)
+                  .padding(20)
+                  .borderRadius(24)
+                  .backgroundColor(AppTheme.cardFill(this.isDark()))
+                  .border({ width: 0.8, color: AppTheme.border(this.isDark()) })
 
-            if (this.manualError.length === 0) {
-              Row({ space: 10 }) {
-                LoadingProgress()
-                  .width(16)
-                  .height(16)
-                  .color(AppTheme.secondaryText(this.isDark()))
-                Text("正在等待浏览器完成授权…")
-                  .fontSize(13)
-                  .fontColor(AppTheme.secondaryText(this.isDark()))
+                  AppGlassButton({
+                    title: "打开浏览器继续登录",
+                    iconSymbol: "globe",
+                    prominent: true,
+                    disabledBtn: this.browserUrl.length === 0,
+                    isDark: this.isDark(),
+                    onPress: () => {
+                      this.showInAppBrowser();
+                    },
+                  })
+                }
+
+                if (this.manualError.length === 0) {
+                  Row({ space: 10 }) {
+                    LoadingProgress()
+                      .width(16)
+                      .height(16)
+                      .color(AppTheme.secondaryText(this.isDark()))
+                    Text("正在等待浏览器完成授权…")
+                      .fontSize(13)
+                      .fontColor(AppTheme.secondaryText(this.isDark()))
+                  }
+                  .width("100%")
+                  .alignItems(VerticalAlign.Center)
+                } else {
+                  Text(this.manualError)
+                    .fontSize(13)
+                    .fontColor(AppTheme.danger(this.isDark()))
+                    .width("100%")
+                }
               }
               .width("100%")
-              .alignItems(VerticalAlign.Center)
-            } else {
-              Text(this.manualError)
-                .fontSize(13)
-                .fontColor(AppTheme.danger(this.isDark()))
-                .width("100%")
+              .padding({ left: 22, right: 22, top: 12, bottom: 36 })
             }
+            .align(Alignment.TopStart)
+            .layoutWeight(1)
           }
           .width("100%")
-          .padding({ left: 22, right: 22, top: 12, bottom: 36 })
+          .height("100%")
+
+          // Preloaded in-app browser layer: stays mounted (invisible) under the confirm page
+          // so the auth page is already loading when the user taps the button.
+          Column() {
+            this.buildInAppBrowserSheet()
+          }
+          .width("100%")
+          .height("100%")
+          .visibility(this.browserOpen ? Visibility.Visible : Visibility.Hidden)
         }
-        .align(Alignment.TopStart)
+        .width("100%")
         .layoutWeight(1)
       } else {
         // Success (AuthResultView 1:1)
@@ -1101,6 +1172,123 @@ export struct SignInPage {
   }
 
   @Builder
+  private buildInAppBrowserSheet() {
+    Column() {
+      Row({ space: 10 }) {
+        Button({ type: ButtonType.Circle }) {
+          AppSymbol({
+            name: "xmark",
+            iconSize: 17,
+            iconColor: AppTheme.primaryText(this.isDark()),
+          })
+        }
+        .width(40)
+        .height(40)
+        .backgroundColor(AppTheme.cardFill(this.isDark()))
+        .onClick(() => {
+          this.browserOpen = false;
+        })
+
+        Row({ space: 5 }) {
+          if (this.browserUrl.startsWith("https://")) {
+            AppSymbol({
+              name: "lock",
+              iconSize: 12,
+              iconColor: AppTheme.secondaryText(this.isDark()),
+            })
+          }
+          Text(this.browserHostLabel())
+            .fontSize(15)
+            .lineHeight(20)
+            .fontWeight(500)
+            .fontColor(AppTheme.primaryText(this.isDark()))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Circle }) {
+            AppSymbol({
+              name: "arrow.clockwise",
+              iconSize: 17,
+              iconColor: AppTheme.primaryText(this.isDark()),
+            })
+          }
+          .width(40)
+          .height(40)
+          .backgroundColor(AppTheme.cardFill(this.isDark()))
+          .onClick(() => {
+            this.reloadBrowserPage();
+          })
+
+          Button({ type: ButtonType.Circle }) {
+            AppSymbol({
+              name: "arrow.up.right",
+              iconSize: 17,
+              iconColor: AppTheme.primaryText(this.isDark()),
+            })
+          }
+          .width(40)
+          .height(40)
+          .backgroundColor(AppTheme.cardFill(this.isDark()))
+          .onClick(() => {
+            if (this.browserUrl.length > 0) {
+              AppStore.getInstance().openExternalUrl(this.browserUrl);
+            }
+          })
+        }
+      }
+      .width("100%")
+      .padding({ left: 16, right: 16, top: 6, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.browserUrl.length > 0) {
+          Web({ src: this.browserUrl, controller: this.browserController, renderMode: RenderMode.ASYNC_RENDER })
+            .javaScriptAccess(true)
+            .domStorageAccess(true)
+            .fileAccess(false)
+            .geolocationAccess(false)
+            .mixedMode(MixedMode.None)
+            .darkMode(WebDarkMode.Off)
+            .forceDarkAccess(false)
+            .width("100%")
+            .height("100%")
+            .onPageBegin(() => {
+              this.browserLoading = true;
+              this.browserProgress = 0;
+            })
+            .onProgressChange((event) => {
+              if (event !== undefined) {
+                this.browserProgress = event.newProgress;
+                this.browserLoading = event.newProgress < 100;
+              }
+            })
+            .onPageEnd(() => {
+              this.browserLoading = false;
+            })
+        }
+
+        if (this.browserLoading) {
+          Progress({ value: this.browserProgress, total: 100, type: ProgressType.Linear })
+            .width("100%")
+            .height(2)
+            .position({ x: 0, y: 0 })
+            .color(AppTheme.primaryText(this.isDark()))
+            .backgroundColor(Color.Transparent)
+        }
+      }
+      .width("100%")
+      .layoutWeight(1)
+    }
+    .width("100%")
+    .height("100%")
+    .backgroundColor(AppTheme.appBackground(this.isDark()))
+  }
+
+  @Builder
   private buildActiveSheet() {
     if (this.activeSheet === "manual") {
       this.buildManualLoginSheet()
@@ -1233,6 +1421,7 @@ export struct SignInPage {
           : AppTheme.appBackground(this.isDark()),
       onDisappear: () => {
         this.pollCancelled = true;
+        this.browserOpen = false;
         this.sheetOpen = false;
       },
     })

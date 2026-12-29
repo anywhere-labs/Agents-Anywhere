@@ -6,6 +6,20 @@ const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAGlass";
 export const STORAGE_KEY_CUSTOM_LIQUID_GLASS: string = "aa_custom_liquid_glass";
 let cachedHardwareImmersiveSupport: boolean | null = null;
+let cachedRunningOnEmulator: boolean | null = null;
+
+export function isRunningOnEmulator(): boolean {
+  if (cachedRunningOnEmulator !== null) {
+    return cachedRunningOnEmulator;
+  }
+  try {
+    const model: string = (deviceInfo.productModel ?? "").toLowerCase();
+    cachedRunningOnEmulator = model === "emulator" || model.includes("emulator");
+  } catch (_err) {
+    cachedRunningOnEmulator = false;
+  }
+  return cachedRunningOnEmulator;
+}
 
 /**
  * Hardware capability check for HarmonyOS 7 native immersive glass (`uiMaterial.ImmersiveMaterial`, API 26+).
@@ -50,6 +64,9 @@ export function isHardwareImmersiveSupported(): boolean {
  * compositor overhead and zero extra frame latency.
  */
 export function isCustomLiquidGlassEnabled(): boolean {
+  if (isRunningOnEmulator()) {
+    return false;
+  }
   const val: boolean | undefined = AppStorage.get<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS);
   return val !== false;
 }

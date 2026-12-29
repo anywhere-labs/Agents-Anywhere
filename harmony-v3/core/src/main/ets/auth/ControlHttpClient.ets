@@ -15,6 +15,11 @@ import {
   UserView,
 } from "./AuthModels";
 
+// The server's ClientPlatform enum only accepts ios/android/desktop/web.
+// Sending "harmony" to the strict `/auth/router-token` (and login) models
+// triggers HTTP 422, so we report "web" until the server enum adds harmony.
+const CLIENT_PLATFORM: string = "web";
+
 export class ControlHttpError extends Error implements Error {
   public readonly status: number;
   public readonly code: string;
@@ -135,7 +140,7 @@ export class ControlHttpClient {
     body.set("email", JsonValue.fromString(email));
     body.set("password", JsonValue.fromString(password));
     body.set("client_id", JsonValue.fromString(clientId));
-    body.set("client_platform", JsonValue.fromString("harmony"));
+    body.set("client_platform", JsonValue.fromString(CLIENT_PLATFORM));
     const raw: JsonValue = await this.requestJson(http.RequestMethod.POST, "/auth/login", JsonValue.fromObject(body));
     return AuthTokenResponse.decode(raw);
   }
@@ -155,7 +160,7 @@ export class ControlHttpClient {
       body.set("setup_token", JsonValue.fromString(setupToken));
     }
     body.set("client_id", JsonValue.fromString(clientId));
-    body.set("client_platform", JsonValue.fromString("harmony"));
+    body.set("client_platform", JsonValue.fromString(CLIENT_PLATFORM));
     const raw: JsonValue = await this.requestJson(
       http.RequestMethod.POST,
       "/auth/register",
@@ -168,7 +173,7 @@ export class ControlHttpClient {
     const body: JsonObject = new Map<string, JsonValue>();
     body.set("access_level", JsonValue.fromString("full"));
     body.set("client_name", JsonValue.fromString(clientName));
-    body.set("platform", JsonValue.fromString("harmony"));
+    body.set("platform", JsonValue.fromString(CLIENT_PLATFORM));
     const raw: JsonValue = await this.requestJson(
       http.RequestMethod.POST,
       "/auth/device/start",
@@ -220,7 +225,7 @@ export class ControlHttpClient {
     body.set("login_token", JsonValue.fromString(loginToken));
     body.set("device_name", JsonValue.fromString(deviceName));
     body.set("client_id", JsonValue.fromString(clientId));
-    body.set("client_platform", JsonValue.fromString("harmony"));
+    body.set("client_platform", JsonValue.fromString(CLIENT_PLATFORM));
     const raw: JsonValue = await this.requestJson(
       http.RequestMethod.POST,
       "/auth/mobile-login/request",
@@ -288,7 +293,7 @@ export class ControlHttpClient {
   public async issueRouterToken(accessToken: string, clientId: string): Promise<ClientRouterTokenResponse> {
     const body: JsonObject = new Map<string, JsonValue>();
     body.set("client_id", JsonValue.fromString(clientId));
-    body.set("platform", JsonValue.fromString("harmony"));
+    body.set("platform", JsonValue.fromString(CLIENT_PLATFORM));
     const raw: JsonValue = await this.requestJson(
       http.RequestMethod.POST,
       "/auth/router-token",

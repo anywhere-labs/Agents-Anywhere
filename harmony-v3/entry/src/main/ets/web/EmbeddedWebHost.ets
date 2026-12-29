@@ -13,6 +13,7 @@ import {
   buildAapWatchRequest,
   buildPreviewAapWatchSnapshotEvent,
   escapeJsonForEval,
+  ListDevicesResponseDeviceRecord,
   makeBridgeMessage,
   mapAapWatchEventToBridgeMessage,
   mapBridgeError,
@@ -20,12 +21,30 @@ import {
   ProxyHttpResult,
 } from "@aa/core";
 import { JsonObject, JsonValue, ServerStream } from "meshcall";
-import { AppStore, MainDestination } from "../state/AppStore";
+import {
+  AppStore,
+  ChatSelectionChoice,
+  ChatSelectionGroup,
+  MainDestination,
+} from "../state/AppStore";
 import { AppTheme } from "../theme/AppTheme";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
 const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAWebBridge";
+const AAP_WATCH_FIRST_FRAME_TIMEOUT_MS: number = 30000;
+const AAP_SNAPSHOT_CACHE_SIZE: number = 6;
+const AAP_SNAPSHOT_CACHE_TTL_MS: number = 10 * 60 * 1000;
+
+class CachedAapSnapshot {
+  public readonly snapshot: JsonValue;
+  public readonly updatedAtMs: number;
+
+  public constructor(snapshot: JsonValue, updatedAtMs: number) {
+    this.snapshot = snapshot;
+    this.updatedAtMs = updatedAtMs;
+  }
+}
 
 const EMBED_HOST: string = "appassets.agentsanywhere.local";
 const EMBED_ENTRY_URL: string = "https://" + EMBED_HOST + "/embed.html";
@@ -110,11 +129,21 @@ export class EmbeddedWebController {
   private aapWatchStream: ServerStream<JsonValue> | null = null;
   private aapWatchKey: string = "";
   private aapWatchGen: number = 0;
+  private aapWatchFirstFrame: boolean = false;
+  private aapWatchStartedAtMs: number = 0;
+  private aapWatchWatchdog: number = -1;
+  private aapWatchRetried: boolean = false;
+  private aapWatchReconnectTimer: number = -1;
+  private aapWatchReconnectAttempt: number = 0;
+  private disposed: boolean = false;
+  private readonly aapSnapshotCache: Map<string, CachedAapSnapshot> = new Map<string, CachedAapSnapshot>();
+  private readonly aapSnapshotCacheKeys: Array<string> = [];
   private lastInsets: BridgeInsets = new BridgeInsets(100, 96, 0, 0);
 
   public onChromeTitle: (title: string, subtitle: string) => void = () => {};
   public onChromeActions: (actions: Array<NativeBarAction>) => void = () => {};
   public onScrollAtBottom: (atBottom: boolean) => void = () => {};
+  public onChromeModal: (open: boolean) => void = () => {};
   public onWebReady: () => void = () => {};
   public onContentVisualUpdate: (isMotion: boolean) => void = () => {};
   public onContentScrollY: (scrollYVp: number) => void = () => {};
@@ -229,6 +258,9 @@ export class EmbeddedWebController {
       return;
     }
     this.probedSurface = true;
+    if (!AppStore.getInstance().customLiquidGlass) {
+      return;
+    }
     setTimeout(() => {
       try {
         const sid: string = this.getWebSurfaceId();
@@ -269,6 +301,28 @@ export class EmbeddedWebController {
     this.sendTheme(store.isDarkEffective(), store.locale, insets);
   }
 
+  private buildDevicesJson(): JsonValue {
+    const store: AppStore = AppStore.getInstance();
+    const arr: Array<JsonValue> = [];
+    for (let i = 0; i < store.devices.length; i++) {
+      const d: ListDevicesResponseDeviceRecord = store.devices[i];
+      const o: JsonObject = new Map<string, JsonValue>();
+      o.set("id", JsonValue.fromString(d.id));
+      o.set("name", JsonValue.fromString(store.deviceDisplayName(d)));
+      if (d.color !== undefined) {
+        o.set("color", JsonValue.fromString(d.color));
+      }
+      o.set("platform", JsonValue.fromString(d.platform));
+      o.set("connector_version", JsonValue.fromString(d.connectorVersion));
+      o.set("mode_hint", JsonValue.fromString(d.modeHint));
+      o.set("presence", JsonValue.fromString(d.presence));
+      o.set("created_at", JsonValue.fromString(d.createdAt));
+      o.set("last_seen_at", JsonValue.fromString(d.lastSeenAt));
+      arr.push(JsonValue.fromObject(o));
+    }
+    return JsonValue.fromArray(arr);
+  }
+
   /**
    * Sends flat `ChromeRouteMessage` matching `web-v3/lib/mobile-embed/protocol.ts`.
    */
@@ -282,6 +336,7 @@ export class EmbeddedWebController {
       msg.set("kind", JsonValue.fromString("chat"));
       msg.set("device_id", JsonValue.fromString(dest.deviceId));
       msg.set("session_id", JsonValue.fromString(dest.sessionId));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
       this.startAapWatch(dest.deviceId, dest.sessionId);
       return;
@@ -290,6 +345,7 @@ export class EmbeddedWebController {
       this.stopAapWatch();
       msg.set("kind", JsonValue.fromString("device"));
       msg.set("device_id", JsonValue.fromString(dest.deviceId));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
       return;
     }
@@ -297,6 +353,13 @@ export class EmbeddedWebController {
       this.stopAapWatch();
       msg.set("kind", JsonValue.fromString("drive"));
       msg.set("path", JsonValue.fromString(dest.drivePath));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    }
+    if (dest.kind === "providers") {
+      this.stopAapWatch();
+      msg.set("kind", JsonValue.fromString("providers"));
+      msg.set("tab", JsonValue.fromString(dest.drivePath.length > 0 ? dest.drivePath : "providers"));
+      msg.set("devices", this.buildDevicesJson());
       this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
     }
   }
@@ -316,20 +379,144 @@ export class EmbeddedWebController {
   public stopAapWatch(): void {
     this.aapWatchGen += 1;
     this.aapWatchKey = "";
+    this.aapWatchFirstFrame = false;
+    this.clearAapWatchdog();
+    this.clearAapWatchReconnect();
     if (this.aapWatchStream !== null) {
       this.aapWatchStream.cancel();
       this.aapWatchStream = null;
     }
   }
 
+  /**
+   * Called after the native composer sends a message: re-open the watch so a fresh snapshot paints
+   * the sent turn immediately, instead of waiting for (or missing) incremental frames and forcing
+   * the user to leave and re-enter the conversation.
+   */
+  public refreshAapWatch(deviceId: string, sessionId: string): void {
+    const key: string = deviceId + ":" + sessionId;
+    if (this.aapWatchKey !== key) {
+      return;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch refresh after send %{public}s", key);
+    this.aapWatchRetried = false;
+    this.aapWatchReconnectAttempt = 0;
+    this.startAapWatchInternal(deviceId, sessionId, true);
+  }
+
+  private clearAapWatchReconnect(): void {
+    if (this.aapWatchReconnectTimer !== -1) {
+      clearTimeout(this.aapWatchReconnectTimer);
+      this.aapWatchReconnectTimer = -1;
+    }
+  }
+
+  private scheduleAapWatchReconnect(
+    deviceId: string,
+    sessionId: string,
+    key: string,
+    watchGen: number,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    this.clearAapWatchReconnect();
+    const attempt: number = this.aapWatchReconnectAttempt;
+    if (attempt >= 6) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch giving up after %{public}d reconnect attempts %{public}s",
+        attempt, key);
+      return;
+    }
+    const delay: number = Math.min(1000 * Math.pow(2, attempt), 8000);
+    hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch reconnect in %{public}dms attempt=%{public}d %{public}s",
+      Math.round(delay), attempt + 1, key);
+    this.aapWatchReconnectTimer = setTimeout(() => {
+      this.aapWatchReconnectTimer = -1;
+      if (this.disposed || this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
+        return;
+      }
+      this.aapWatchReconnectAttempt = attempt + 1;
+      this.startAapWatchInternal(deviceId, sessionId, true);
+    }, delay);
+  }
+
+  private clearAapWatchdog(): void {
+    if (this.aapWatchWatchdog !== -1) {
+      clearTimeout(this.aapWatchWatchdog);
+      this.aapWatchWatchdog = -1;
+    }
+  }
+
+  /** Caches the inner AAP snapshot of a live watch frame so a revisit can paint instantly. */
+  private cacheAapSnapshot(key: string, item: JsonValue): void {
+    const obj: JsonObject | undefined = item.asObject();
+    if (obj === undefined) {
+      return;
+    }
+    if ((obj.get("type")?.asString() ?? "") !== "snapshot") {
+      return;
+    }
+    const snapshot: JsonValue | undefined = obj.get("snapshot");
+    if (snapshot === undefined || snapshot.asObject() === undefined) {
+      return;
+    }
+    if (!this.aapSnapshotCache.has(key)) {
+      if (this.aapSnapshotCacheKeys.length >= AAP_SNAPSHOT_CACHE_SIZE) {
+        const evicted: string | undefined = this.aapSnapshotCacheKeys.shift();
+        if (evicted !== undefined) {
+          this.aapSnapshotCache.delete(evicted);
+        }
+      }
+      this.aapSnapshotCacheKeys.push(key);
+    }
+    this.aapSnapshotCache.set(key, new CachedAapSnapshot(snapshot, Date.now()));
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap snapshot cached %{public}s bytes=%{public}d",
+      key, snapshot.toJsonString().length);
+  }
+
+  /** Replays the last cached snapshot as `aap.cached` (stale) before the live watch refreshes it. */
+  private replayCachedAapSnapshot(deviceId: string, sessionId: string, key: string): void {
+    const cached: CachedAapSnapshot | undefined = this.aapSnapshotCache.get(key);
+    if (cached === undefined) {
+      return;
+    }
+    const ageMs: number = Date.now() - cached.updatedAtMs;
+    if (ageMs > AAP_SNAPSHOT_CACHE_TTL_MS) {
+      this.aapSnapshotCache.delete(key);
+      const idx: number = this.aapSnapshotCacheKeys.indexOf(key);
+      if (idx >= 0) {
+        this.aapSnapshotCacheKeys.splice(idx, 1);
+      }
+      return;
+    }
+    const msg: JsonObject = makeBridgeMessage("aap.cached");
+    msg.set("device_id", JsonValue.fromString(deviceId));
+    msg.set("session_id", JsonValue.fromString(sessionId));
+    msg.set("snapshot", cached.snapshot);
+    msg.set("stale", JsonValue.fromBool(true));
+    this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch cache hit %{public}s age=%{public}dms", key, ageMs);
+  }
+
   public startAapWatch(deviceId: string, sessionId: string): void {
+    this.startAapWatchInternal(deviceId, sessionId, false);
+  }
+
+  private startAapWatchInternal(deviceId: string, sessionId: string, isRetry: boolean): void {
     const key: string = deviceId + ":" + sessionId;
     if (this.aapWatchKey === key && this.aapWatchStream !== null) {
       return;
     }
+    if (!isRetry) {
+      this.aapWatchRetried = false;
+      this.aapWatchReconnectAttempt = 0;
+    }
     this.stopAapWatch();
     const watchGen: number = this.aapWatchGen;
     this.aapWatchKey = key;
+    this.aapWatchFirstFrame = false;
+    this.aapWatchStartedAtMs = Date.now();
+    hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch start %{public}s retry=%{public}s", key, String(isRetry));
 
     // In local preview mode, push a deterministic wire-format AAP v1 `WatchEvent` through the exact
     // same `mapAapWatchEventToBridgeMessage` unwrapper used by real tunnels.
@@ -342,6 +529,25 @@ export class EmbeddedWebController {
       }
       return;
     }
+    if (!isRetry) {
+      this.replayCachedAapSnapshot(deviceId, sessionId, key);
+    }
+    this.aapWatchWatchdog = setTimeout(() => {
+      this.aapWatchWatchdog = -1;
+      if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key || this.aapWatchFirstFrame) {
+        return;
+      }
+      const elapsed: number = Date.now() - this.aapWatchStartedAtMs;
+      if (this.aapWatchRetried) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch still silent after retry %{public}dms: %{public}s",
+          elapsed, key);
+        return;
+      }
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch no first frame in %{public}dms, retrying: %{public}s",
+        elapsed, key);
+      this.aapWatchRetried = true;
+      this.startAapWatchInternal(deviceId, sessionId, true);
+    }, AAP_WATCH_FIRST_FRAME_TIMEOUT_MS);
     this.runAapWatch(deviceId, sessionId, key, watchGen);
   }
 
@@ -351,6 +557,7 @@ export class EmbeddedWebController {
       return;
     }
     let localStream: ServerStream<JsonValue> | null = null;
+    let frames: number = 0;
     try {
       const req: JsonValue = buildAapWatchRequest(sessionId);
       const stream: ServerStream<JsonValue> = await store.tunnels.rawServerStream(
@@ -365,14 +572,28 @@ export class EmbeddedWebController {
       }
       localStream = stream;
       this.aapWatchStream = stream;
+      hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch stream open +%{public}dms",
+        Date.now() - this.aapWatchStartedAtMs);
       while (this.aapWatchGen === watchGen && this.aapWatchKey === key) {
         const item: JsonValue | null = await stream.next();
         if (item === null) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stream ended +%{public}dms frames=%{public}d",
+            Date.now() - this.aapWatchStartedAtMs, frames);
           break;
         }
         if (this.aapWatchGen !== watchGen || this.aapWatchKey !== key) {
           break;
         }
+        frames += 1;
+        if (!this.aapWatchFirstFrame) {
+          this.aapWatchFirstFrame = true;
+          this.aapWatchReconnectAttempt = 0;
+          this.clearAapWatchdog();
+          hilog.info(LOG_DOMAIN, LOG_TAG, "aap watch first frame +%{public}dms",
+            Date.now() - this.aapWatchStartedAtMs);
+        }
+        this.cacheAapSnapshot(key, item);
+        this.applyChatSelectionsFromWatchFrame(deviceId, sessionId, item);
         const msg: JsonValue | null = mapAapWatchEventToBridgeMessage(deviceId, sessionId, item);
         if (msg !== null) {
           this.outbound.enqueue(msg);
@@ -380,22 +601,121 @@ export class EmbeddedWebController {
       }
     } catch (err) {
       if (this.aapWatchGen === watchGen) {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped: %{public}s", String(err));
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "aap watch stopped +%{public}dms frames=%{public}d err=%{public}s",
+          Date.now() - this.aapWatchStartedAtMs, frames, String(err));
       }
     } finally {
       if (localStream !== null && this.aapWatchStream === localStream) {
         this.aapWatchStream = null;
       }
+      // Tunnel blip / connector restart / server idle-drop: keep the transcript live instead of
+      // freezing until the user re-enters the conversation.
+      if (this.aapWatchGen === watchGen && this.aapWatchKey === key) {
+        this.aapWatchFirstFrame = false;
+        this.scheduleAapWatchReconnect(deviceId, sessionId, key, watchGen);
+      }
     }
   }
 
+  /** Extracts `session.selections` from a watch frame and caches it for the native composer sheet. */
+  private applyChatSelectionsFromWatchFrame(deviceId: string, sessionId: string, item: JsonValue): void {
+    const obj: JsonObject | undefined = item.asObject();
+    if (obj === undefined) {
+      return;
+    }
+    const type: string = obj.get("type")?.asString() ?? "";
+    let sessionObj: JsonObject | undefined = undefined;
+    if (type === "snapshot") {
+      sessionObj = obj.get("snapshot")?.asObject()?.get("session")?.asObject();
+    } else if (type === "session_upsert") {
+      sessionObj = obj.get("session")?.asObject();
+    }
+    if (sessionObj === undefined) {
+      return;
+    }
+    const selections: Array<JsonValue> | undefined = sessionObj.get("selections")?.asArray();
+    if (selections === undefined) {
+      return;
+    }
+    const groups: Array<ChatSelectionGroup> = [];
+    for (let i = 0; i < selections.length; i++) {
+      const sel: JsonObject | undefined = selections[i].asObject();
+      if (sel === undefined) {
+        continue;
+      }
+      const id: string = sel.get("id")?.asString() ?? "";
+      if (id.length === 0) {
+        continue;
+      }
+      const choices: Array<ChatSelectionChoice> = [];
+      const rawOptions: Array<JsonValue> | undefined = sel.get("options")?.asArray();
+      if (rawOptions !== undefined) {
+        for (let j = 0; j < rawOptions.length; j++) {
+          const opt: JsonObject | undefined = rawOptions[j].asObject();
+          if (opt === undefined) {
+            continue;
+          }
+          const value: string = EmbeddedWebController.selectionValueToString(opt.get("value"));
+          if (value.length === 0) {
+            continue;
+          }
+          const label: string = opt.get("label")?.asString() ?? value;
+          const shortLabel: string = opt.get("short_label")?.asString() ?? label;
+          const description: string = opt.get("description")?.asString() ?? "";
+          const tone: string = opt.get("tone")?.asString() ?? "";
+          const group: string = opt.get("group")?.asString() ?? "";
+          choices.push(new ChatSelectionChoice(value, label, shortLabel, description, tone === "warn" || tone === "warning" || tone === "danger", group));
+        }
+      }
+      if (choices.length === 0) {
+        continue;
+      }
+      groups.push(new ChatSelectionGroup(
+        id,
+        sel.get("label")?.asString() ?? id,
+        sel.get("role")?.asString() ?? "",
+        sel.get("kind")?.asString() ?? "select",
+        EmbeddedWebController.selectionValueToString(sel.get("value")),
+        choices,
+        sel.get("disabled")?.asBool() === true,
+      ));
+    }
+    if (groups.length === 0) {
+      return;
+    }
+    AppStore.getInstance().setChatSelections(deviceId, sessionId, groups);
+  }
+
+  private static selectionValueToString(value: JsonValue | undefined): string {
+    if (value === undefined) {
+      return "";
+    }
+    const asText: string | undefined = value.asString();
+    if (asText !== undefined) {
+      return asText;
+    }
+    const asBool: boolean | undefined = value.asBool();
+    if (asBool !== undefined) {
+      return asBool ? "true" : "false";
+    }
+    const asNum: number | undefined = value.asNumber();
+    if (asNum !== undefined) {
+      return asNum.toString();
+    }
+    return "";
+  }
+
   public dispose(): void {
+    this.disposed = true;
     this.stopAapWatch();
+    this.clearAapWatchReconnect();
     this.activeStreams.forEach((s: ServerStream<JsonValue>) => {
       s.cancel();
     });
     this.activeStreams.clear();
     this.outbound.reset();
+    this.aapSnapshotCache.clear();
+    this.aapSnapshotCacheKeys.length = 0;
   }
 
   // MARK: - Inbound Bridge Protocol (`aa.native/3`)
@@ -488,6 +808,10 @@ export class EmbeddedWebController {
       this.onScrollAtBottom(atBottom);
       return;
     }
+    if (msgType === "chrome.modal") {
+      this.onChromeModal(obj.get("open")?.asBool() === true);
+      return;
+    }
     if (msgType === "ui.content_dirty") {
       this.onContentDirty();
       return;
@@ -518,14 +842,18 @@ export class EmbeddedWebController {
       const deviceId: string = obj.get("device_id")?.asString() ?? "";
       const sessionId: string = obj.get("session_id")?.asString() ?? "";
       if (deviceId.length > 0 && sessionId.length > 0) {
-        AppStore.getInstance().selectDestination(MainDestination.chat(deviceId, sessionId));
+        const dest: MainDestination = MainDestination.chat(deviceId, sessionId);
+        AppStore.getInstance().selectDestination(dest);
+        this.sendRoute(dest);
       }
       return;
     }
     if (msgType === "nav.open_device") {
       const deviceId: string = obj.get("device_id")?.asString() ?? "";
       if (deviceId.length > 0) {
-        AppStore.getInstance().selectDestination(MainDestination.device(deviceId));
+        const dest: MainDestination = MainDestination.device(deviceId);
+        AppStore.getInstance().selectDestination(dest);
+        this.sendRoute(dest);
       }
       return;
     }
@@ -797,7 +1125,7 @@ export struct EmbeddedWebHost {
 
   build() {
     Stack() {
-      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.ASYNC_RENDER })
+      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.SYNC_RENDER })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)

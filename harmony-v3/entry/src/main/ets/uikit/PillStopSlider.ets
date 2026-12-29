@@ -20,6 +20,7 @@ export struct PillStopSlider {
 
   @State private trackWidthVp: number = 260;
   @State private dragIndex: number = -1;
+  private dragStartX: number = 0;
 
   private readonly trackHeight: number = 24;
   private readonly thumbWidth: number = 28;
@@ -93,6 +94,24 @@ export struct PillStopSlider {
     }
   }
 
+  private scrubTo(localX: number): void {
+    const next: number = this.nearestIndex(localX);
+    if (next !== this.activeIndex()) {
+      this.triggerTick();
+      this.onScrubIndex(next);
+    }
+    this.dragIndex = next;
+  }
+
+  private commitAt(localX: number): void {
+    const next: number = this.nearestIndex(localX);
+    this.dragIndex = -1;
+    if (next !== this.committedIndex()) {
+      this.triggerTick();
+    }
+    this.onCommitIndex(next);
+  }
+
   private stopIndices(): Array<number> {
     const out: Array<number> = [];
     for (let i = 0; i < this.stopCount; i++) {
@@ -164,25 +183,48 @@ export struct PillStopSlider {
         }
       })
       .onTouch((event: TouchEvent) => {
-        if (!this.isInteractive() || event.touches.length === 0) {
+        if (!this.isInteractive()) {
           return;
         }
-        const localX: number = event.touches[0].x;
-        const next: number = this.nearestIndex(localX);
-        if (event.type === TouchType.Down || event.type === TouchType.Move) {
-          if (next !== this.activeIndex()) {
-            this.triggerTick();
-            this.onScrubIndex(next);
-          }
-          this.dragIndex = next;
-        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.dragIndex = -1;
-          if (next !== this.committedIndex()) {
-            this.triggerTick();
-          }
-          this.onCommitIndex(next);
+        // On Up/Cancel the finger is already removed from `touches`; the lifted
+        // point lives in `changedTouches`. Fall back so the commit branch runs.
+        let touch: TouchObject | null = null;
+        if (event.touches.length > 0) {
+          touch = event.touches[0];
+        } else if (event.changedTouches.length > 0) {
+          touch = event.changedTouches[0];
+        }
+        if (touch === null) {
+          return;
+        }
+        if (event.type === TouchType.Down) {
+          this.dragStartX = touch.x;
+          this.scrubTo(touch.x);
+        } else if (event.type === TouchType.Up) {
+          this.commitAt(touch.x);
         }
       })
+      // The enclosing sheet runs its own drag-to-resize pan, which cancels our
+      // `onTouch` Move events and snapped the thumb back on release. A child
+      // horizontal `PanGesture` wins the arbitration and drives the drag.
+      .gesture(
+        PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 1 })
+          .onActionUpdate((event: GestureEvent) => {
+            if (!this.isInteractive()) {
+              return;
+            }
+            this.scrubTo(this.dragStartX + event.offsetX);
+          })
+          .onActionEnd((event: GestureEvent) => {
+            if (!this.isInteractive()) {
+              return;
+            }
+            this.commitAt(this.dragStartX + event.offsetX);
+          })
+          .onActionCancel(() => {
+            this.dragIndex = -1;
+          }),
+      )
 
       if (this.leadingLabel.length > 0 || this.trailingLabel.length > 0) {
         Row() {

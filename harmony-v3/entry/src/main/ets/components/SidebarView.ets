@@ -55,7 +55,7 @@ function copyTextToPasteboard(text: string, toastLabel: string): void {
 }
 
 function projectBasename(cwd: string): string {
-  const parts: Array<string> = cwd.split("/");
+  const parts: Array<string> = cwd.split("\\").join("/").split("/");
   for (let i = parts.length - 1; i >= 0; i--) {
     if (parts[i].length > 0) {
       return parts[i];
@@ -562,7 +562,7 @@ export struct SidebarView {
       ForEach(
         this.availableHomeDevices(),
         (dev: ListDevicesResponseDeviceRecord) => {
-          MenuItem({ content: (this.filterDeviceId === dev.id ? "✓ " : "") + dev.name })
+          MenuItem({ content: (this.filterDeviceId === dev.id ? "✓ " : "") + AppStore.getInstance().deviceDisplayName(dev) })
             .onClick(() => {
               this.filterDeviceId = dev.id;
             })
@@ -764,7 +764,8 @@ export struct SidebarView {
             this.isSessionSelected(item) || item.unread ? FontWeight.Medium : FontWeight.Regular,
           )
           .fontColor(AppTheme.primaryText(this.isDark()))
-          .maxLines(1)
+          .maxLines(2)
+          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
@@ -1059,7 +1060,7 @@ export struct SidebarView {
                     isDark: this.isDark(),
                   })
 
-                  Text(device.name)
+                  Text(AppStore.getInstance().deviceDisplayName(device))
                     .fontSize(16)
                     .fontWeight(
                       AppStore.getInstance().destination.kind === "device" &&
@@ -1114,7 +1115,7 @@ export struct SidebarView {
                 })
               },
               (device: ListDevicesResponseDeviceRecord) =>
-                device.id + "|" + device.presence + "|" + device.name + "|" + (device.color ?? ""),
+                device.id + "|" + device.presence + "|" + AppStore.getInstance().deviceDisplayName(device) + "|" + (device.color ?? ""),
             )
           }
         }
@@ -1280,7 +1281,7 @@ export struct SidebarView {
                 isDark: this.isDark(),
               })
               Column({ space: 2 }) {
-                Text(this.drillDevice()!.name)
+                Text(AppStore.getInstance().deviceDisplayName(this.drillDevice()!))
                   .fontSize(16)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(AppTheme.primaryText(this.isDark()))
