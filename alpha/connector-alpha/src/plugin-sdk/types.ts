@@ -288,11 +288,13 @@ export interface AgentBeforeUpdateResult {
 
 export interface AgentOpsFacet {
   readonly installMethods?: readonly AgentInstallMethod[];
+  /** @deprecated The host executes installMethods and then calls afterInstall. */
   readonly install?: (
     methodId: AgentInstallMethod["id"] | undefined,
     ctx: { env: NodeJS.ProcessEnv; platform: AgentPlatform; signal?: AbortSignal; onOutput?: (chunk: string) => void },
   ) => Promise<{ ok: boolean; output: string; error?: string }>;
   readonly checkUpdate?: (ctx: AgentUpdateCheckContext) => Promise<AgentUpdateCheckResult>;
+  /** @deprecated Supply a plan via checkUpdate. The host runs it between beforeUpdate and afterUpdate. */
   readonly update?: (ctx: {
     env: NodeJS.ProcessEnv;
     platform: AgentPlatform;

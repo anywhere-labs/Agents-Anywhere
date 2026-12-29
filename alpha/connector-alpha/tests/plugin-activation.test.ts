@@ -70,6 +70,85 @@ async function startHost(t: test.TestContext, dataDir: string) {
   return { host, agents: new AgentsClient(mesh, ready.local_tunnel.device_id) };
 }
 
+test("Worker pushes changed services before usage reads and retires only the affected live handle", async (t) => {
+  const dir = makeTempDir(t, "aa-changing-services-");
+  const ids = ["first", "second"];
+  for (const id of ids) {
+    const pkg = path.join(dir, "plugins", id);
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, "aa-plugin.json"), JSON.stringify({ id, apiVersion: 1, entry: "index.mjs" }));
+    writeFileSync(path.join(pkg, "index.mjs"), `
+      import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
+      import { appendFileSync } from "node:fs";
+      const id = ${JSON.stringify(id)};
+      export default defineAgentPlugin(id, async ctx => {
+        const local = ctx.isolate("source").isolate("account");
+        let source, account, count = 0;
+        await local.use(child => { source = child.provide("source", true); });
+        const runtime = local.inject(["source"], child => {
+          child.provide("agentRuntime", {
+            async probe() { return { installed: true, program: id }; },
+            async createRuntime() {
+              return {
+                handler: {
+                  async getAgents() { return { agents: [] }; }, async getSessions() { return { sessions: [] }; },
+                  async *watchAgents() {}, async *watchSessions() {},
+                },
+                onExit() { return () => {}; },
+                async close() { appendFileSync(${JSON.stringify(dir)} + "/" + id, "x"); },
+              };
+            },
+          });
+        });
+        const usage = local.inject(["account"], child => {
+          child.provide("usage", { async readUsage() { return { available: true, plan: id + child.get("account") }; } });
+        });
+        await runtime;
+        return {
+          manifest: { id, name: id, protocol: "aap", platforms: ["linux", "macos", "windows"],
+            actions: ["usage", "runtime"].map(id => ({id, label: id})) },
+          actions: { async invoke(name) {
+            if (name === "runtime") {
+              if (source) { await source(); source = null; }
+              else { source = local.provide("source", true); await runtime; }
+            } else {
+              if (account) { await account(); account = null; }
+              else { account = local.provide("account", ++count); await usage; }
+            }
+            return { ok: true };
+          } },
+        };
+      });
+    `);
+  }
+  const { host, agents } = await startHost(t, dir);
+  for (const id of ids) {
+    await host.hub.enableAgent(id);
+    await host.hub.ensureStarted(id);
+  }
+  const epoch = (id: string) => host.hub.runtimes.get(id)?.activeRuntimeEpoch;
+  const first = epoch("first"), second = epoch("second");
+  const catalog = t.mock.method(host.hub.pluginBridge, "listCatalog");
+  for (const plan of ["first1", undefined, "first2"]) {
+    await agents.invoke_agent_action("first", "usage");
+    const result = await agents.subscription_usage("first", false);
+    assert.equal(result.supported, !!plan);
+    assert.equal(result.usage?.plan, plan);
+    assert.equal((await agents.subscription_usage("second", true)).supported, false);
+  }
+  assert.equal(catalog.mock.callCount(), 0);
+  await agents.invoke_agent_action("first", "runtime");
+  await waitFor(() => host.hub.runtimeInfo("first").status !== "running", 3000);
+  await assert.rejects(host.hub.ensureStarted("first"));
+  assert.equal(readFileSync(path.join(dir, "first"), "utf8"), "x");
+  assert.equal(existsSync(path.join(dir, "second")), false);
+  await agents.invoke_agent_action("first", "runtime");
+  await host.hub.ensureStarted("first");
+  assert.notEqual(epoch("first"), first);
+  assert.equal(epoch("second"), second);
+  assert.equal(host.hub.runtimeInfo("second").status, "running");
+});
+
 async function localPlugin(t: test.TestContext) {
   const dir = makeTempDir(t, "aa-activation-");
   const pkg = path.join(dir, "plugins", "local");

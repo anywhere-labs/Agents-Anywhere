@@ -52,6 +52,17 @@ import type {
 } from "./schemas.js";
 
 export class PluginRuntimeClient {
+  private readonly manifestListeners = new Set<(manifest: AgentPluginManifest) => void>();
+
+  onManifestChange(listener: (manifest: AgentPluginManifest) => void) {
+    this.manifestListeners.add(listener);
+    return () => { this.manifestListeners.delete(listener); };
+  }
+
+  notifyManifestChange(manifest: AgentPluginManifest) {
+    for (const listener of this.manifestListeners) listener(manifest);
+  }
+
   private readonly _getMesh: () => Mesh;
   private readonly _instanceId: string;
 

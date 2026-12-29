@@ -162,6 +162,13 @@ export class HubPluginBridge {
       bridge.onAgentExit((event) => this.handlePluginAgentExit(event)),
       bridge.onHostStateChange((nextSnapshot) => this.handleWorkerStateChange(nextSnapshot)),
     );
+    if (bridge.onManifestChange) {
+      this.bridgeUnsubscribers.push(bridge.onManifestChange(manifest => {
+        this.catalogRegistry.updateManifest(manifest);
+        const rt = this.runtimes.get(manifest.id);
+        if (rt) this.broadcastAgent(rt);
+      }));
+    }
   }
 
   private handlePluginAgentExit(event: PluginAgentExitedEvent): void {

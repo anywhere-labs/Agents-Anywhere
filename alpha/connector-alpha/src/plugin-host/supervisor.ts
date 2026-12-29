@@ -332,6 +332,7 @@ export class PluginHostSupervisor {
       return `plugin_kv:${pluginId}:${key}`;
     };
     const hostService = new PluginHostControlService({
+      onManifestChange: (manifest) => this._client.notifyManifestChange(manifest),
       isSafeMode: () => this._safeMode,
       onEmitLog: (pluginId, level, message, fields) => {
         this._recordLog(level, `[plugin:${pluginId}] ${message}`, fields);

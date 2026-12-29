@@ -206,6 +206,14 @@ export class HubCatalogRegistry {
     return run;
   }
 
+  /** Only a catalog refresh may add or remove IDs. Service events update existing entries. */
+  updateManifest(manifest: AgentPluginManifest) {
+    if (!this.manifestsById.has(manifest.id)) return;
+    this.manifestsById.set(manifest.id, manifest);
+    this.cacheDb.invalidateSubscriptionUsage(manifest.id);
+    this.cacheDb.invalidateAgentCaps(manifest.id);
+  }
+
   listManifests(): AgentPluginManifest[] {
     return this.manifestOrder
       .map((id) => this.manifestsById.get(id))

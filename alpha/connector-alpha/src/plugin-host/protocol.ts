@@ -94,6 +94,7 @@ export interface PluginHostControlHandlers {
     fields?: Record<string, unknown>,
   ) => void;
   readonly onAgentExited?: (event: PluginAgentExitedEvent) => void;
+  readonly onManifestChange?: (manifest: AgentPluginManifest) => void;
   readonly getPluginKv?: (pluginId: string, key: string) => string | null;
   readonly setPluginKv?: (pluginId: string, key: string, value: string | null) => void;
 }
@@ -172,6 +173,17 @@ export class PluginHostControlService {
     _ctx: RpcContext,
   ): Promise<{ ok: boolean }> {
     this._handlers.setPluginKv?.(plugin_id, key, value);
+    return { ok: true };
+  }
+
+  @mutates({
+    description: "Refresh one registered Agent after its local Cordis services change.",
+    idempotent: true,
+    input: { manifest: z.record(z.string(), z.unknown()) },
+    output: PluginHostOkOutputSchema,
+  })
+  async notify_agent_manifest(manifest: Record<string, unknown>, _ctx: RpcContext) {
+    this._handlers.onManifestChange?.(manifest as unknown as AgentPluginManifest);
     return { ok: true };
   }
 

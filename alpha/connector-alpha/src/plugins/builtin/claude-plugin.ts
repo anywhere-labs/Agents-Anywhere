@@ -67,20 +67,23 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
     "builtin-claude",
     async (ctx): Promise<AgentPluginDefinition> => {
       await ctx.use(ClaudeUsage);
-      ctx.use({
+      const config = ctx.use({
         inject: ["configFs"],
         apply(local: Context) {
           const driver = local.configFs.createConfigFacet("claude");
           if (driver) local.provide("configDriver", driver);
         },
       });
-      ctx.use({
+      const updates = ctx.use({
         inject: ["updateUtils"],
         apply(local: Context) {
           local.provide("ops", local.updateUtils.createOpsFacet(catalogEntry));
           local.provide("auth", local.updateUtils.createAuthFacet(catalogEntry));
         },
       });
+      // Wait for available services before projecting the first catalog. Others stay pending.
+      if (ctx.get("configFs")) await config;
+      if (ctx.get("updateUtils")) await updates;
       return {
         manifest: {
           id: "claude",

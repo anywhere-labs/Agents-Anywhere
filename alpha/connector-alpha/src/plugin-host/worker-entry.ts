@@ -230,6 +230,10 @@ async function main(): Promise<void> {
   await mesh.unary(PLUGIN_HOST_SERVICE, "ping", {}, { timeoutMs: 5_000 });
 
   const agentPlatform = await cordisRoot.use(AgentPlatformService, {
+    onManifestChange: (manifest) => {
+      void mesh.unary(PLUGIN_HOST_SERVICE, "notify_agent_manifest", { manifest }, { timeoutMs: 5_000 })
+        .catch(() => undefined);
+    },
     reservedBuiltinIds: getReservedBuiltinAgentIds(),
     allowBuiltinOverride: bootstrap.allow_builtin_override === true,
     runtimeEpochBase: bootstrap.runtime_epoch_base,

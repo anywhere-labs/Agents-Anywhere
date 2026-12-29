@@ -15,6 +15,10 @@ const requiredMethods = {
 
 const names = Object.keys(requiredMethods) as (keyof AgentServices)[];
 
+export function isAgentService(name: string): name is keyof AgentServices {
+  return Object.hasOwn(requiredMethods, name);
+}
+
 export function isolateAgentServices(parent: Context): Context {
   return names.reduce((ctx, name) => ctx.isolate(name), parent);
 }

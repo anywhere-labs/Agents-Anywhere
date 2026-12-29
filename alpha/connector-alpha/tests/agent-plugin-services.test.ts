@@ -208,6 +208,17 @@ test("native Cordis components lose and regain dependencies without unloading ei
   assert.equal(root.get("usage"), undefined);
 });
 
+test("unused v1 executor properties do not advertise install or update", async (t) => {
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const host = await root.use(AgentPlatformService);
+  const unused = async () => ({ ok: true, output: "" });
+  host.registerAgent({ ...legacy("unused"), ops: { install: unused, update: unused } });
+  const caps = host.listCatalog()[0]?.capabilities;
+  assert.equal(caps?.supportsInstall, false);
+  assert.equal(caps?.supportsUpdate, false);
+});
+
 test("a malformed JS service rolls back earlier provisions", async (t) => {
   const root = new Context();
   t.after(() => root.fiber.dispose());

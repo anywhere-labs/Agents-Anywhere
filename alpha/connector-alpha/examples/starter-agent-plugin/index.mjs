@@ -464,9 +464,10 @@ function healthChecks(ctx) {
 
   ctx.provide("actions", {
     getStatus: async ({ settings }) => buildAddonStatus(settings),
-    invoke: async (actionId, _input, { settings }) => {
+    invoke: async (actionId, _input, { settings, env }) => {
       if (actionId === "ping_addon") {
-        const { installed } = await ctx.agentRuntime.probe();
+        const platform = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+        const { installed } = await ctx.agentRuntime.probe({ platform, env, settings });
         if (!installed) return { ok: false };
         pingCount += 1;
         return {

@@ -206,6 +206,7 @@ export interface PluginRuntimeBridge {
   applyMcp: PluginRuntimeClient["applyMcp"];
   removeMcp: PluginRuntimeClient["removeMcp"];
   onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void;
+  onManifestChange?: PluginRuntimeClient["onManifestChange"];
   onHostStateChange(listener: (snapshot: PluginHostSnapshot) => void): () => void;
   getHostSnapshot(): PluginHostSnapshot;
   dispose(): Promise<void>;
@@ -292,6 +293,7 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     applyMcp: (...args) => client().applyMcp(...args),
     removeMcp: (...args) => client().removeMcp(...args),
     onAgentExit: (listener) => options.onAgentExit(listener),
+    onManifestChange: (listener) => client().onManifestChange(listener),
     onHostStateChange: (listener) => options.onHostStateChange(listener),
     getHostSnapshot: () => options.getSnapshot(),
     dispose: async () => undefined,
@@ -326,6 +328,7 @@ export function createInProcessPluginBridge(
 ): PluginRuntimeBridge {
   const rootCtx = new Context();
   const exitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
+  const manifestListeners = new Set<(manifest: AgentPluginManifest) => void>();
   const stateListeners = new Set<(snapshot: PluginHostSnapshot) => void>();
   const fallbackKv = new Map<string, string>();
   const baseEnv = inheritedEnv(options.env ?? process.env);
@@ -362,6 +365,9 @@ export function createInProcessPluginBridge(
 
   const ready = (async () => {
     const ap = await rootCtx.use(AgentPlatformService, {
+      onManifestChange: (manifest) => {
+        for (const listener of manifestListeners) listener(manifest);
+      },
       reservedBuiltinIds: getReservedBuiltinAgentIds(),
       allowBuiltinOverride: options.allowBuiltinOverride === true,
     });
@@ -649,6 +655,10 @@ export function createInProcessPluginBridge(
       const { ap } = await ensureReady();
       return ap.removeMcp(agentId, serverId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) }, opts.expectedEpoch);
     },
+    onManifestChange(listener) {
+      manifestListeners.add(listener);
+      return () => { manifestListeners.delete(listener); };
+    },
     onAgentExit(listener) {
       exitListeners.add(listener);
       return () => {
@@ -669,6 +679,7 @@ export function createInProcessPluginBridge(
       loader = null;
       await rootCtx.fiber.dispose().catch(() => undefined);
       exitListeners.clear();
+      manifestListeners.clear();
       stateListeners.clear();
     },
   };

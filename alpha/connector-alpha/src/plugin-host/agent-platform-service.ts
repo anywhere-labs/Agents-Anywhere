@@ -49,7 +49,7 @@ import type {
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
 import { AgentConfigError } from "../runtime/agent-config/types.js";
-import { isolateAgentServices, provideAgentServices } from "../plugin-sdk/agent-scope.js";
+import { isAgentService, isolateAgentServices, provideAgentServices } from "../plugin-sdk/agent-scope.js";
 import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
 import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
 import type { AcpRuntimePluginService } from "../plugins/support/acp-runtime-plugin.js";
@@ -174,6 +174,7 @@ export interface AgentStartResult {
 const AGENT_ID_STRICT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface AgentPlatformServiceConfig {
+  readonly onManifestChange?: (manifest: AgentPluginManifest) => void;
   readonly runtimeEpochBase?: number;
   /** Reserved built-in agent IDs and aliases that third-party plugins may not register. */
   readonly reservedBuiltinIds?: ReadonlySet<string>;
@@ -187,6 +188,7 @@ export class AgentPlatformService extends Service {
 
   private readonly _reservedBuiltinIds: ReadonlySet<string>;
   private readonly _allowBuiltinOverride: boolean;
+  private readonly _onManifestChange: AgentPlatformServiceConfig["onManifestChange"];
   private readonly _agents = new Map<string, RegisteredAgentEntry>();
   private readonly _aliases = new Map<string, string>();
   private readonly _live = new Map<string, LiveRuntimeEntry>();
@@ -203,6 +205,7 @@ export class AgentPlatformService extends Service {
   constructor(ctx: Context, config: AgentPlatformServiceConfig = {}) {
     super(ctx, "agentPlatform");
     this._nextRuntimeEpoch = config.runtimeEpochBase ?? 0;
+    this._onManifestChange = config.onManifestChange;
     const reserved = new Set<string>();
     for (const raw of config.reservedBuiltinIds ?? []) {
       const norm = raw.trim().toLowerCase();
@@ -341,10 +344,10 @@ export class AgentPlatformService extends Service {
           ...(rawManifest.capabilities ?? {}),
           supportsInstall:
             rawManifest.capabilities?.supportsInstall ??
-            Boolean(ops?.install || (projectedInstallMethods?.length ?? 0) > 0),
+            Boolean(projectedInstallMethods?.length),
           supportsUpdate:
             rawManifest.capabilities?.supportsUpdate ??
-            Boolean(ops?.update || ops?.checkUpdate),
+            Boolean(ops?.checkUpdate),
           supportsLogin:
             rawManifest.capabilities?.supportsLogin ??
             Boolean(projectedLoginArgs?.length),
@@ -391,10 +394,31 @@ export class AgentPlatformService extends Service {
       if (removing) return removing;
       if (this._agents.get(id) !== entry) return Promise.resolve();
       this._agents.delete(id);
+      unwatch();
       for (const alias of validatedAliases) this._aliases.delete(alias);
       return removing = this.stopAgent(id).finally(release);
     };
     const entry: RegisteredAgentEntry = { pluginId, scope, get normalizedManifest() { return projectManifest(); }, unregister };
+    // Cordis filters this event by the service's isolation realm. Only read ready bindings:
+    // the event value can still point at a component which is being withdrawn.
+    let queued = false;
+    const unwatch = scope[Context.services].on("service", (name) => {
+      if (!isAgentService(name) || this._agents.get(id) !== entry) return;
+      if (name === "agentRuntime") {
+        if (!scope.get(name)) {
+          const live = this._live.get(id);
+          if (live || this._starting.has(id)) void this.stopAgent(id);
+          if (live) this._emitExit(id, live.runtimeEpoch, "Agent runtime service withdrawn");
+        }
+        return;
+      }
+      if (!this._onManifestChange || queued || name === "lifecycle") return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (this._agents.get(id) === entry && scope.fiber.isReady) this._onManifestChange?.(entry.normalizedManifest);
+      });
+    });
     this._agents.set(id, entry);
     for (const alias of validatedAliases) this._aliases.set(alias, id);
 
@@ -574,6 +598,13 @@ export class AgentPlatformService extends Service {
     };
   }
 
+  private _emitExit(agentId: string, runtimeEpoch: number, reason: string) {
+    const event = { agentId, runtimeEpoch, reason: reason || "agent runtime exited" };
+    for (const cb of this._onAgentExitListeners) {
+      try { cb(event); } catch { /* isolate listener errors */ }
+    }
+  }
+
   async startAgent(
     rawId: string,
     launchCtx: Omit<AgentRuntimeLaunchContext, "agentId" | "onStderr" | "sessionHints"> & {
@@ -674,21 +705,6 @@ export class AgentPlatformService extends Service {
         throw new AapError("cancelled", `Plugin agent "${id}" was stopped during startup`);
       }
 
-      const emitExited = (reason: string) => {
-        const ev: PluginAgentExitedEvent = {
-          agentId: id,
-          runtimeEpoch,
-          reason: reason || "agent runtime exited",
-        };
-        for (const cb of this._onAgentExitListeners) {
-          try {
-            cb(ev);
-          } catch {
-            // isolate listener errors
-          }
-        }
-      };
-
       let liveRegistered = false;
       let syncExitReason: string | null = null;
       const onExit = (reason: string) => {
@@ -702,7 +718,7 @@ export class AgentPlatformService extends Service {
         if (current?.runtimeEpoch === runtimeEpoch) {
           this._live.delete(id);
           current.unsubExit();
-          emitExited(reason);
+          this._emitExit(id, runtimeEpoch, reason);
         }
       };
       let unsubExit: () => void;
@@ -718,7 +734,7 @@ export class AgentPlatformService extends Service {
         // Third-party/native plugin fired onExit synchronously during registration:
         // do not leak a dead handle into `_live`, and still notify Connector Core.
         unsubExit();
-        emitExited(syncExitReason);
+        this._emitExit(id, runtimeEpoch, syncExitReason);
       } else {
         liveRegistered = true;
         this._live.set(id, { agentId: id, runtimeEpoch, handle, hintsMirror, unsubExit });
