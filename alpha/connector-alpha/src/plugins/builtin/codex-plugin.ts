@@ -31,6 +31,7 @@ import {
   findProgram,
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
+import { resolveCodexStoreCommand } from "../../runtime/agents/codex-store.js";
 import {
   CodexBridgeManager,
   resolveCodexBridgeBinary,
@@ -354,7 +355,8 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
                 : probeCtx.platform === "macos"
                   ? "darwin"
                   : "linux";
-            const found = findProgram([explicitCmd], {
+            const command = await resolveCodexStoreCommand(explicitCmd, nodePlat);
+            const found = findProgram([command], {
               folders,
               env: probeCtx.env,
               platform: nodePlat,
@@ -376,9 +378,10 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
         async createRuntime(launchCtx) {
           const exit = createExitChannel();
           const explicitCmd = launchCtx.command?.trim();
-          const codexExecutable =
+          const configured =
             launchCtx.env.CODEX_PATH?.trim() ||
             (explicitCmd && explicitCmd !== "codex" ? explicitCmd : undefined);
+          const codexExecutable = configured ? await resolveCodexStoreCommand(configured) : undefined;
           const desktopBridgeEnabled = launchCtx.settings.codex_desktop_bridge === true;
           const desktopOptions = desktopBridgeEnabled
             ? {
