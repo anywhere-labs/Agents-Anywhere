@@ -16,6 +16,7 @@ import { PiAgentAdapter } from "@anywhere-labs/aap-adapter-pi";
 
 import { findExecutable } from "../../../common/executable.js";
 import { resolveAgyPluginDirectory, resolveStandaloneNodeExecutable } from "../agy-native-manager.js";
+import { resolveCodexStoreCommand } from "../codex-store.js";
 import type { CodexBridgeManager } from "../codex-bridge-manager.js";
 import {
   DshAgentAdapter,
@@ -126,8 +127,9 @@ export const CodexDriverPlugin = defineAgentDriverPlugin<
   matches: (spec) => spec.native === "codex",
   async launch({ spec, title, defaultCwd, env, onStderr, signal }) {
     const exit = createExitChannel();
-    const codexExecutable =
+    const configured =
       spec.env.CODEX_PATH ?? (spec.command && spec.command !== "codex" ? spec.command : undefined);
+    const codexExecutable = configured ? await resolveCodexStoreCommand(configured) : configured;
     let desktopOptions:
       | { endpoint: () => ReturnType<CodexBridgeManager["readLiveEndpoint"]>; idleMs: number }
       | undefined;
