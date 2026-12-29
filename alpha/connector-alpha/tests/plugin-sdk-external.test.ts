@@ -48,8 +48,24 @@ test("standalone ACP package type-checks against the public SDK with no Connecto
   const dir = makeTempDir(t, "aa-sdk-types-");
   cpSync(example, dir, { recursive: true });
   writeFileSync(path.join(dir, "check.mts"), `
-    import { defineAgentPlugin, type AgentRuntimeService } from "@anywhere-labs/plugin-sdk";
+    import { defineAgentPlugin, type AgentRuntimeService, type AgentUsageFacet } from "@anywhere-labs/plugin-sdk";
+    import { Context, Service } from "cordis";
+    import type { AapHandler } from "@anywhere-labs/aap";
+    class Usage extends Service implements AgentUsageFacet {
+      static inject = ["pluginKv", "agentRuntime", "hostRuntime"];
+      constructor(ctx: Context) { super(ctx, "usage"); }
+      async readUsage() {
+        const plan = await this.ctx.pluginKv.scope("typed").get("plan");
+        this.ctx.hostRuntime.resolveStandaloneNode({});
+        // @ts-expect-error a key must be a string
+        await this.ctx.pluginKv.scope("typed").get(123);
+        // @ts-expect-error the injected runtime's probe needs its context
+        await this.ctx.agentRuntime.probe();
+        return { available: true, plan };
+      }
+    }
     defineAgentPlugin("typed", (ctx) => {
+      ctx.use(Usage);
       const agentRuntime: AgentRuntimeService = ctx.acpRuntime.create({ programs: ["example"] });
       // @ts-expect-error programs must be an array, even outside the Connector tsconfig
       ctx.acpRuntime.create({ programs: "example" });
@@ -58,15 +74,8 @@ test("standalone ACP package type-checks against the public SDK with no Connecto
     // @ts-expect-error a runtime without createRuntime cannot be registered
     const invalid: AgentRuntimeService = { async probe() { return { installed: true }; } };
   `);
-  writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify({
-    compilerOptions: {
-      module: "NodeNext", target: "ES2022", allowJs: true, checkJs: true,
-      strict: true, noEmit: true, skipLibCheck: true,
-      paths: { "@anywhere-labs/plugin-sdk": [path.join(root, "dist/src/plugin-sdk/index.d.ts")] },
-    },
-    include: ["index.mjs", "check.mts"],
-  }));
-  execFileSync(process.execPath, [path.join(root, "node_modules/typescript/bin/tsc")], { cwd: dir });
+  const check = spawnSync(process.execPath, ["typecheck.mjs", root], { cwd: dir, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
 });
 
 test("isolated Worker runs external and built-in ACP plus native Codex over local stdio", { timeout: 30000 }, async (t) => {

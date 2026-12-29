@@ -504,7 +504,19 @@ export interface AgentPluginDefinition extends AgentRuntimeService, Omit<AgentSe
   readonly manifest: AgentPluginManifest;
 }
 
-export type AgentDefinition = AgentServiceDefinition | AgentPluginDefinition;
+/** With ctx.use() the runtime is provided by a child component before registration. */
+export interface ComposedAgentDefinition extends Omit<AgentServiceDefinition, "agentRuntime"> {
+  readonly agentRuntime?: never;
+  readonly probe?: never;
+  readonly createRuntime?: never;
+}
+
+export type AgentDefinition = AgentServiceDefinition | AgentPluginDefinition | ComposedAgentDefinition;
+
+declare module "cordis" {
+  // Like other Cordis services, direct property access requires inject. get() also handles absence.
+  interface Context extends Required<AgentServices> {}
+}
 
 /** Package-level manifest read from `package.json#agentsAnywhere` or `aa-plugin.json`. */
 export interface PluginPackageManifest {
@@ -522,7 +534,7 @@ export interface AgentPlatformRegistrar {
   registerAgent(definition: AgentDefinition, scope?: Context): () => void | Promise<void>;
 }
 
-/** During construction the local services have not yet been provided. */
+/** Install required components with await ctx.use(...). Optional components may wait for inject. */
 export type AgentPluginContext<Dependency extends string = never> = {
   get<K extends keyof AgentServices>(name: K): AgentServices[K] | undefined;
   readonly agentPlatform: AgentPlatformRegistrar;

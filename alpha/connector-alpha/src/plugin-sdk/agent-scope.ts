@@ -19,21 +19,22 @@ export function isolateAgentServices(parent: Context): Context {
   return names.reduce((ctx, name) => ctx.isolate(name), parent);
 }
 
-export function provideAgentServices(scope: Context, services: AgentServices): () => Promise<void> {
+export function provideAgentServices(scope: Context, services: Partial<AgentServices>): () => Promise<void> {
   const releases: Array<() => Promise<void>> = [];
   const release = async () => {
     await Promise.all(releases.map((dispose) => dispose()));
   };
   try {
     for (const name of names) {
-      const service = services[name];
+      const service = services[name] ?? scope.get(name);
       if (service === undefined && name !== "agentRuntime") continue;
       for (const method of requiredMethods[name]) {
         if (!service || typeof Reflect.get(service, method) !== "function") {
           throw new Error(`Agent service ${name} requires ${method}()`);
         }
       }
-      releases.push(scope.provide(name, service));
+      // Child components own their bindings. Only adapt services returned by a factory.
+      if (services[name] !== undefined) releases.push(scope.provide(name, service));
     }
     return release;
   } catch (error) {

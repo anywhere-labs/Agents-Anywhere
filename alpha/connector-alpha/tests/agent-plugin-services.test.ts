@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import test from "node:test";
 
-import { Context } from "cordis";
+import { Context, Service } from "cordis";
 
 import { AgentPlatformService, PluginLoaderService } from "../src/plugin-host/index.js";
 import { defineAgentPlugin, type AgentHandle, type AgentPluginDefinition } from "../src/plugin-sdk/index.js";
@@ -162,6 +162,50 @@ test("each Agent binds its own runtime and optional services, including direct l
   assert.equal(host.hasAgent("alpha-alias"), false);
   assert.equal((await host.readUsage("beta", { env: {} })).plan, "beta");
   await removeLegacy();
+});
+
+test("native Cordis components lose and regain dependencies without unloading either Agent", async (t) => {
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const host = await root.use(AgentPlatformService);
+  const stops: string[] = [];
+  class Usage extends Service {
+    static inject = ["agentRuntime", "quotaSource"];
+    constructor(ctx: Context, readonly id: string) { super(ctx, "usage"); }
+    [Service.init]() { return () => { stops.push(this.id); }; }
+    async readUsage() {
+      const { program } = await this.ctx.agentRuntime.probe({ platform: "linux", env: {} });
+      return { available: true, plan: program + this.ctx.get("quotaSource") };
+    }
+  }
+  const plugin = (id: string) => pkg(id, defineAgentPlugin(id, async (ctx) => {
+    await ctx.use((child: Context) => { child.provide("agentRuntime", legacy(id)); });
+    ctx.use(Usage, id);
+    return { manifest: legacy(id).manifest };
+  }));
+  const loader = await root.use(PluginLoaderService, { builtinModules: [plugin("one"), plugin("two")] });
+  const read = (id: string) => host.readUsage(id, { env: {} });
+  const hasUsage = () => host.listCatalog().map(m => m.capabilities?.supportsUsage);
+  assert.deepEqual(hasUsage(), [false, false]);
+  const remove = root.provide("quotaSource", "-v1");
+  await flushTurns();
+  assert.deepEqual(hasUsage(), [true, true]);
+  assert.equal((await read("one")).plan, "one-v1");
+  assert.equal((await read("two")).plan, "two-v1");
+  await remove();
+  assert.deepEqual(stops.sort(), ["one", "two"]);
+  assert.deepEqual(hasUsage(), [false, false]);
+  assert.equal((await read("one")).available, false);
+  assert.equal((await host.probeAgent("two", { platform: "linux", env: {} })).program, "two");
+  root.provide("quotaSource", "-v2");
+  await flushTurns();
+  await loader.disablePlugin("one");
+  assert.equal(host.hasAgent("one-alias"), false);
+  assert.equal((await read("two")).plan, "two-v2");
+  await loader.disablePlugin("two");
+  assert.deepEqual(stops, ["one", "two", "one", "two"]);
+  assert.deepEqual(host.listCatalog(), []);
+  assert.equal(root.get("usage"), undefined);
 });
 
 test("a malformed JS service rolls back earlier provisions", async (t) => {

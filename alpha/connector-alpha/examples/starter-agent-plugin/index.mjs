@@ -387,7 +387,43 @@ function createStarterHandler(state) {
   };
 }
 
-export default defineAgentPlugin("starter-agent", (ctx) => {
+// The host owns the child components. Only the health checks depend on agentRuntime.
+function echoRuntime(ctx) {
+  ctx.provide("agentRuntime", {
+    probe: async () => ({
+      installed: true,
+      program: "starter-echo",
+      version: "1.0.0",
+    }),
+    createRuntime: async (launchCtx) => {
+      const state = {
+        prefix: launchCtx.settings.greeting_prefix ?? defaults.greeting_prefix,
+        verbose: launchCtx.settings.verbose_mode ?? defaults.verbose_mode,
+        sessionTitle: launchCtx.settings.session_title ?? defaults.session_title,
+        channel: launchCtx.settings.channel_tier ?? defaults.channel_tier,
+        defaultCwd: launchCtx.defaultCwd,
+      };
+      const exitListeners = new Set();
+      return {
+        handler: createStarterHandler(state),
+        canRestart: () => true, // Echo finishes each reply synchronously and has no background jobs.
+        protocolVersion: null,
+        close: async () => {
+          for (const listener of exitListeners) listener("closed");
+          exitListeners.clear();
+        },
+        onExit: (listener) => {
+          exitListeners.add(listener);
+          return () => exitListeners.delete(listener);
+        },
+        // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
+        _starterState: state,
+      };
+    },
+  });
+}
+
+function healthChecks(ctx) {
   // Verify the host injected the real singleton Cordis Context class.
   const isCordisCtx = ctx instanceof Context;
   let pingCount = 0;
@@ -426,6 +462,44 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
     };
   };
 
+  ctx.provide("actions", {
+    getStatus: async ({ settings }) => buildAddonStatus(settings),
+    invoke: async (actionId, _input, { settings }) => {
+      if (actionId === "ping_addon") {
+        const { installed } = await ctx.agentRuntime.probe();
+        if (!installed) return { ok: false };
+        pingCount += 1;
+        return {
+          ok: true,
+          message: {
+            default: `Starter plugin healthy (checks: ${pingCount}).`,
+            i18n: { "zh-CN": `示例插件运行正常（已检测 ${pingCount} 次）。` },
+          },
+          status: buildAddonStatus(settings),
+          data: { pingCount, cordisSingleton: isCordisCtx },
+        };
+      }
+      if (actionId === "reset_addon") {
+        pingCount = 0;
+        return {
+          ok: true,
+          message: { default: "Counter reset.", i18n: { "zh-CN": "计数已重置。" } },
+          status: buildAddonStatus(settings),
+          data: { pingCount },
+        };
+      }
+      return {
+        ok: false,
+        message: { default: `Unknown action: ${actionId}` },
+      };
+    },
+  });
+}
+healthChecks.inject = ["agentRuntime"];
+
+export default defineAgentPlugin("starter-agent", async (ctx) => {
+  await ctx.use(echoRuntime);
+  await ctx.use(healthChecks);
   return {
     manifest: {
       id: "starter-echo",
@@ -509,68 +583,6 @@ export default defineAgentPlugin("starter-agent", (ctx) => {
           },
         },
       ],
-    },
-    agentRuntime: {
-      probe: async () => ({
-        installed: true,
-        program: "starter-echo",
-        version: "1.0.0",
-      }),
-      createRuntime: async (launchCtx) => {
-        const state = {
-          prefix: launchCtx.settings.greeting_prefix ?? defaults.greeting_prefix,
-          verbose: launchCtx.settings.verbose_mode ?? defaults.verbose_mode,
-          sessionTitle: launchCtx.settings.session_title ?? defaults.session_title,
-          channel: launchCtx.settings.channel_tier ?? defaults.channel_tier,
-          defaultCwd: launchCtx.defaultCwd,
-        };
-        const exitListeners = new Set();
-        return {
-          handler: createStarterHandler(state),
-          canRestart: () => true, // Echo finishes each reply synchronously and has no background jobs.
-          protocolVersion: null,
-          close: async () => {
-            for (const listener of exitListeners) listener("closed");
-            exitListeners.clear();
-          },
-          onExit: (listener) => {
-            exitListeners.add(listener);
-            return () => exitListeners.delete(listener);
-          },
-          // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
-          _starterState: state,
-        };
-      },
-    },
-    actions: {
-      getStatus: async ({ settings }) => buildAddonStatus(settings),
-      invoke: async (actionId, _input, { settings }) => {
-        if (actionId === "ping_addon") {
-          pingCount += 1;
-          return {
-            ok: true,
-            message: {
-              default: `Starter plugin healthy (checks: ${pingCount}).`,
-              i18n: { "zh-CN": `示例插件运行正常（已检测 ${pingCount} 次）。` },
-            },
-            status: buildAddonStatus(settings),
-            data: { pingCount, cordisSingleton: isCordisCtx },
-          };
-        }
-        if (actionId === "reset_addon") {
-          pingCount = 0;
-          return {
-            ok: true,
-            message: { default: "Counter reset.", i18n: { "zh-CN": "计数已重置。" } },
-            status: buildAddonStatus(settings),
-            data: { pingCount },
-          };
-        }
-        return {
-          ok: false,
-          message: { default: `Unknown action: ${actionId}` },
-        };
-      },
     },
     lifecycle: {
       onSettingsChanged: async (handle, patch) => {

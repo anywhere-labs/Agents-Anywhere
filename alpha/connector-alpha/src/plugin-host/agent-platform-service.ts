@@ -19,7 +19,7 @@ import {
   type AgentBeforeUpdateResult,
   type AgentHandle,
   type AgentDefinition,
-  type AgentServices,
+  type AgentRuntimeService,
   ACTIVATIONS,
   type ActivationResult,
   type AgentPluginManifest,
@@ -150,7 +150,7 @@ export class SessionHintsMirror implements RuntimeSessionHintsView {
 
 interface RegisteredAgentEntry {
   readonly pluginId: string;
-  readonly scope: { get<K extends keyof AgentServices>(name: K): AgentServices[K] };
+  readonly scope: Context;
   readonly unregister: () => Promise<void>;
   readonly normalizedManifest: AgentPluginManifest;
 }
@@ -293,92 +293,98 @@ export class AgentPlatformService extends Service {
       compiledIcon = validateAgentMark(rawManifest.icon);
     }
 
-    const projectedInstallMethods =
-      rawManifest.installMethods ?? definition.ops?.installMethods;
-    let projectedNpmPackageSpec = rawManifest.npmPackageSpec;
-    if (!projectedNpmPackageSpec && projectedInstallMethods) {
-      for (const method of projectedInstallMethods) {
-        if (method.id !== "npm") continue;
-        const parsed = parseCatalogNpmCommand(method.command);
-        if (parsed) {
-          projectedNpmPackageSpec = parsed.packageSpec;
-          break;
+    const services = "probe" in definition && definition.probe
+      ? { ...definition, agentRuntime: definition }
+      : definition;
+    const release = provideAgentServices(scope, services);
+    // A child can lose or regain a dependency while the Agent stays registered.
+    const projectManifest = (): AgentPluginManifest => {
+      const ops = scope.get("ops");
+      const auth = scope.get("auth");
+      const configDriver = scope.get("configDriver");
+      const projectedInstallMethods =
+        rawManifest.installMethods ?? ops?.installMethods;
+      let projectedNpmPackageSpec = rawManifest.npmPackageSpec;
+      if (!projectedNpmPackageSpec && projectedInstallMethods) {
+        for (const method of projectedInstallMethods) {
+          if (method.id !== "npm") continue;
+          const parsed = parseCatalogNpmCommand(method.command);
+          if (parsed) {
+            projectedNpmPackageSpec = parsed.packageSpec;
+            break;
+          }
         }
       }
-    }
-    const projectedLoginArgs = rawManifest.loginArgs ?? definition.auth?.loginArgs;
-    const projectedLogoutArgs = rawManifest.logoutArgs ?? definition.auth?.logoutArgs;
-    const autoTitleField = rawManifest.settingsSchema?.find((f) => f.key === "auto_title");
-    const projectedDefaultAutoTitle =
-      rawManifest.defaultAutoTitle !== undefined
-        ? rawManifest.defaultAutoTitle
-        : typeof autoTitleField?.defaultValue === "boolean"
-          ? autoTitleField.defaultValue
-          : undefined;
+      const projectedLoginArgs = rawManifest.loginArgs ?? auth?.loginArgs;
+      const projectedLogoutArgs = rawManifest.logoutArgs ?? auth?.logoutArgs;
+      const autoTitleField = rawManifest.settingsSchema?.find((f) => f.key === "auto_title");
+      const projectedDefaultAutoTitle =
+        rawManifest.defaultAutoTitle !== undefined
+          ? rawManifest.defaultAutoTitle
+          : typeof autoTitleField?.defaultValue === "boolean"
+            ? autoTitleField.defaultValue
+            : undefined;
 
-    const normalizedManifest: AgentPluginManifest = {
-      ...rawManifest,
-      id,
-      ...(compiledIcon ? { icon: compiledIcon.mark, iconHash: compiledIcon.hash } : {}),
-      ...(projectedInstallMethods ? { installMethods: projectedInstallMethods } : {}),
-      ...(projectedNpmPackageSpec ? { npmPackageSpec: projectedNpmPackageSpec } : {}),
-      ...(projectedLoginArgs ? { loginArgs: projectedLoginArgs } : {}),
-      ...(projectedLogoutArgs ? { logoutArgs: projectedLogoutArgs } : {}),
-      ...(projectedDefaultAutoTitle !== undefined
-        ? { defaultAutoTitle: projectedDefaultAutoTitle }
-        : {}),
-      capabilities: {
-        ...(rawManifest.capabilities ?? {}),
-        supportsInstall:
-          rawManifest.capabilities?.supportsInstall ??
-          Boolean(definition.ops?.install || (projectedInstallMethods?.length ?? 0) > 0),
-        supportsUpdate:
-          rawManifest.capabilities?.supportsUpdate ??
-          Boolean(definition.ops?.update || definition.ops?.checkUpdate),
-        supportsLogin:
-          rawManifest.capabilities?.supportsLogin ??
-          Boolean(projectedLoginArgs?.length),
-        supportsLogout:
-          rawManifest.capabilities?.supportsLogout ??
-          Boolean(definition.auth?.signOut || projectedLogoutArgs?.length),
-        supportsConfig:
-          rawManifest.capabilities?.supportsConfig ?? Boolean(definition.configDriver),
-        supportsModelConfig:
-          rawManifest.capabilities?.supportsModelConfig ??
-          (definition.configDriver?.supportsModelConfig ??
-            (definition.configDriver ? definition.configDriver.supportedFormats.length > 0 : false)),
-        supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(definition.mcpDriver),
-        supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(definition.usage),
-        supportsActions:
-          rawManifest.capabilities?.supportsActions ??
-          Boolean(definition.actions || (rawManifest.actions?.length ?? 0) > 0),
-        ...(definition.configDriver
-          ? {
-              supportedApiFormats: definition.configDriver.supportedFormats,
-              ...(definition.configDriver.defaultFormat !== undefined
-                ? { defaultApiFormat: definition.configDriver.defaultFormat }
-                : {}),
-              ...(definition.configDriver.supportsMultiModel !== undefined
-                ? { supportsMultiModel: definition.configDriver.supportsMultiModel }
-                : {}),
-              ...(definition.configDriver.requiresModel !== undefined
-                ? { requiresModel: definition.configDriver.requiresModel }
-                : {}),
-              ...(definition.configDriver.ccSwitchAppType !== undefined
-                ? { ccSwitchAppType: definition.configDriver.ccSwitchAppType }
-                : {}),
-              ...(definition.configDriver.ccSwitchCompatible !== undefined
-                ? { ccSwitchCompatible: definition.configDriver.ccSwitchCompatible }
-                : {}),
-            }
+      return {
+        ...rawManifest,
+        id,
+        ...(compiledIcon ? { icon: compiledIcon.mark, iconHash: compiledIcon.hash } : {}),
+        ...(projectedInstallMethods ? { installMethods: projectedInstallMethods } : {}),
+        ...(projectedNpmPackageSpec ? { npmPackageSpec: projectedNpmPackageSpec } : {}),
+        ...(projectedLoginArgs ? { loginArgs: projectedLoginArgs } : {}),
+        ...(projectedLogoutArgs ? { logoutArgs: projectedLogoutArgs } : {}),
+        ...(projectedDefaultAutoTitle !== undefined
+          ? { defaultAutoTitle: projectedDefaultAutoTitle }
           : {}),
-      },
+        capabilities: {
+          ...(rawManifest.capabilities ?? {}),
+          supportsInstall:
+            rawManifest.capabilities?.supportsInstall ??
+            Boolean(ops?.install || (projectedInstallMethods?.length ?? 0) > 0),
+          supportsUpdate:
+            rawManifest.capabilities?.supportsUpdate ??
+            Boolean(ops?.update || ops?.checkUpdate),
+          supportsLogin:
+            rawManifest.capabilities?.supportsLogin ??
+            Boolean(projectedLoginArgs?.length),
+          supportsLogout:
+            rawManifest.capabilities?.supportsLogout ??
+            Boolean(auth?.signOut || projectedLogoutArgs?.length),
+          supportsConfig:
+            rawManifest.capabilities?.supportsConfig ?? Boolean(configDriver),
+          supportsModelConfig:
+            rawManifest.capabilities?.supportsModelConfig ??
+            (configDriver?.supportsModelConfig ??
+              (configDriver ? configDriver.supportedFormats.length > 0 : false)),
+          supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(scope.get("mcpDriver")),
+          supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(scope.get("usage")),
+          supportsActions:
+            rawManifest.capabilities?.supportsActions ??
+            Boolean(scope.get("actions")),
+          ...(configDriver
+            ? {
+                supportedApiFormats: configDriver.supportedFormats,
+                ...(configDriver.defaultFormat !== undefined
+                  ? { defaultApiFormat: configDriver.defaultFormat }
+                  : {}),
+                ...(configDriver.supportsMultiModel !== undefined
+                  ? { supportsMultiModel: configDriver.supportsMultiModel }
+                  : {}),
+                ...(configDriver.requiresModel !== undefined
+                  ? { requiresModel: configDriver.requiresModel }
+                  : {}),
+                ...(configDriver.ccSwitchAppType !== undefined
+                  ? { ccSwitchAppType: configDriver.ccSwitchAppType }
+                  : {}),
+                ...(configDriver.ccSwitchCompatible !== undefined
+                  ? { ccSwitchCompatible: configDriver.ccSwitchCompatible }
+                  : {}),
+              }
+            : {}),
+        },
+      };
     };
 
-    const services = "agentRuntime" in definition
-      ? definition
-      : { ...definition, agentRuntime: definition };
-    const release = provideAgentServices(scope, services);
     let removing: Promise<void> | undefined;
     const unregister = (): Promise<void> => {
       if (removing) return removing;
@@ -387,7 +393,7 @@ export class AgentPlatformService extends Service {
       for (const alias of validatedAliases) this._aliases.delete(alias);
       return removing = this.stopAgent(id).finally(release);
     };
-    const entry: RegisteredAgentEntry = { pluginId, scope, normalizedManifest, unregister };
+    const entry: RegisteredAgentEntry = { pluginId, scope, get normalizedManifest() { return projectManifest(); }, unregister };
     this._agents.set(id, entry);
     for (const alias of validatedAliases) this._aliases.set(alias, id);
 
@@ -432,9 +438,15 @@ export class AgentPlatformService extends Service {
     return entry;
   }
 
+  private _requireRuntime(entry: RegisteredAgentEntry): AgentRuntimeService {
+    const runtime = entry.scope.get("agentRuntime");
+    if (!runtime) throw new AapError("not_found", "Agent runtime dependency unavailable", { retryable: true });
+    return runtime;
+  }
+
   async probeAgent(rawId: string, ctx: AgentProbeContext): Promise<AgentProbeResult> {
     const entry = this._requireEntry(rawId);
-    return entry.scope.get("agentRuntime").probe(ctx);
+    return this._requireRuntime(entry).probe(ctx);
   }
 
   async resolveStartupTimeoutMs(
@@ -594,7 +606,7 @@ export class AgentPlatformService extends Service {
 
       let handle: AgentHandle;
       if (entry) {
-        handle = await entry.scope.get("agentRuntime").createRuntime(fullLaunchCtx);
+        handle = await this._requireRuntime(entry).createRuntime(fullLaunchCtx);
       } else if (customLaunch!.protocol === "acp") {
         const acpRuntime = (this.ctx as Context & { acpRuntime?: AcpRuntimePluginService }).acpRuntime;
         if (!acpRuntime) {

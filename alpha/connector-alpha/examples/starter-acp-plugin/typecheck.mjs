@@ -12,13 +12,21 @@ try {
   if (process.argv[2]) {
     const entry = path.resolve(process.argv[2], "dist/src/plugin-sdk/index.d.ts");
     if (!existsSync(entry)) throw new Error(setup);
-    const local = path.relative(project, entry).replaceAll("\\", "/");
+    const relative = file => {
+      const local = path.relative(project, file).replaceAll("\\", "/");
+      return path.isAbsolute(local) ? local : "./" + local;
+    };
+    const paths = { [sdk]: [relative(entry)] };
+    for (const name of ["cordis", "@anywhere-labs/aap"]) {
+      const pkg = createRequire(entry).resolve(name + "/package.json");
+      paths[name] = [relative(path.resolve(path.dirname(pkg), JSON.parse(readFileSync(pkg, "utf8")).types))];
+    }
     const options = {
       target: "ES2022", module: "NodeNext", allowJs: true, checkJs: true, strict: true,
       noEmit: true, skipLibCheck: true, types: [],
-      paths: { [sdk]: [path.isAbsolute(local) ? local : "./" + local] },
+      paths,
     };
-    writeFileSync(config, JSON.stringify({ compilerOptions: options, include: ["index.mjs"] }, null, 2) + "\n", { flag: "wx" });
+    writeFileSync(config, JSON.stringify({ compilerOptions: options, include: ["index.mjs", "*.mts", "*.ts"] }, null, 2) + "\n", { flag: "wx" });
   }
   if (!existsSync(config)) throw new Error(setup);
   const { compilerOptions } = JSON.parse(readFileSync(config, "utf8"));
