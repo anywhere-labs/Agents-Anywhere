@@ -621,6 +621,33 @@ export class MultiAgentAapHub implements AapHandler {
     return this.runtimeCoordinator.withAgentWrite(agentId, work);
   }
 
+  pauseForUpdate(agentId: string) {
+    return this.runtimeCoordinator.pauseForUpdate(agentId);
+  }
+
+  async finishAgentOperation(
+    agentId: string, operation: "sign-in" | "install" | "update", ok: boolean,
+  ): Promise<{ restarted: boolean; restart_required: boolean; restart_error?: string }> {
+    const rt = this.runtimes.get(agentId);
+    const running = rt?.process.status === "running";
+    const result = this.manifestOf(agentId)
+      ? await this.pluginBridge.finishAgentOperation(
+          agentId, operation, this.catalogRegistry.platform, ok, rt?.activeRuntimeEpoch ?? null,
+        )
+      : {};
+    if (!ok) return { restarted: false, restart_required: this.runtimeInfo(agentId).restart_required };
+    const login = operation === "sign-in";
+    const outcome = await this.onAgentSettingsChanged(agentId, {
+      // Legacy login and install never automatically stopped an active process.
+      restartIfRunning: operation === "update",
+      change: { keys: [login ? "auth" : "binary"], activation: activationOf(result, login ? "applied" : "restart") },
+    });
+    if (running && !outcome.restarted && rt?.process.status === "error") {
+      return { ...outcome, restart_error: "Failed to restart updated agent" };
+    }
+    return outcome;
+  }
+
   /** Host-internal MCP sync. A driver owns the file format and reports activation after persistence. */
   async updateAgentMcp(
     agentId: string,
@@ -748,7 +775,17 @@ export class MultiAgentAapHub implements AapHandler {
     this.runtimeCoordinator.touch();
     const agentId = this.pickAgent(params.agent);
     const rt = await this.runtimeCoordinator.ensureRunning(agentId);
-    const result = await this.runtimeCoordinator.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx);
+    const owner = rt.activation;
+    const result = await this.runtimeCoordinator.duringSubmission(agentId, () =>
+      this.runtimeCoordinator.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx));
+    if (result.status === "authenticated" && params.method_id !== "logout") {
+      await this.withAgentWrite(agentId, async () => {
+        if (this.runtimes.get(agentId)?.activation !== owner) {
+          throw new AapError("cancelled", "Agent changed during sign-in", { retryable: true });
+        }
+        await this.finishAgentOperation(agentId, "sign-in", true);
+      });
+    }
     this.cacheDb.invalidateSubscriptionUsage(agentId);
     this.cacheDb.invalidateAgentCaps(agentId);
     this.runtimeCoordinator.lastCapsJson.delete(agentId);

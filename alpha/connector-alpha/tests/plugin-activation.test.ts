@@ -98,6 +98,9 @@ async function localPlugin(t: test.TestContext) {
             record("started");
             return {
               handler: {
+                async authenticate({ method_id }) {
+                  return method_id === "pending" ? { status: "pending_external" } : { status: "authenticated" };
+                },
                 async getAgents() { return { agents: [] }; },
                 async getSessions() {
                   const status = existsSync(base + "running") ? "running" :
@@ -116,6 +119,27 @@ async function localPlugin(t: test.TestContext) {
               async close() { record("closed"); }, onExit() { return () => {}; },
               canRestart() { record("checked"); return !existsSync(base + "busy"); },
             };
+          },
+        },
+        auth: {
+          async afterSignIn() { record("signed-in"); return "applied"; },
+          async signOut() {
+            if (existsSync(base + "reject")) return { ok: false, detail: "private-sign-out-error" };
+            return existsSync(base + "hot") ? { ok: true, activation: "applied" } : { ok: true };
+          },
+        },
+        ops: {
+          installMethods: [{ id: "script", command: "echo installed", platforms: ["macos","linux","windows"] }],
+          async checkUpdate() {
+            return { supported: true, canUpdate: true, updateMethod: "native", updateCommand: "echo updated" };
+          },
+          async beforeUpdate() {
+            return { stopRunning: existsSync(base + "must-stop") };
+          },
+          async afterInstall() { record("installed"); return "restart"; },
+          async afterUpdate({ ok }) {
+            if (ok) record("updated");
+            return existsSync(base + "hot") ? "applied" : "restart";
           },
         },
         lifecycle: {
@@ -183,6 +207,48 @@ async function localPlugin(t: test.TestContext) {
   const count = (name: string) => existsSync(file(name)) ? readFileSync(file(name)).length : 0;
   return { host, agents, dir, file, count };
 }
+
+test("auth, installation and update completion use real Worker results and safe stops", async (t) => {
+  const { host, agents, file, count } = await localPlugin(t);
+  const pending = () => host.hub.runtimeInfo("local").restart_required;
+  await host.hub.enableAgent("local");
+  await host.hub.ensureStarted("local");
+  writeFileSync(file("reject"), "");
+  await assert.rejects(agents.sign_out("local"), (error: Error) => !error.message.includes("private-sign-out-error"));
+  assert.equal(pending(), false);
+  unlinkSync(file("reject"));
+  writeFileSync(file("busy"), "");
+  assert.equal((await agents.sign_out("local")).restarted, false);
+  assert.equal(pending(), true);
+  await agents.sign_in("local", "pending");
+  assert.equal(count("signed-in"), 0);
+  assert.equal(pending(), true);
+  await agents.sign_in("local", "ok");
+  assert.equal(count("signed-in"), 1);
+  assert.equal(pending(), false);
+  assert.equal((await agents.update("local")).restarted, false);
+  assert.equal(pending(), true);
+  writeFileSync(file("must-stop"), "");
+  await assert.rejects(agents.update("local"));
+  assert.equal(count("updated"), 1);
+  assert.equal(count("closed"), 0);
+  unlinkSync(file("busy"));
+  assert.equal((await agents.update("local")).restarted, true);
+  assert.equal(count("closed"), 1);
+  unlinkSync(file("must-stop"));
+  assert.equal((await agents.install("local", "script")).state, "succeeded");
+  assert.equal(count("installed"), 1);
+  assert.equal(count("closed"), 1, "install may mark pending but never auto-restarts");
+  assert.equal(pending(), true);
+  writeFileSync(file("hot"), "");
+  assert.equal((await agents.update("local")).restarted, false);
+  assert.equal(pending(), false);
+  assert.equal((await agents.sign_out("local")).restarted, false);
+  assert.equal(count("closed"), 1);
+  unlinkSync(file("hot"));
+  assert.equal((await agents.sign_out("local")).restarted, true);
+  assert.equal(count("closed"), 2);
+});
 
 test("a later launch edit can permit a safe restart without overriding other manual changes", async (t) => {
   const { host, agents, count } = await localPlugin(t);

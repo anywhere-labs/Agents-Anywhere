@@ -128,7 +128,7 @@ export class HubCatalogRegistry {
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
-  private readonly platform: AgentPlatform;
+  readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly telemetry: TelemetrySink | undefined;
 

@@ -238,7 +238,12 @@ export interface PluginRuntimeHandlers {
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
     },
+    expectedEpoch?: number | null,
   ) => Promise<AgentSignOutResult>;
+  readonly finishAgentOperation?: (
+    agentId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expectedEpoch: number | null,
+  ) => Promise<ActivationResult>;
   readonly checkAgentUpdate?: (
     agentId: string,
     ctx: AgentUpdateCheckContext,
@@ -552,6 +557,7 @@ export class PluginRuntimeService {
     description: "Run non-interactive sign-out for a plugin agent (CLI logout or live AAP logout).",
     input: {
       agent_id: z.string().min(1),
+      expected_epoch: z.number().int().positive().nullable().optional(),
       program: z.string().nullable().optional(),
       env: z.record(z.string(), z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
@@ -560,6 +566,7 @@ export class PluginRuntimeService {
   })
   async sign_out_agent(
     agent_id: string,
+    expected_epoch: number | null | undefined,
     program: string | null | undefined,
     env: Record<string, string> | undefined,
     settings: Record<string, unknown> | undefined,
@@ -574,11 +581,29 @@ export class PluginRuntimeService {
         ...(program !== undefined ? { program } : {}),
         ...(settings !== undefined ? { settings } : {}),
         signal: ctx.signal,
-      });
+      }, expected_epoch);
       return { payload: res };
     } catch (err) {
       serializeAapError(err);
     }
+  }
+
+  @mutates({
+    description: "Notify the plugin of a completed authentication, installation or update.",
+    input: {
+      agent_id: z.string().min(1),
+      operation: z.enum(["sign-in", "install", "update"]),
+      platform: PlatformSchema,
+      ok: z.boolean(),
+      expected_epoch: z.number().int().positive().nullable(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async finish_agent_operation(
+    agent_id: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expected_epoch: number | null,
+  ) {
+    return { payload: await this._handlers.finishAgentOperation?.(agent_id, operation, platform, ok, expected_epoch) ?? {} };
   }
 
   @query({

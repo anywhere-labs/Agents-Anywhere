@@ -340,12 +340,13 @@ async function main(): Promise<void> {
           env: mergeWorkerEnv(ctx.env as Record<string, string>),
         }),
       ),
-    signOutAgent: (agentId, ctx) =>
+    finishAgentOperation: (...args) => runWithAapErrors(() => agentPlatform.finishAgentOperation(...args)),
+    signOutAgent: (agentId, ctx, expectedEpoch) =>
       runWithAapErrors(() =>
         agentPlatform.signOutAgent(agentId, {
           ...ctx,
           env: mergeWorkerEnv(ctx.env),
-        }),
+        }, expectedEpoch),
       ),
     checkAgentUpdate: (agentId, ctx) =>
       runWithAapErrors(() =>

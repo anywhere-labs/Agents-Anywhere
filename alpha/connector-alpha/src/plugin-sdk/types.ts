@@ -298,7 +298,8 @@ export interface AgentOpsFacet {
     onOutput?: (chunk: string) => void;
   }) => Promise<{ ok: boolean; output: string; error?: string }>;
   readonly beforeUpdate?: (ctx: AgentBeforeUpdateContext) => Promise<AgentBeforeUpdateResult | void>;
-  readonly afterUpdate?: (ctx: { platform: AgentPlatform; ok: boolean }) => Promise<void>;
+  readonly afterUpdate?: (ctx: { platform: AgentPlatform; ok: boolean }) => Promise<Activation | void>;
+  readonly afterInstall?: (ctx: { platform: AgentPlatform; ok: boolean }) => Promise<Activation | void>;
 }
 
 export interface AgentAuthCheckContext {
@@ -330,12 +331,14 @@ export interface AgentSignOutContext {
   readonly signal?: AbortSignal;
 }
 
-export interface AgentSignOutResult {
+export interface AgentSignOutResult extends ActivationResult {
   readonly ok: boolean;
   readonly detail?: string | null;
 }
 
 export interface AgentAuthFacet {
+  /** Called only after AAP reports authentication, never for a pending or terminal flow. */
+  readonly afterSignIn?: (handle: AgentHandle) => Promise<Activation | void>;
   readonly loginArgs?: readonly string[];
   readonly logoutArgs?: readonly string[];
   readonly checkStatus?: (ctx: AgentAuthCheckContext) => Promise<AgentAuthCheckResult>;

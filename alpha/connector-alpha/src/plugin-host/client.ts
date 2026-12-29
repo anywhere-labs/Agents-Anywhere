@@ -241,6 +241,7 @@ export class PluginRuntimeClient {
   async signOutAgent(
     agentId: string,
     opts: {
+      expectedEpoch?: number | null;
       program?: string | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
@@ -253,6 +254,7 @@ export class PluginRuntimeClient {
         "sign_out_agent",
         {
           agent_id: agentId,
+          expected_epoch: opts.expectedEpoch,
           ...(opts.program !== undefined ? { program: opts.program } : {}),
           ...(opts.env !== undefined ? { env: opts.env } : {}),
           ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
@@ -264,6 +266,16 @@ export class PluginRuntimeClient {
     } catch (err) {
       deserializeAapError(err);
     }
+  }
+
+  async finishAgentOperation(
+    agentId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expectedEpoch: number | null,
+  ): Promise<ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: ActivationResult }>(
+      "finish_agent_operation", { agent_id: agentId, operation, platform, ok, expected_epoch: expectedEpoch }, 20_000,
+    );
+    return res.payload;
   }
 
   async checkAgentUpdate(

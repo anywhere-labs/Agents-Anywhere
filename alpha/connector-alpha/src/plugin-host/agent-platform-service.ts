@@ -486,18 +486,45 @@ export class AgentPlatformService extends Service {
   async signOutAgent(
     rawId: string,
     ctx: Omit<AgentSignOutContext, "liveHandler">,
+    expectedEpoch?: number | null,
   ): Promise<AgentSignOutResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const id = entry.normalizedManifest.id;
     const auth = entry.scope.get("auth");
     if (!auth?.signOut) {
       throw new AapError("unsupported_capability", `Agent "${id}" does not support sign-out`);
     }
     const liveHandler = this._live.get(id)?.handle.handler ?? null;
-    return auth.signOut({
-      ...ctx,
-      liveHandler,
-    });
+    try {
+      const result = await auth.signOut({ ...ctx, liveHandler });
+      if (result?.ok !== true) return { ok: false };
+      return result;
+    } catch (error) {
+      if (error instanceof AapError && ["unsupported_capability", "not_found"].includes(error.code)) {
+        throw new AapError(error.code, "Sign-out unavailable", {
+          details: { reason: error.code === "not_found" ? "program_not_found" : "sign_out_unsupported" },
+        });
+      }
+      throw new AapError("internal", "Agent sign-out failed");
+    }
+  }
+
+  async finishAgentOperation(
+    rawId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentBeforeUpdateContext["platform"], ok: boolean, expectedEpoch: number | null,
+  ): Promise<ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const live = this._live.get(entry.normalizedManifest.id);
+    try {
+      const activation = operation === "sign-in"
+        ? live && await entry.scope.get("auth")?.afterSignIn?.(live.handle)
+        : await entry.scope.get("ops")?.[operation === "install" ? "afterInstall" : "afterUpdate"]?.({ platform, ok });
+      if (activation === undefined) return {};
+      if (!ACTIVATIONS.includes(activation)) throw new Error();
+      return { activation };
+    } catch {
+      throw new AapError("internal", "Agent completion hook failed");
+    }
   }
 
   async checkAgentUpdate(

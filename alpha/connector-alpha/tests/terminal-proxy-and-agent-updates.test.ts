@@ -51,6 +51,24 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+// Stub the coordinator boundary for command/verification tests. Real busy checks run in plugin-activation.
+const paused = new WeakSet<MultiAgentAapHub>();
+const installLifecycle = {
+  withAgentWrite: (_id: string, run: () => Promise<unknown>) => run(),
+  async pauseForUpdate(this: MultiAgentAapHub, id: string) {
+    await this.dropRuntime(id);
+    paused.add(this);
+    return () => { paused.delete(this); };
+  },
+  async ensureStarted(this: MultiAgentAapHub, id: string) { await this.restartAgent(id); },
+  async finishAgentOperation(this: MultiAgentAapHub, id: string, operation: string, ok: boolean) {
+    if (paused.has(this) || !ok || operation !== "update" || this.runtimeInfo(id).status !== "running" ||
+        !this.lastScanEntries().some(entry => entry.agent_id === id && entry.installed)) return { restarted: false };
+    const result = await this.restartAgent(id);
+    return { restarted: result.status === "running", restart_error: result.last_error };
+  },
+};
+
 function fakeCtx(): RpcContext {
   return {
     signal: new AbortController().signal,
@@ -478,6 +496,7 @@ test("AgentsService uses serviceProxy for install/update, caches check_updates f
       started_at: new Date().toISOString(),
       session_count: 0,
     }),
+    ...installLifecycle,
     dropRuntime: async () => {},
     restartAgent: async () => {
       restartedCount += 1;
@@ -688,6 +707,7 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
       started_at: new Date().toISOString(),
       session_count: 0,
     }),
+    ...installLifecycle,
     dropRuntime: async () => {
       dropCalls += 1;
     },
@@ -1452,6 +1472,7 @@ test("AgentsService.update reports honest post-update outcomes and real restartA
       started_at: new Date().toISOString(),
       session_count: 0,
     }),
+    ...installLifecycle,
     dropRuntime: async () => {},
     restartAgent: async () => {
       restartCalls += 1;
@@ -1704,6 +1725,7 @@ test("Antigravity refuses custom shebang wrapper scripts, rolls back failed swap
         started_at: new Date().toISOString(),
         session_count: 0,
       }),
+      ...installLifecycle,
       dropRuntime: async () => {
         dropCalls += 1;
       },
@@ -2089,6 +2111,7 @@ test("Round-2 P1-2: external package manager preserves exact binary path and pre
             started_at: null,
             session_count: 0,
           }),
+          ...installLifecycle,
           dropRuntime: async () => {},
           restartAgent: async () => fakeHub.runtimeInfo("claude"),
           notifyAgentChanged: () => {},
@@ -2219,6 +2242,7 @@ test("Round-2 P1-4: classifyPostUpdateOutcome handles unchanged-unknown-latest, 
         started_at: null,
         session_count: 0,
       }),
+      ...installLifecycle,
       dropRuntime: async () => {},
       restartAgent: async () => fakeHub.runtimeInfo("codex"),
       notifyAgentChanged: () => {},

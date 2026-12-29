@@ -396,7 +396,7 @@ export class AgentsInstallJobsController {
     });
     this.flushInstallJobNotify(agentId);
 
-    const jobPromise = (async () => {
+    const jobPromise = this.hub.withAgentWrite(agentId, async () => {
       try {
         const env = await this.buildServiceProxyEnv();
         const parsedNpm = chosen.id === "npm" ? parseCatalogNpmCommand(chosen.command) : null;
@@ -439,6 +439,10 @@ export class AgentsInstallJobsController {
         const installed = postEntry?.installed ?? false;
         let succeeded = result.exitCode === 0 && result.error === undefined;
         let errorMsg = result.error ?? null;
+        if (succeeded && !installed) {
+          succeeded = false;
+          errorMsg = "Agent executable was not found after installation.";
+        }
         if (succeeded && postEntry?.program) {
           const nodePlat: NodeJS.Platform =
             this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
@@ -448,6 +452,7 @@ export class AgentsInstallJobsController {
             errorMsg = `Installed executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
           }
         }
+        await this.hub.finishAgentOperation(agentId, "install", succeeded);
         this.cacheDb.invalidateAgentCaps(agentId);
         const endedAt = new Date(this.now()).toISOString();
         const trimmedOutput = result.output.slice(-KEPT_OUTPUT);
@@ -506,7 +511,7 @@ export class AgentsInstallJobsController {
           this.installJobNotifyTimers.delete(agentId);
         }
       }
-    })();
+    });
 
     jobPromise.catch(() => undefined);
     return awaitWithSignal(jobPromise, signal);
@@ -663,261 +668,239 @@ export class AgentsInstallJobsController {
       );
     }
 
-    this.installing.add(agentId);
-    const previousVersion = entry.version;
-    const currentFingerprint = buildAgentUpdateSourceFingerprint(
-      entry.version,
-      program,
-      this.platform,
-      originInfo.origin,
-    );
-    const cachedUpdate = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(agentId);
-    const cachedAgeMs = cachedUpdate ? this.now() - Date.parse(cachedUpdate.updatedAt) : Number.NaN;
-    const knownLatestVersion =
-      cachedUpdate &&
-      cachedUpdate.sourceFingerprint === currentFingerprint &&
-      cachedUpdate.data.supported &&
-      cachedUpdate.data.status !== "error" &&
-      Number.isFinite(cachedAgeMs) &&
-      cachedAgeMs < AGENT_UPDATE_CACHE_TTL_MS
-        ? cachedUpdate.data.latest_version
-        : null;
-
-    const runtimeBefore = this.hub.runtimeInfo(agentId);
-    const wasRunning =
-      runtimeBefore.enabled && (runtimeBefore.status === "running" || runtimeBefore.status === "starting");
-
-    const prep = await bridge
-      .prepareAgentUpdate(agentId, {
-        platform: this.platform,
-        env: envToRecord(lookupEnv),
+    const execute = async () => {
+      const previousVersion = entry.version;
+      const currentFingerprint = buildAgentUpdateSourceFingerprint(
+        entry.version,
         program,
-        settings,
-        execute: false,
-        signal,
-      })
-      .catch(() => ({
-        stopRunning: this.platform === "windows",
-        preCommands: [] as readonly string[],
-        fallbackManagers: [] as readonly ("npm" | "pnpm" | "bun" | "yarn")[],
-      }));
+        this.platform,
+        originInfo.origin,
+      );
+      const cachedUpdate = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(agentId);
+      const cachedAgeMs = cachedUpdate ? this.now() - Date.parse(cachedUpdate.updatedAt) : Number.NaN;
+      const knownLatestVersion =
+        cachedUpdate &&
+        cachedUpdate.sourceFingerprint === currentFingerprint &&
+        cachedUpdate.data.supported &&
+        cachedUpdate.data.status !== "error" &&
+        Number.isFinite(cachedAgeMs) &&
+        cachedAgeMs < AGENT_UPDATE_CACHE_TTL_MS
+          ? cachedUpdate.data.latest_version
+          : null;
 
-    const mustStopBeforeSwap =
-      Boolean(plan.stagedBinary) || prep.stopRunning === true || this.platform === "windows";
-    const shouldDropBeforeSwap =
-      mustStopBeforeSwap && (wasRunning || (this.platform === "windows" && runtimeBefore.status !== "disabled"));
-
-    let stoppedBeforeUpdate = false;
-    let restartAttempted = false;
-    let binaryCorrupted = false;
-
-    const sleepBrief = async (ms: number): Promise<void> => {
-      if (ms <= 0 || signal.aborted) return;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        const onAbort = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
+      const prep = await bridge.prepareAgentUpdate(agentId, {
+        platform: this.platform, env: envToRecord(lookupEnv), program, settings, execute: false, signal,
       });
-    };
-
-    const runPluginPreCommands = async (env: NodeJS.ProcessEnv): Promise<void> => {
-      if (signal.aborted || !prep.preCommands?.length) return;
-      for (const cmd of prep.preCommands) {
-        if (signal.aborted) return;
-        try {
-          await this.installRunner(cmd, { timeoutMs: 5_000, signal, env });
-        } catch {
-          // Best-effort pre-update command (e.g. stopping older daemon builds).
-        }
-      }
-    };
-
-    try {
-      if (shouldDropBeforeSwap) {
-        await this.hub.dropRuntime(agentId);
-        stoppedBeforeUpdate = true;
-      }
-      const baseEnv = await this.buildServiceProxyEnv();
-      const nodePlat: NodeJS.Platform =
-        this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
-      const managerDirs = [
-        ...(plan.managerBinDir ? [plan.managerBinDir] : []),
-        ...externalManagerBinDirs(program, originInfo.resolvedProgram, this.platform),
-      ];
-      const env = managerDirs.length > 0 ? prependPathDirsEnv(baseEnv, managerDirs, nodePlat) : baseEnv;
-
-      if (prep.preCommands?.length) {
-        await runPluginPreCommands(env);
-      }
-      if (this.platform === "windows" && (stoppedBeforeUpdate || (prep.preCommands?.length ?? 0) > 0)) {
-        await sleepBrief(this.windowsUpdateSettleMs);
-      }
-
-      let effectiveMethod = plan.method;
-      const executeUpdatePlan = async (): Promise<InstallRunResult> => {
-        if (plan.managedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner)) {
-          return (this.managedNpmRunner ?? runManagedNpmInstall)({
-            packageSpec: plan.managedNpm.packageSpec,
-            extraFlags: plan.managedNpm.extraFlags,
-            env,
-            fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
-            timeoutMs: INSTALL_TIMEOUT_MS,
-            signal,
-            platform: nodePlat,
-          });
-        }
-        return runAgentUpdatePlan(plan, {
-          runner: this.installRunner,
-          timeoutMs: INSTALL_TIMEOUT_MS,
-          signal,
-          env,
-          platform: this.platform,
+      const wasRunning = this.hub.runtimeInfo(agentId).status === "running";
+      const mustStop = Boolean(plan.stagedBinary || prep.stopRunning || prep.preCommands?.length || this.platform === "windows");
+      const resume = mustStop ? await this.hub.pauseForUpdate(agentId) : undefined;
+      const stoppedBeforeUpdate = Boolean(resume && wasRunning);
+      let binaryCorrupted = false;
+      let restored = false;
+      const restore = async () => {
+        if (restored) return;
+        restored = true;
+        resume?.();
+        if (stoppedBeforeUpdate && !binaryCorrupted) await this.hub.ensureStarted(agentId);
+      };
+      const sleepBrief = async (ms: number): Promise<void> => {
+        if (ms <= 0 || signal.aborted) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms);
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
         });
       };
 
-      let result = await executeUpdatePlan();
-      if (
-        this.platform === "windows" &&
-        !signal.aborted &&
-        (result.exitCode !== 0 || result.error !== undefined) &&
-        isWindowsFileLockOutput(result)
-      ) {
-        await runPluginPreCommands(env);
-        await sleepBrief(this.windowsUpdateRetryDelayMs);
-        result = await executeUpdatePlan();
-      }
+      const runPluginPreCommands = async (env: NodeJS.ProcessEnv): Promise<void> => {
+        if (signal.aborted || !prep.preCommands?.length) return;
+        for (const cmd of prep.preCommands) {
+          if (signal.aborted) return;
+          try {
+            await this.installRunner(cmd, { timeoutMs: 5_000, signal, env });
+          } catch {
+            // Best-effort pre-update command (e.g. stopping older daemon builds).
+          }
+        }
+      };
 
-      // Generic plugin-declared package-manager fallback when native self-update fails
-      // (uses `prep.fallbackManagers` and `manifest.npmPackageSpec` — zero hardcoded Agent IDs).
-      if (
-        plan.method === "native" &&
-        (prep.fallbackManagers?.length ?? 0) > 0 &&
-        manifest.npmPackageSpec &&
-        !signal.aborted &&
-        (result.exitCode !== 0 || result.error !== undefined)
-      ) {
-        const detectedManager = detectExternalManagerFromOutput(result.output, prep.fallbackManagers!);
-        if (detectedManager) {
-          const detectedManagerPath = findExternalNodeManager(detectedManager, {
-            program,
-            resolvedProgram: originInfo.resolvedProgram,
-            platform: this.platform,
-            env: baseEnv,
-          });
-          const detectedManagerBinDir = detectedManagerPath
-            ? this.platform === "windows"
-              ? path.win32.dirname(detectedManagerPath)
-              : path.posix.dirname(detectedManagerPath)
-            : undefined;
-          const fallbackEnv = detectedManagerBinDir
-            ? prependPathDirsEnv(env, [detectedManagerBinDir], nodePlat)
-            : env;
-          const pkgSpec = manifest.npmPackageSpec.includes("@latest")
-            ? manifest.npmPackageSpec
-            : `${manifest.npmPackageSpec}@latest`;
-          const fallbackCmd = buildExternalNodeManagerUpgradeCommand(
-            detectedManager,
-            pkgSpec,
-            this.platform,
-            [],
-            detectedManagerPath,
-          );
-          effectiveMethod = "npm";
-          result = await this.installRunner(fallbackCmd, {
+      try {
+        const baseEnv = await this.buildServiceProxyEnv();
+        const nodePlat: NodeJS.Platform =
+          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+        const managerDirs = [
+          ...(plan.managerBinDir ? [plan.managerBinDir] : []),
+          ...externalManagerBinDirs(program, originInfo.resolvedProgram, this.platform),
+        ];
+        const env = managerDirs.length > 0 ? prependPathDirsEnv(baseEnv, managerDirs, nodePlat) : baseEnv;
+
+        if (prep.preCommands?.length) {
+          await runPluginPreCommands(env);
+        }
+        if (this.platform === "windows" && (stoppedBeforeUpdate || (prep.preCommands?.length ?? 0) > 0)) {
+          await sleepBrief(this.windowsUpdateSettleMs);
+        }
+
+        let effectiveMethod = plan.method;
+        const executeUpdatePlan = async (): Promise<InstallRunResult> => {
+          if (plan.managedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner)) {
+            return (this.managedNpmRunner ?? runManagedNpmInstall)({
+              packageSpec: plan.managedNpm.packageSpec,
+              extraFlags: plan.managedNpm.extraFlags,
+              env,
+              fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+              timeoutMs: INSTALL_TIMEOUT_MS,
+              signal,
+              platform: nodePlat,
+            });
+          }
+          return runAgentUpdatePlan(plan, {
+            runner: this.installRunner,
             timeoutMs: INSTALL_TIMEOUT_MS,
             signal,
-            env: fallbackEnv,
+            env,
+            platform: this.platform,
           });
+        };
+
+        let result = await executeUpdatePlan();
+        if (
+          this.platform === "windows" &&
+          !signal.aborted &&
+          (result.exitCode !== 0 || result.error !== undefined) &&
+          isWindowsFileLockOutput(result)
+        ) {
+          await runPluginPreCommands(env);
+          await sleepBrief(this.windowsUpdateRetryDelayMs);
+          result = await executeUpdatePlan();
         }
-      }
 
-      const commandSucceeded = result.exitCode === 0 && result.error === undefined;
-      clearBadExecutableCache();
-      this.cacheDb.invalidateAgentsScan();
-      this.cacheDb.invalidateAgentCaps(agentId);
-      this.invalidateAgentUpdate(agentId);
-      const postScan = await this.hub.scan(true);
-      const postEntry = postScan.find((e) => e.agent_id === agentId);
-      const postInstalled = postEntry?.installed === true;
-      const postVersion = postEntry?.version ?? null;
-      const postProgram = this.stateDb.getAgentConfig(agentId)?.command ?? postEntry?.program ?? program;
-
-      let corruptedError: string | null = null;
-      if (commandSucceeded && postInstalled && postProgram) {
-        const check = await verifyInstalledAgentBinary(postProgram, { env, platform: nodePlat });
-        if (!check.ok) {
-          binaryCorrupted = true;
-          corruptedError = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
-        }
-      }
-
-      const classified = classifyPostUpdateOutcome({
-        agentId,
-        agentName: manifest.name,
-        commandSucceeded,
-        commandError: result.error ?? null,
-        installed: postInstalled,
-        binaryCorrupted,
-        corruptedError,
-        previousVersion,
-        postVersion,
-        knownLatestVersion,
-      });
-
-      let restarted = false;
-      let restartError: string | null = null;
-      if (wasRunning && !binaryCorrupted && postInstalled && (classified.state === "succeeded" || stoppedBeforeUpdate)) {
-        restartAttempted = true;
-        try {
-          const restartedEntry = await this.hub.restartAgent(agentId);
-          if (restartedEntry && (restartedEntry.status === "error" || restartedEntry.status === "disabled")) {
-            restarted = false;
-            restartError =
-              restartedEntry.last_error ??
-              `Failed to restart ${manifest.name} (status: ${restartedEntry.status})`;
-          } else {
-            restarted = true;
+        // Generic plugin-declared package-manager fallback when native self-update fails
+        // (uses `prep.fallbackManagers` and `manifest.npmPackageSpec` — zero hardcoded Agent IDs).
+        if (
+          plan.method === "native" &&
+          (prep.fallbackManagers?.length ?? 0) > 0 &&
+          manifest.npmPackageSpec &&
+          !signal.aborted &&
+          (result.exitCode !== 0 || result.error !== undefined)
+        ) {
+          const detectedManager = detectExternalManagerFromOutput(result.output, prep.fallbackManagers!);
+          if (detectedManager) {
+            const detectedManagerPath = findExternalNodeManager(detectedManager, {
+              program,
+              resolvedProgram: originInfo.resolvedProgram,
+              platform: this.platform,
+              env: baseEnv,
+            });
+            const detectedManagerBinDir = detectedManagerPath
+              ? this.platform === "windows"
+                ? path.win32.dirname(detectedManagerPath)
+                : path.posix.dirname(detectedManagerPath)
+              : undefined;
+            const fallbackEnv = detectedManagerBinDir
+              ? prependPathDirsEnv(env, [detectedManagerBinDir], nodePlat)
+              : env;
+            const pkgSpec = manifest.npmPackageSpec.includes("@latest")
+              ? manifest.npmPackageSpec
+              : `${manifest.npmPackageSpec}@latest`;
+            const fallbackCmd = buildExternalNodeManagerUpgradeCommand(
+              detectedManager,
+              pkgSpec,
+              this.platform,
+              [],
+              detectedManagerPath,
+            );
+            effectiveMethod = "npm";
+            result = await this.installRunner(fallbackCmd, {
+              timeoutMs: INSTALL_TIMEOUT_MS,
+              signal,
+              env: fallbackEnv,
+            });
           }
-        } catch (err) {
-          restarted = false;
-          restartError = err instanceof Error ? err.message : String(err);
         }
-      }
-      this.hub.notifyAgentChanged(agentId);
-      const updateOk = classified.state === "succeeded";
-      this.telemetry?.recordAgentLifecycle({
-        agentId,
-        op: "update",
-        outcome: updateOk ? "ok" : "error",
-        ...(updateOk ? {} : { errorCode: classifyAgentInstallErrorCode(classified.error, result.output) }),
-      });
 
-      return {
-        agent_id: agentId,
-        method: effectiveMethod,
-        state: classified.state,
-        outcome: classified.outcome,
-        installed: postInstalled,
-        exit_code: result.exitCode,
-        error: classified.error,
-        output: result.output.slice(-KEPT_OUTPUT),
-        previous_version: previousVersion,
-        version: postVersion,
-        restarted,
-        restart_error: restartError,
-      };
-    } finally {
-      try {
-        if (wasRunning && stoppedBeforeUpdate && !restartAttempted && !binaryCorrupted) {
-          await this.hub.restartAgent(agentId).catch(() => undefined);
+        const commandSucceeded = result.exitCode === 0 && result.error === undefined;
+        clearBadExecutableCache();
+        this.cacheDb.invalidateAgentsScan();
+        this.cacheDb.invalidateAgentCaps(agentId);
+        this.invalidateAgentUpdate(agentId);
+        const postScan = await this.hub.scan(true);
+        const postEntry = postScan.find((e) => e.agent_id === agentId);
+        const postInstalled = postEntry?.installed === true;
+        const postVersion = postEntry?.version ?? null;
+        const postProgram = this.stateDb.getAgentConfig(agentId)?.command ?? postEntry?.program ?? program;
+
+        let corruptedError: string | null = null;
+        if (commandSucceeded && postInstalled && postProgram) {
+          const check = await verifyInstalledAgentBinary(postProgram, { env, platform: nodePlat });
+          if (!check.ok) {
+            binaryCorrupted = true;
+            corruptedError = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+          }
+        }
+
+        const classified = classifyPostUpdateOutcome({
+          agentId,
+          agentName: manifest.name,
+          commandSucceeded,
+          commandError: result.error ?? null,
+          installed: postInstalled,
+          binaryCorrupted,
+          corruptedError,
+          previousVersion,
+          postVersion,
+          knownLatestVersion,
+        });
+
+        const updateOk = classified.state === "succeeded";
+        if (!postInstalled) binaryCorrupted = true;
+        const outcome = await this.hub.finishAgentOperation(agentId, "update", updateOk);
+        let restarted = outcome.restarted;
+        let restartError = outcome.restart_error ?? null;
+        try {
+          await restore();
+          if (stoppedBeforeUpdate && !binaryCorrupted) restarted = this.hub.runtimeInfo(agentId).status === "running";
+        } catch {
+          restarted = false;
+          restartError = "Failed to start updated agent";
+        }
+        this.hub.notifyAgentChanged(agentId);
+        this.telemetry?.recordAgentLifecycle({
+          agentId,
+          op: "update",
+          outcome: updateOk ? "ok" : "error",
+          ...(updateOk ? {} : { errorCode: classifyAgentInstallErrorCode(classified.error, result.output) }),
+        });
+
+        return {
+          agent_id: agentId,
+          method: effectiveMethod,
+          state: classified.state,
+          outcome: classified.outcome,
+          installed: postInstalled,
+          exit_code: result.exitCode,
+          error: classified.error,
+          output: result.output.slice(-KEPT_OUTPUT),
+          previous_version: previousVersion,
+          version: postVersion,
+          restarted,
+          restart_error: restartError,
+        };
+      } finally {
+        if (!restored) {
+          await restore().catch(() => undefined);
           this.hub.notifyAgentChanged(agentId);
         }
-      } finally {
-        this.installing.delete(agentId);
       }
+    };
+    this.installing.add(agentId);
+    try {
+      return await this.hub.withAgentWrite(agentId, execute);
+    } finally {
+      this.installing.delete(agentId);
     }
   }
 }

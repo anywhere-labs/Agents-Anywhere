@@ -584,6 +584,7 @@ test("Wave P3-B (Scenario 3a): runtime_epoch early-exit tombstone prevents dead 
     createRemoteAapHandler: () => fakeHandler,
     checkAuthStatus: async () => ({ authenticated: false }),
     signOutAgent: async () => ({ ok: true }),
+    finishAgentOperation: async () => ({}),
     checkAgentUpdate: async () => ({ supported: false, updateAvailable: false }),
     prepareAgentUpdate: async () => ({ stopRunning: false, preCommands: [] }),
     readUsage: async () => ({ available: false }),

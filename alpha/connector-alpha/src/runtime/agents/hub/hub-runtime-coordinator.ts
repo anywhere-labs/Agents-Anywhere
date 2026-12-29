@@ -405,6 +405,7 @@ export class HubRuntimeCoordinator {
     rt: AgentRuntime,
     options?: { launchMode?: "interactive" | "background_reconnect" },
   ): Promise<void> {
+    if (this.updating.has(rt.id)) return Promise.reject(new AapError("cancelled", "Agent is updating", { retryable: true }));
     if (rt.process.status === "running") return Promise.resolve();
     const launchMode = options?.launchMode ?? "interactive";
     const supersedingBackgroundReconnect =
@@ -498,6 +499,7 @@ export class HubRuntimeCoordinator {
   }
 
   async ensureRunning(agentId: string): Promise<AgentRuntime> {
+    if (this.updating.has(agentId)) throw new AapError("cancelled", "Agent is updating", { retryable: true });
     if (!this.catalogRegistry.isKnownAgent(agentId)) {
       throw new AapError("not_found", `Unknown agent: ${agentId}`, {
         details: { reason: "unknown_agent" },
@@ -840,15 +842,52 @@ export class HubRuntimeCoordinator {
     }
   }
 
+  private readonly updating = new Set<string>();
+
+  /** Reserve the stop and swap together. A new send cannot relaunch the old binary in between. */
+  async pauseForUpdate(agentId: string): Promise<() => void> {
+    const rt = this.runtimes.get(agentId);
+    const busy = () => new AapError("cancelled", "Cannot safely stop this agent for update. Retry when idle.", {
+      retryable: true, details: { reason: "agent_busy" },
+    });
+    const reserve = async () => {
+      if (this.updating.has(agentId) || rt?.startPromise || rt?.submissions) throw busy();
+      this.updating.add(agentId);
+      const release = () => { this.updating.delete(agentId); };
+      try {
+        if (rt) {
+          this.cancelReconnect(rt);
+          await rt.process.stop();
+        }
+        return release;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
+    if (!rt || rt.process.status !== "running") return reserve();
+    const release = await this.ifSafeToStop(rt, reserve);
+    if (!release) throw busy();
+    return release;
+  }
+
+  private async ifSafeToStop<T>(rt: AgentRuntime, stop: () => Promise<T>): Promise<T | undefined> {
+    const state = rt.activation;
+    const blocked = () => observedBusy(rt) || (state.required && !state.automatic);
+    if (blocked()) return;
+    const revision = rt.submissionRevision;
+    if (!await rt.process.canRestart().catch(() => false) || revision !== rt.submissionRevision) return;
+    if (this.disposed || this.sleeping || this.updating.has(rt.id) || this.runtimes.get(rt.id) !== rt ||
+        rt.activation !== state || blocked() || rt.process.status !== "running") return;
+    // Enter stop synchronously with the final submission/epoch check.
+    return stop();
+  }
+
   private async restartWhenSafe(rt: AgentRuntime): Promise<boolean> {
     const state = rt.activation;
-    if (!state.automatic || observedBusy(rt)) return false;
-    const revision = rt.submissionRevision;
-    if (!await rt.process.canRestart().catch(() => false) || revision !== rt.submissionRevision) return false;
-    if (this.disposed || this.sleeping || this.runtimes.get(rt.id) !== rt || rt.activation !== state ||
-        !state.automatic || observedBusy(rt) || rt.process.status !== "running") return false;
-    const info = await this.restartAgent(rt.id);
-    return info.status === "running" && rt.activation !== state;
+    if (!state.automatic) return false;
+    const info = await this.ifSafeToStop(rt, () => this.restartAgent(rt.id));
+    return info?.status === "running" && rt.activation !== state;
   }
 
   async onAgentSettingsChanged(
@@ -998,6 +1037,7 @@ export class HubRuntimeCoordinator {
   }
 
   async restartAgent(agentId: string): Promise<AgentRuntimeInfo> {
+    if (this.updating.has(agentId)) throw new AapError("cancelled", "Agent is updating", { retryable: true });
     if (!this.catalogRegistry.isKnownAgent(agentId)) {
       throw new AapError("not_found", `Unknown agent: ${agentId}`);
     }

@@ -94,6 +94,7 @@ export interface PluginBridgeAuthCheckOptions {
 }
 
 export interface PluginBridgeSignOutOptions {
+  readonly expectedEpoch?: number | null;
   readonly program?: string | null;
   readonly env?: Record<string, string>;
   readonly settings?: Record<string, unknown>;
@@ -183,6 +184,7 @@ export interface PluginRuntimeBridge {
     agentId: string,
     opts?: PluginBridgeSignOutOptions,
   ): Promise<AgentSignOutResult>;
+  finishAgentOperation: PluginRuntimeClient["finishAgentOperation"];
   checkAgentUpdate(
     agentId: string,
     opts?: PluginBridgeUpdateCheckOptions,
@@ -278,6 +280,7 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     readUsage: (agentId, opts) => client().readUsage(agentId, opts),
     checkAuthStatus: (agentId, opts) => client().checkAuthStatus(agentId, opts),
     signOutAgent: (agentId, opts) => client().signOutAgent(agentId, opts),
+    finishAgentOperation: (...args) => client().finishAgentOperation(...args),
     checkAgentUpdate: (agentId, opts) => client().checkAgentUpdate(agentId, opts),
     prepareAgentUpdate: (agentId, opts) => client().prepareAgentUpdate(agentId, opts),
     inspectConfig: (agentId, env) => client().inspectConfig(agentId, env),
@@ -581,7 +584,11 @@ export function createInProcessPluginBridge(
         ...(opts.program !== undefined ? { program: opts.program } : {}),
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
-      });
+      }, opts.expectedEpoch);
+    },
+    async finishAgentOperation(...args) {
+      const { ap } = await ensureReady();
+      return ap.finishAgentOperation(...args);
     },
     async checkAgentUpdate(agentId, opts = {}) {
       const { ap } = await ensureReady();
