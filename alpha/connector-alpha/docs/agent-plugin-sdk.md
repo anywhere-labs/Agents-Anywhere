@@ -65,6 +65,47 @@ export default defineAgentPlugin("starter-acp-plugin", ctx => ({
 
 `create` 同时提供探测和启动。需要参数时，给它传 `defaultArgs`。如果 CLI 的探测规则有差异，可以直接实现 `probe`，只复用 `ctx.acpRuntime.launch`。内置的 [ACP 插件](../src/plugins/builtin/acp-family.ts) 使用同一入口。
 
+### 按需组合 Cordis 服务
+
+只有探测和启动时，可以沿用上面的小对象。希望某个服务单独声明依赖、初始化或释放资源时，在同一个工厂里用 `ctx.use()` 装配它。下面是一个完整的 TypeScript 入口。假设设备安装了 `example-acp`，本地已用 `pluginKv` 存过订阅计划。还没有记录时，用量查询会返回不可用。
+
+```ts
+import { Context, Service } from "cordis"
+import { defineAgentPlugin, type AgentUsageFacet } from "@anywhere-labs/plugin-sdk"
+
+const id = "example-acp"
+const programs = [id]
+
+class Usage extends Service implements AgentUsageFacet {
+  static readonly inject = ["pluginKv"] as const
+  constructor(ctx: Context) { super(ctx, "usage") }
+
+  async readUsage() {
+    const plan = await this.ctx.pluginKv.get("starter-acp-plugin", "plan")
+    return { available: plan !== null, plan }
+  }
+}
+
+export default defineAgentPlugin("starter-acp-plugin", async ctx => {
+  await ctx.use({
+    inject: ["acpRuntime"],
+    apply(local: Context) {
+      local.provide("agentRuntime", local.acpRuntime.create({ programs }))
+    },
+  })
+  ctx.use(Usage)
+  return {
+    manifest: { id, name: "Example ACP", protocol: "acp", platforms: ["macos", "linux", "windows"], programs },
+  }
+})
+```
+
+- 注册 Agent 时必须能取得 `agentRuntime`，所以要等必需服务就绪。可选服务可以等待自己的依赖。依赖消失时 Cordis 会释放对应服务，依赖恢复时重新加载。不要在两个入口重复提供同名服务。
+- 自己提供一个依赖时，先把提供方装成独立子组件，再加载使用方。在同一个尚未完成的工厂中直接 `ctx.provide()`，随后等待依赖它的组件，可能得到 `fiber is pending`。
+- `inject` 只声明实际调用的服务。例子中用量查询只读取本地缓存，因此只注入 `pluginKv`。需要访问别的服务时声明对应依赖，可选查询用 `ctx.get("usage")` 并处理缺失。
+- 可选服务发生变化时，Worker 只通知宿主更新受影响 Agent 的能力。运行服务消失时，宿主会关闭旧句柄。依赖恢复后可以重新启动该 Agent。
+- 工厂仍可直接返回其他服务。内置的 [Claude](../src/plugins/builtin/claude-plugin.ts) 混用这两种方式。外部的 [Starter Echo](../examples/starter-agent-plugin/index.mjs) 通过两个子组件分别提供原生运行时和健康检查。
+
 ### 原生 AAP
 
 清单的协议填 `aap`，自己实现运行服务。下面的 `detect`、`connect` 由插件提供。连接对象直接交出 AAP 处理器，`onExit` 返回取消订阅的函数，`close` 完成时表示连接已经释放。
@@ -85,11 +126,13 @@ const agentRuntime: AgentRuntimeService = {
 }
 ```
 
-把 `agentRuntime` 与 `manifest` 一起返回。可直接运行的实现见 [Starter Echo](../examples/starter-agent-plugin/index.mjs)，原生适配器接入见 [Codex](../src/plugins/builtin/codex-plugin.ts)。老包继续在顶层返回 `probe` 和 `createRuntime` 即可。
+把 `agentRuntime` 与 `manifest` 一起返回，或者在上面的子组件里调用 `local.provide("agentRuntime", agentRuntime)`。原生适配器接入见 [Codex](../src/plugins/builtin/codex-plugin.ts)。老包继续在顶层返回 `probe` 和 `createRuntime` 即可。
 
 ### 本地开发和验证
 
 Plugin Host 在运行时解析 `@anywhere-labs/plugin-sdk`、`cordis`、`@anywhere-labs/aap`。构建时保留这些导入，不要把框架打包进插件。当前 SDK 随 Connector 提供，未独立发布。本地编译与类型提示的配置见 [ACP 插件示例](../examples/starter-acp-plugin/README.md)。安装到宿主的包应包含编译后的 JavaScript 入口及其资源。
+
+脚手架为 SDK、Cordis 和 AAP 配好类型路径，也会检查同目录的 `.ts` 和 `.mts` 文件。`typecheck.mjs` 只做检查。使用 TypeScript 入口时，自行编译并在包清单里将 `entry` 和 `files` 指向产物。
 
 以下检查在 Connector 目录运行。用临时数据和模拟进程验证，既不需要模型账号，也不会写入个人 Agent 配置。
 
@@ -100,7 +143,7 @@ node --test dist/tests/agent-plugin-services.test.js dist/tests/plugin-sdk-exter
 
 ### 哪些情况下允许重启
 
-原生插件可以在句柄上提供 `canRestart()`，只有能确认当前实例没有未完成工作时才返回 `true`。标准 ACP、Codex、Claude、Pi 和 Antigravity 使用 [AAP 内存中的状态](../src/runtime/agents/drivers/restart-check.ts)，不会为了判断空闲而逐条加载历史对话。宿主还会检查正在创建和发送的请求、运行中和待交互的会话。WorkBuddy 还会核对连接和实时任务。DSH，以及未提供方法、查询失败或状态不明确的插件会保留待重启，用户可以手动重启。这个约定适用于配置触发的重启，手动停止、禁用、卸载和休眠有各自的流程。
+原生插件可以在句柄上提供 `canRestart()`，只有能确认当前实例没有未完成工作时才返回 `true`。标准 ACP、Codex、Claude、Pi 和 Antigravity 使用 [AAP 内存中的状态](../src/runtime/agents/drivers/restart-check.ts)，不会为了判断空闲而逐条加载历史对话。宿主还会检查正在创建和发送的请求、运行中和待交互的会话。WorkBuddy 还会核对连接和实时任务。DSH，以及未提供方法、查询失败或状态不明确的插件会保留待重启，用户可以手动重启。这个约定适用于配置和服务变更引起的重启，手动停止、禁用、卸载和休眠有各自的流程。
 
 ## 一次变更如何生效
 
@@ -120,7 +163,42 @@ node --test dist/tests/agent-plugin-services.test.js dist/tests/plugin-sdk-exter
 1. 先校验、比较有效值并保存。未启动的 Agent 不因保存被拉起，下一次启动读取已保存值。对真实运行实例执行插件变更，传递必要的上下文，不向插件暴露整个 Hub。
 2. 同一 Agent 的写入按顺序处理或用版本保护。按变更来源和作用范围区分待生效项。相同写入不重复触发，改回原值可以取消这一项。另一个 MCP 服务或模型配置仍待重启时保留标记。启动命令、参数等宿主拥有的差异仍由宿主判定。
 3. 允许重启且空闲时合并执行。存在前台回合、后台任务、待交互或无法确认安全时保留待重启，不强停。真正停止前重新核实运行代次和忙闲状态。有任一待办不允许自动重启时，保持手动重启。仅在新实例成功加载相应变更后清除标记。
-4. 沿用旧客户端的 `restart_required` 和 `restarted` 语义。本轮细分结果在 SDK 和内部桥接中传递，现有客户端仍只能看到是否需重启和是否已经重启。对外扩展时只加可选字段，重新生成契约并验证旧数据。不能用保存成功推断运行健康。
+4. 保留旧客户端的 `restart_required` 和 `restarted` 语义。新客户端可查询插件字段的状态。只有实际完成重启才报告已重启。
+
+### 登录、退出和软件更新
+
+安装方式通过 `installMethods` 声明，更新计划由 `ops.checkUpdate` 提供。宿主负责执行和验证，插件通过以下钩子说明操作完成后的影响。旧类型中的 `ops.install`、`ops.update` 没有独立的执行入口。
+
+| 操作 | 插件提供的结果 | 宿主如何处理 |
+| --- | --- | --- |
+| AAP 登录 | `auth.afterSignIn(handle)` 返回 `Activation` 或不返回值 | 只有 AAP 确认登录成功后才调用。返回终端命令或等待外部授权时不确认生效。登录不会主动重启 |
+| 退出登录 | `auth.signOut()` 在原结果上附加 `activation` | 明确失败时向调用方报告失败。旧插件成功但未说明时沿用重启需求，重启前检查空闲 |
+| 安装、更新 | `ops.afterInstall({ platform, ok })`、`ops.afterUpdate({ platform, ok })` 返回 `Activation` 或不返回值 | 仅成功时处理生效结果。旧接口默认需要重启。安装不主动重启，更新后满足安全条件才自动重启 |
+
+对于需要先停进程的更新，宿主会在替换前检查是否可以安全停止。仍有任务或不能判断时，本次更新会中止，等任务完成后再试。插件负责说明更新的要求，进程由宿主管理。
+
+### 查询每个设置的状态
+
+在 `manifest.settingsSchema` 中用 `activation` 声明字段的默认生效方式。例如 `{ key: "channel_tier", type: "select", label: "运行通道", options, defaultValue: "stable", activation: "restart" }`。需要执行热更新或按当前情况判断时，实现 `lifecycle.onSettingsChanged`。显式返回的结果优先于默认声明。旧字段 `restartRequired` 仍可使用。
+
+声明 `"applied"` 时，插件必须确保钩子成功后运行实例已经采用新值。仅在清单中声明、没有钩子处理时，宿主不会声称热更新成功。如果旧钩子没有返回值，未声明 `activation` 的字段仍沿用原来的规则，不会因与其他字段同时保存就多出一个重启要求。
+
+`get_settings` 和 `update_settings` 返回的设置对象都有可选的 `settings_status`。旧版宿主可能省略它。此时沿用原有重启提示，不能据此断定字段已经生效。
+
+例如，用户将运行通道从稳定版切换到预览版，Agent 仍在处理任务。这时读取到的设置可包含下面的内容。
+
+```json
+{
+  "settings_values": { "channel_tier": "canary" },
+  "settings_status": {
+    "channel_tier": { "saved": true, "status": "restart", "effective_value": "stable" }
+  }
+}
+```
+
+- `settings_values` 包括默认值。`saved` 表示存在个人覆盖值，恢复默认值后为 `false`。布尔值 `false` 也可以是用户明确保存的值。
+- `effective_value` 只在宿主能确认时提供。密钥继续通过 `configured_secret_keys` 表示是否已配置，不向客户端返回值。
+- `status` 包含四种变更结果，还可表示 `not-running`（未启动）、`failed`（生效失败）和 `unknown`（无法确认）。`retryable` 表示这次失败是否允许重试。
 
 ### 同时改两个设置
 
@@ -162,8 +240,14 @@ return {
 
 脚手架来自试用反馈。手写插件时需要找到 SDK 声明并配置编辑器。`new:plugin` 现在代为完成。用独立目录从零生成并打包后，在真实 Connector 里用模拟 ACP 程序完成安装、创建会话、接收回复和卸载。
 
+第三轮用独立 TypeScript 包分别装配运行时和用量服务。通过真实 Worker 多次查询用量，确认插件能使用 `pluginKv` 并保留计数。将上面的 Cordis 示例从文档中取出，编译、打包并安装，在模拟 ACP 程序上完成对话和卸载。
+
+给 Starter Echo 临时接入模拟认证服务后，登录要求重启，退出后插件确认立即生效，重新查询时原来的重启标记已取消。一次修改回复前缀、默认标题和运行通道时，分别得到已生效、新会话生效和待重启。用旧版客户端读写并恢复默认值后确认重启标记消失。模拟热更新失败后，相同的设置可再次提交，新回复使用了重试后的前缀。
+
+独立评审发现 Worker 内的能力变化可能没有传到 Connector。用测试插件连续开启、关闭、重新开启用量服务，曾经需要先读一次 Agent 列表才能得到正确结果。修正后可直接查询用量。撤回运行服务时，旧实例退出。恢复依赖后可重新启动、创建会话。
+
 ## 试点范围与后续
 
-- 旧安装包能在新宿主运行。新接口尚未承诺支持旧宿主。不会自动替换现有插件，也未更改各端的公共服务契约。
-- 本轮只提供标准 ACP 脚手架。原生插件仍直接交出 AAP Handler。下一步优先补齐 `pluginKv`、`configFs` 等共享服务的独立类型提示，并精简原生 AAP 示例。
+- 旧安装包能在新宿主运行。使用新服务组合方式的插件需要更新宿主。设置接口仅增加可选字段。Web、iOS 和 Android 的客户端已同步，Desktop 使用 Web 工作台，界面仍沿用现有重启提示。
+- 本轮只提供标准 ACP 脚手架。原生插件仍直接交出 AAP Handler。SDK 随 Connector 提供，未单独发布。
 - 宿主会在调用驱动前核对目标运行实例，避免过期请求落到新实例上。驱动已经开始写入的外部文件仍由插件自行保证一致性。旧钩子的 `null` 语义保持不变，未来可另行提供恢复默认值后的有效设置。

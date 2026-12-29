@@ -20,7 +20,7 @@ Connector 在工作设备上启动和连接 Agent，向本机、远程客户端�
 
 [加载器](src/plugin-host/plugin-loader.ts) 从 `aa-plugin.json` 或 `package.json` 的 `agentsAnywhere` 读取插件 ID、版本、API 版本和入口模块。外部插件不要占用内置 ID 或别名。
 
-在入口用 [defineAgentPlugin](src/plugin-sdk/types.ts) 注册 Agent。返回 `manifest` 和 `agentRuntime`。后者提供 `probe` 和 `createRuntime`，旧插件可继续在顶层提供这两个方法。标准 ACP 插件可注入 [acpRuntime](src/plugins/support/acp-runtime-plugin.ts)，调用 `ctx.acpRuntime.create({ programs })`。按需实现登录、更新、配置、用量、自定义操作和生命周期钩子，未实现的能力不要声明为可用。
+在入口用 [defineAgentPlugin](src/plugin-sdk/types.ts) 注册 Agent。返回 `manifest`，并提供包含 `probe` 和 `createRuntime` 的 `agentRuntime`。可以直接返回服务，也可以在工厂里用 `await ctx.use(...)` 加载独立的 Cordis 组件。每个服务只提供一次，`inject` 只声明调用依赖。旧插件可继续在顶层提供这两个方法。标准 ACP 插件可注入 [acpRuntime](src/plugins/support/acp-runtime-plugin.ts)，调用 `ctx.acpRuntime.create({ programs })`。按需实现登录、更新、配置、用量、自定义操作和生命周期钩子，未实现的能力不要声明为可用。
 
 用临时数据目录验证安装、发现、启动、创建会话与卸载。验证装包后的入口和依赖能在独立宿主中解析，避免只在仓库依赖齐全时可用。可参考[外部插件加载测试](tests/plugin-host-hardening.test.ts)。
 
