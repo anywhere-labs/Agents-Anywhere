@@ -96,7 +96,7 @@ export class RuntimeActivation {
       const live = this.fields.get(key);
       const activation = result.activationByKey?.[key] ?? result.activation;
       const restart = activation === undefined
-        ? result.restartRequired && (!hasCold || !hot.has(key))
+        ? !result.activationByKey && result.restartRequired && (!hasCold || !hot.has(key))
         : activation === "restart";
       const source = "setting:" + key;
       const value = live && !live.secret ? displayValue(desired[key]) : undefined;

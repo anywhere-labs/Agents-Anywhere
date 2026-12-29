@@ -102,14 +102,20 @@ export interface RuntimeSettingsResult extends ActivationResult {
 }
 
 export function defaultSettingsResult(
-  schema: readonly PluginSettingField[], patch: Readonly<Record<string, unknown>>, legacyHook = false,
+  schema: readonly PluginSettingField[], patch: Readonly<Record<string, unknown>>, hookRan = false,
 ): RuntimeSettingsResult {
-  const fields = schema.filter(field => Object.hasOwn(patch, field.key));
-  const declared = fields.flatMap(field => field.activation ? [[field.key, field.activation] as const] : []);
+  const entries: [string, Activation][] = [];
+  for (const field of schema) {
+    if (!Object.hasOwn(patch, field.key)) continue;
+    // Without a live hook an "applied" declaration cannot confirm a new effective value.
+    // A legacy void hook leaves undeclared keys unknown and never requests a restart for them.
+    if (field.activation === "applied" && !hookRan) continue;
+    const activation = field.activation ?? (!hookRan && field.restartRequired !== false ? "restart" : undefined);
+    if (activation) entries.push([field.key, activation]);
+  }
   return {
-    restartRequired: fields.some(field => field.activation
-      ? field.activation === "restart" : !legacyHook && field.restartRequired !== false),
-    ...(declared.length ? { activationByKey: Object.fromEntries(declared) } : {}),
+    restartRequired: entries.some(([, activation]) => activation === "restart"),
+    ...(entries.length ? { activationByKey: Object.fromEntries(entries) } : {}),
   };
 }
 

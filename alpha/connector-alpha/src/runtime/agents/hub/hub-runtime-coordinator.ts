@@ -866,14 +866,16 @@ export class HubRuntimeCoordinator {
       }
     };
     if (!rt || rt.process.status !== "running") return reserve();
-    const release = await this.ifSafeToStop(rt, reserve);
+    const release = await this.ifSafeToStop(rt, "update", reserve);
     if (!release) throw busy();
     return release;
   }
 
-  private async ifSafeToStop<T>(rt: AgentRuntime, stop: () => Promise<T>): Promise<T | undefined> {
+  private async ifSafeToStop<T>(
+    rt: AgentRuntime, reason: "update" | "automatic", stop: () => Promise<T>,
+  ): Promise<T | undefined> {
     const state = rt.activation;
-    const blocked = () => observedBusy(rt) || (state.required && !state.automatic);
+    const blocked = () => observedBusy(rt) || (reason === "automatic" && !state.automatic);
     if (blocked()) return;
     const revision = rt.submissionRevision;
     if (!await rt.process.canRestart().catch(() => false) || revision !== rt.submissionRevision) return;
@@ -886,7 +888,7 @@ export class HubRuntimeCoordinator {
   private async restartWhenSafe(rt: AgentRuntime): Promise<boolean> {
     const state = rt.activation;
     if (!state.automatic) return false;
-    const info = await this.ifSafeToStop(rt, () => this.restartAgent(rt.id));
+    const info = await this.ifSafeToStop(rt, "automatic", () => this.restartAgent(rt.id));
     return info?.status === "running" && rt.activation !== state;
   }
 

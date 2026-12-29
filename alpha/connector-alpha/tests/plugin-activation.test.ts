@@ -149,7 +149,7 @@ test("Worker pushes changed services before usage reads and retires only the aff
   assert.equal(host.hub.runtimeInfo("second").status, "running");
 });
 
-async function localPlugin(t: test.TestContext) {
+async function localPlugin(t: test.TestContext, withHook = true) {
   const dir = makeTempDir(t, "aa-activation-");
   const pkg = path.join(dir, "plugins", "local");
   mkdirSync(pkg, { recursive: true });
@@ -167,6 +167,7 @@ async function localPlugin(t: test.TestContext) {
           id: "local", name: "Local", protocol: "aap", platforms: ["macos", "linux", "windows"],
           settingsSchema: [
             { key: "mode", type: "text", label: "Mode", defaultValue: "default", activation: "restart" },
+            { key: "fast", type: "boolean", label: "Fast", defaultValue: false, activation: "applied" },
             { key: "secret", type: "secret", label: "Token", activation: "next-session" },
             { key: "flag", type: "boolean", label: "Flag", defaultValue: false },
           ],
@@ -222,9 +223,10 @@ async function localPlugin(t: test.TestContext) {
             return existsSync(base + "hot") ? "applied" : "restart";
           },
         },
-        lifecycle: {
+        lifecycle: ${withHook} ? {
           async onSettingsChanged(handle, patch) {
             record("changes");
+            if (patch.mode === "batch" || patch.mode === null) return;
             if (patch.secret === "private-failure") throw Error(patch.secret);
             if ("secret" in patch) return;
             if (patch.mode === "retry" && !existsSync(base + "retried")) {
@@ -242,7 +244,7 @@ async function localPlugin(t: test.TestContext) {
             if ("flag" in patch) return patch.flag ? "restart" : "unchanged";
             return patch.mode === "later" ? "next-session" : "applied";
           },
-        },
+        } : undefined,
         actions: { async invoke() { return { ok: true, restartRequired: true }; } },
         configDriver: {
           supportedFormats: ["openai-responses"],
@@ -314,8 +316,11 @@ test("auth, installation and update completion use real Worker results and safe 
   await assert.rejects(agents.update("local"));
   assert.equal(count("updated"), 1);
   assert.equal(count("closed"), 0);
+  await agents.invoke_agent_action("local", "change");
+  assert.equal(pending(), true);
+  await assert.rejects(agents.update("local"), "explicit update still requires a safe stop");
   unlinkSync(file("busy"));
-  assert.equal((await agents.update("local")).restarted, true);
+  assert.equal((await agents.update("local")).restarted, true, "an explicit swap may proceed with manual changes pending");
   assert.equal(count("closed"), 1);
   unlinkSync(file("must-stop"));
   assert.equal((await agents.install("local", "script")).state, "succeeded");
@@ -330,6 +335,36 @@ test("auth, installation and update completion use real Worker results and safe 
   unlinkSync(file("hot"));
   assert.equal((await agents.sign_out("local")).restarted, true);
   assert.equal(count("closed"), 2);
+});
+
+test("schema without a hook cannot confirm hot application or override other fields", async (t) => {
+  const { host, agents } = await localPlugin(t, false);
+  await host.hub.enableAgent("local");
+  await host.hub.ensureStarted("local");
+  const result = await agents.update_settings(
+    "local", undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { fast: true, secret: "token", mode: "batch" },
+  );
+  const fields = result.settings.settings_status;
+  assert.deepEqual(fields?.fast, { saved: true, status: "unknown" });
+  assert.deepEqual(fields?.secret, { saved: true, status: "next-session" });
+  assert.deepEqual(fields?.mode, { saved: true, status: "restart", effective_value: "default" });
+  assert.equal(result.restart_required, true);
+});
+
+test("legacy void results only mark keys declaring a restart", async (t) => {
+  const { host, agents } = await localPlugin(t);
+  await host.hub.enableAgent("local");
+  await host.hub.ensureStarted("local");
+  const save = (patch: Record<string, unknown>) => agents.update_settings(
+    "local", undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch);
+  const { settings } = await save({ flag: true, mode: "batch", fast: true });
+  assert.equal(settings.settings_status?.mode?.status, "restart");
+  assert.deepEqual(settings.settings_status?.flag, { saved: true, status: "unknown" });
+  assert.deepEqual(settings.settings_status?.fast, { saved: true, status: "applied", effective_value: true });
+  assert.equal((await save({ mode: null })).restart_required, false);
 });
 
 test("real settings status honors schema, hook overrides, generations and secret failures", async (t) => {
