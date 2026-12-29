@@ -148,6 +148,7 @@ public data class PluginSettingField(
     val options: List<PluginSettingOption>? = null,
     val confirmPrompt: LocalizedString? = null,
     val restartRequired: Boolean? = null,
+    val activation: String? = null,
     val platforms: List<String>? = null,
 )
 
@@ -157,6 +158,14 @@ public typealias LocalizedString = JsonElement
 public data class PluginSettingOption(
     val value: String,
     val label: LocalizedString,
+)
+
+@Serializable
+public data class PluginSettingStatus(
+    val saved: Boolean,
+    val status: String,
+    @SerialName("effective_value") val effectiveValue: JsonElement? = null,
+    val retryable: Boolean? = null,
 )
 
 @Serializable
@@ -205,6 +214,7 @@ public data class AgentSettings(
     val proxy: ProxySettings? = null,
     @SerialName("settings_schema") val settingsSchema: List<PluginSettingField>? = null,
     @SerialName("settings_values") val settingsValues: Map<String, JsonElement>? = null,
+    @SerialName("settings_status") val settingsStatus: Map<String, PluginSettingStatus>? = null,
     @SerialName("configured_secret_keys") val configuredSecretKeys: List<String>? = null,
     val actions: List<PluginActionDescriptor>? = null,
     @SerialName("addon_status") val addonStatus: PluginAddonStatus? = null,
@@ -258,6 +268,7 @@ public data class AgentSettingsResultAgentSettings(
     val proxy: ProxySettings? = null,
     @SerialName("settings_schema") val settingsSchema: List<PluginSettingField>? = null,
     @SerialName("settings_values") val settingsValues: Map<String, JsonElement>? = null,
+    @SerialName("settings_status") val settingsStatus: Map<String, PluginSettingStatus>? = null,
     @SerialName("configured_secret_keys") val configuredSecretKeys: List<String>? = null,
     val actions: List<PluginActionDescriptor>? = null,
     @SerialName("addon_status") val addonStatus: PluginAddonStatus? = null,
