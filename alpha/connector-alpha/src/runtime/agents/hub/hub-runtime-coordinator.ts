@@ -831,6 +831,12 @@ export class HubRuntimeCoordinator {
       !resolved.ok ||
       resolved.fingerprint !== rt.process.fingerprint;
     if (!changed) {
+      if (
+        options.settingsDelta &&
+        Object.prototype.hasOwnProperty.call(options.settingsDelta, "agy_app_data_dir")
+      ) {
+        void this.onRefreshRuntime(rt, { force: true }).catch(noop);
+      }
       return { restart_required: false, restarted: false };
     }
     if (options.restartIfRunning) {

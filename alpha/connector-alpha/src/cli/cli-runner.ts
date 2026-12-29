@@ -168,6 +168,7 @@ const VALUE_FLAGS = new Set([
   "env",
   "unset-env",
   "auto-title",
+  "agy-app-data-dir",
   "provider",
   "name",
   "lines",
@@ -223,6 +224,7 @@ const BOOLEAN_FLAGS = new Set([
   "clear-command",
   "clear-args",
   "clear-provider",
+  "clear-agy-app-data-dir",
   "best",
   "skip-official",
   "allow-jump-relay",
@@ -340,6 +342,14 @@ function parseAccessLevel(raw: string): LocalAdminAccessLevel {
   throw new CliUsageError(`Invalid access level "${raw}" (expected device|full)`);
 }
 
+function parseAgyAppDataDirArg(raw: string): "antigravity-cli" | "antigravity" {
+  const trimmed = raw.trim();
+  if (trimmed === "antigravity-cli" || trimmed === "antigravity") return trimmed;
+  throw new CliUsageError(
+    `Invalid --agy-app-data-dir "${raw}" (expected "antigravity-cli" or "antigravity")`,
+  );
+}
+
 function formatErrorObject(err: unknown): { exitCode: number; error: Record<string, unknown> } {
   if (err instanceof ConnectorLockError) {
     return { exitCode: err.exitCode, error: err.toStructuredError() };
@@ -417,6 +427,7 @@ function usageText(channel?: AppChannel): string {
     "  mcp [on|off|local <on|off>|cloud <on|off>|config [--rotate]|serve]",
     "  agents [list [--refresh] | enable <id> | disable <id> | restart <id> | settings <id> ...]",
     "  agents settings codex --auto-title on|off",
+    "  agents settings antigravity --agy-app-data-dir antigravity|antigravity-cli [--clear-agy-app-data-dir]",
     "  logs [--lines N] [--follow] [--level debug|info|warn|error] [--source S]",
     "  pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]",
     "  clients [list | add <pub_key> --label <label> [--platform P] | revoke <pub_key>]",
@@ -602,6 +613,14 @@ function buildAgentSettingsPatch(parsed: ParsedArgs): {
   const patch: OfflineAgentSettingsPatch = {};
   const autoTitle = lastVal(parsed, "auto-title");
   if (autoTitle !== undefined) patch.auto_title = parseBoolArg(autoTitle);
+  if (parsed.booleans.has("clear-agy-app-data-dir")) {
+    patch.agy_app_data_dir = null;
+  } else {
+    const agyAppDataDir = lastVal(parsed, "agy-app-data-dir");
+    if (agyAppDataDir !== undefined) {
+      patch.agy_app_data_dir = parseAgyAppDataDirArg(agyAppDataDir);
+    }
+  }
   const name = lastVal(parsed, "name");
   if (name !== undefined) patch.name = name;
 

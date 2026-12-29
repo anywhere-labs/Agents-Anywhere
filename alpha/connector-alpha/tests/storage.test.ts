@@ -756,3 +756,65 @@ test("Codex forks recover the original native ID after restart without crossing 
   assert.equal(reopened.getNativeForkParent("codex", "self"), undefined);
   assert.equal(reopened.getNativeForkParent("codex", "missing"), undefined);
 });
+
+test("StateDb recomputes chronological sort_key when an unpinned session moves to a different project cwd", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  t.after(() => db.close());
+
+  const newest = db.upsertSessionMeta({
+    nativeSessionId: "proj-newest",
+    agentId: "antigravity",
+    cwd: "/tmp/proj-b",
+    title: "Newest",
+    updatedAt: "2026-12-20T00:00:00.000Z",
+  });
+  const oldest = db.upsertSessionMeta({
+    nativeSessionId: "proj-oldest",
+    agentId: "antigravity",
+    cwd: "/tmp/proj-b",
+    title: "Oldest",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  });
+  // Session initially misclassified into $HOME with a degenerated or unrelated sort_key.
+  const moved = db.upsertSessionMeta({
+    nativeSessionId: "proj-mid",
+    agentId: "antigravity",
+    cwd: "/tmp/home-fallback",
+    title: "Mid Reclassified",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+    insertAt: "end",
+  });
+  const pinned = db.upsertSessionMeta({
+    nativeSessionId: "proj-pinned",
+    agentId: "antigravity",
+    cwd: "/tmp/home-fallback",
+    title: "Pinned Reclassified",
+    pinned: true,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+
+  // Reclassify both into /tmp/proj-b.
+  const movedUpdated = db.upsertSessionMeta({
+    nativeSessionId: "proj-mid",
+    agentId: "antigravity",
+    cwd: "/tmp/proj-b",
+    title: "Mid Reclassified",
+    updatedAt: "2026-12-15T00:00:00.000Z",
+  });
+  const pinnedUpdated = db.upsertSessionMeta({
+    nativeSessionId: "proj-pinned",
+    agentId: "antigravity",
+    cwd: "/tmp/proj-b",
+    title: "Pinned Reclassified",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+
+  assert.equal(movedUpdated.cwd, "/tmp/proj-b");
+  assert.equal(pinnedUpdated.sort_key, pinned.sort_key, "pinned sort_key must stay stable across cwd updates");
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/proj-b", sortMode: "manual" }).map((s) => s.id),
+    [pinnedUpdated.id, newest.id, movedUpdated.id, oldest.id],
+  );
+  assert.equal(moved.id, movedUpdated.id);
+});

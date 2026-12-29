@@ -1536,6 +1536,8 @@ export class StateDb {
         if (firstKey && existing.sort_key !== firstKey) {
           sortKey = midpoint(null, firstKey);
         }
+      } else if (normalizedCwd !== existing.cwd && !nextPinned) {
+        sortKey = computeChronologicalSessionSortKey(this.db, false, normalizedCwd, nextUpdatedAt);
       }
       let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
       if (incomingCreatedAt && incomingCreatedAt < nextCreatedAt) nextCreatedAt = incomingCreatedAt;
