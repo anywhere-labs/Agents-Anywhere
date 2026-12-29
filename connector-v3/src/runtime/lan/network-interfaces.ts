@@ -4,7 +4,7 @@ import { dedupeEndpoints, parseEndpointString } from "./crypto.js";
 import type { LanEndpointSpec, LanInterfaceInfo, LanSettings } from "./types.js";
 
 const VIRTUAL_BRIDGE_IFACE_RE =
-  /^(?:docker\d*|br-[0-9a-f]+|veth.*|virbr\d*|vmnet\d*|vboxnet\d*|bridge\d*|anpi\d*|awdl\d*|llw\d*|ap\d*|podman\d*|cni\d*|flannel\..*|kube-ipvs\d*|lo\d*|vEthernet.*WSL.*)$/i;
+  /^(?:docker\d*|br-[0-9a-f]+|veth.*|virbr\d*|.*vmnet\d*.*|.*vboxnet\d*.*|virtualbox.*|bridge\d*|anpi\d*|awdl\d*|llw\d*|ap\d*|podman\d*|cni\d*|flannel\..*|kube-ipvs\d*|lo\d*|vEthernet.*WSL.*)$/i;
 
 const VPN_IFACE_RE =
   /^(?:tailscale\d*|ts\d*|zt[a-z0-9]*|wg\d*|wireguard.*|easytier.*|utun\d*|tun\d*|tap\d*|nebula\d*|nordlynx|mullvad.*|clash.*|mihomo.*|sing-box.*|ppp\d*|ipsec\d*)$/i;
