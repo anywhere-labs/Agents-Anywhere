@@ -678,9 +678,10 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
     configDir: tmp,
   };
 
+  let generation = 1;
   const mockTransport: WorkBuddyTransport = {
     target,
-    generation: 1,
+    get generation() { return generation; },
     connected: true,
     ensureConnected: async () => {},
     onEvent: (fn) => {
@@ -842,6 +843,14 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   });
   t.after(() => adapter.close());
 
+  const initialCalls = calls.length;
+  assert.equal(adapter.canRestart(), true);
+  generation++;
+  assert.equal(adapter.canRestart(), false, "a reconnected channel needs a fresh session list");
+  assert.equal(calls.length, initialCalls, "restart checks must stay local");
+  await adapter.getSessions({}, CALL_OPTS);
+  assert.equal(adapter.canRestart(), true);
+
   // 1. Agent descriptor & context
   const { agents } = await adapter.getAgents({}, CALL_OPTS);
   assert.equal(agents[0]?.id, "workbuddy");
@@ -900,6 +909,11 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   );
 
   // 4. Send, native queue, promote, cancel, interrupt
+  assert.equal(adapter.canRestart(), true);
+  for (const fn of eventListeners) {
+    fn({ type: "wb.event.v1", event: "wb:conversation:stateChange", conversationId: "conv_1", payload: { to: "running" } });
+  }
+  assert.equal(adapter.canRestart(), false, "the new turn can precede the history update");
   const sent = await adapter.send(
     { session_id: "conv_1", client_msg_id: "cm_start", parts: [{ type: "text", text: "Start work" }] },
     CALL_OPTS,
@@ -929,6 +943,7 @@ test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections
   await adapter.runCommand({ session_id: "conv_1", command_id: "wb-refresh" }, CALL_OPTS);
   const snapWithPending = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
   assert.equal(snapWithPending.interactions.length, 1);
+  assert.equal(adapter.canRestart(), false);
   const resolved = await adapter.interact(
     { session_id: "conv_1", interaction_id: snapWithPending.interactions[0]!.id, action_id: "allow_once" },
     CALL_OPTS,

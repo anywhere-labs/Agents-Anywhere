@@ -11,6 +11,13 @@ import { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { defineAgentPlugin } from "@anywhere-labs/plugin-sdk";
 
+const defaults = {
+  greeting_prefix: "Hello",
+  verbose_mode: false,
+  session_title: "New Session",
+  channel_tier: "stable",
+};
+
 const cap = (supported, reason) => ({
   supported,
   available: supported,
@@ -248,7 +255,7 @@ function createStarterHandler(state) {
       const title =
         typeof params.title === "string" && params.title.trim()
           ? params.title.trim()
-          : `${state.prefix}: New Session`;
+          : `${state.prefix}: ${state.sessionTitle}`;
       const cwd =
         typeof params.cwd === "string" && params.cwd.trim()
           ? params.cwd.trim()
@@ -380,7 +387,43 @@ function createStarterHandler(state) {
   };
 }
 
-export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
+// The host owns the child components. Only the health checks depend on agentRuntime.
+function echoRuntime(ctx) {
+  ctx.provide("agentRuntime", {
+    probe: async () => ({
+      installed: true,
+      program: "starter-echo",
+      version: "1.0.0",
+    }),
+    createRuntime: async (launchCtx) => {
+      const state = {
+        prefix: launchCtx.settings.greeting_prefix ?? defaults.greeting_prefix,
+        verbose: launchCtx.settings.verbose_mode ?? defaults.verbose_mode,
+        sessionTitle: launchCtx.settings.session_title ?? defaults.session_title,
+        channel: launchCtx.settings.channel_tier ?? defaults.channel_tier,
+        defaultCwd: launchCtx.defaultCwd,
+      };
+      const exitListeners = new Set();
+      return {
+        handler: createStarterHandler(state),
+        canRestart: () => true, // Echo finishes each reply synchronously and has no background jobs.
+        protocolVersion: null,
+        close: async () => {
+          for (const listener of exitListeners) listener("closed");
+          exitListeners.clear();
+        },
+        onExit: (listener) => {
+          exitListeners.add(listener);
+          return () => exitListeners.delete(listener);
+        },
+        // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
+        _starterState: state,
+      };
+    },
+  });
+}
+
+function healthChecks(ctx) {
   // Verify the host injected the real singleton Cordis Context class.
   const isCordisCtx = ctx instanceof Context;
   let pingCount = 0;
@@ -419,6 +462,45 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
     };
   };
 
+  ctx.provide("actions", {
+    getStatus: async ({ settings }) => buildAddonStatus(settings),
+    invoke: async (actionId, _input, { settings, env }) => {
+      if (actionId === "ping_addon") {
+        const platform = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
+        const { installed } = await ctx.agentRuntime.probe({ platform, env, settings });
+        if (!installed) return { ok: false };
+        pingCount += 1;
+        return {
+          ok: true,
+          message: {
+            default: `Starter plugin healthy (checks: ${pingCount}).`,
+            i18n: { "zh-CN": `示例插件运行正常（已检测 ${pingCount} 次）。` },
+          },
+          status: buildAddonStatus(settings),
+          data: { pingCount, cordisSingleton: isCordisCtx },
+        };
+      }
+      if (actionId === "reset_addon") {
+        pingCount = 0;
+        return {
+          ok: true,
+          message: { default: "Counter reset.", i18n: { "zh-CN": "计数已重置。" } },
+          status: buildAddonStatus(settings),
+          data: { pingCount },
+        };
+      }
+      return {
+        ok: false,
+        message: { default: `Unknown action: ${actionId}` },
+      };
+    },
+  });
+}
+healthChecks.inject = ["agentRuntime"];
+
+export default defineAgentPlugin("starter-agent", async (ctx) => {
+  await ctx.use(echoRuntime);
+  await ctx.use(healthChecks);
   return {
     manifest: {
       id: "starter-echo",
@@ -430,19 +512,30 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
         {
           key: "greeting_prefix",
           type: "text",
-          defaultValue: "Hello",
-          restartRequired: false,
+          defaultValue: defaults.greeting_prefix,
+          activation: "applied",
           label: { default: "Greeting Prefix", i18n: { "zh-CN": "问候前缀" } },
           description: {
-            default: "Prefix prepended to new Starter Echo session titles.",
-            i18n: { "zh-CN": "新建 Starter Echo 会话标题时附加的前缀。" },
+            default: "Start replies and new session titles with this text.",
+            i18n: { "zh-CN": "在回复和新会话标题前加上这段文字。" },
+          },
+        },
+        {
+          key: "session_title",
+          type: "text",
+          defaultValue: defaults.session_title,
+          activation: "next-session",
+          label: { default: "Default Session Title", i18n: { "zh-CN": "默认会话标题" } },
+          description: {
+            default: "Use this title for new sessions without a name.",
+            i18n: { "zh-CN": "仅用于未命名的新会话。" },
           },
         },
         {
           key: "verbose_mode",
           type: "boolean",
-          defaultValue: false,
-          restartRequired: false,
+          defaultValue: defaults.verbose_mode,
+          activation: "applied",
           label: { default: "Verbose Logging", i18n: { "zh-CN": "详细日志" } },
           description: {
             default: "Emit extra diagnostic details for testing.",
@@ -452,8 +545,8 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
         {
           key: "channel_tier",
           type: "select",
-          defaultValue: "stable",
-          restartRequired: true,
+          defaultValue: defaults.channel_tier,
+          activation: "restart",
           label: { default: "Channel Tier", i18n: { "zh-CN": "通道层级" } },
           options: [
             { value: "stable", label: { default: "Stable", i18n: { "zh-CN": "稳定版" } } },
@@ -463,7 +556,7 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
         {
           key: "api_secret",
           type: "secret",
-          restartRequired: false,
+          activation: "unchanged",
           label: { default: "API Token", i18n: { "zh-CN": "API 令牌" } },
           description: {
             default: "Write-only secret stored privately on this device.",
@@ -492,76 +585,31 @@ export default defineAgentPlugin("starter-agent-plugin", (ctx) => {
         },
       ],
     },
-    probe: async () => ({
-      installed: true,
-      program: "starter-echo",
-      version: "1.0.0",
-    }),
-    createRuntime: async (launchCtx) => {
-      const state = {
-        prefix: typeof launchCtx.settings.greeting_prefix === "string" ? launchCtx.settings.greeting_prefix : "Hello",
-        verbose: launchCtx.settings.verbose_mode === true,
-        defaultCwd: launchCtx.defaultCwd,
-      };
-      const exitListeners = new Set();
-      return {
-        handler: createStarterHandler(state),
-        protocolVersion: null,
-        close: async () => {
-          for (const listener of exitListeners) listener("closed");
-          exitListeners.clear();
-        },
-        onExit: (listener) => {
-          exitListeners.add(listener);
-          return () => exitListeners.delete(listener);
-        },
-        // Attach state on handle so lifecycle.onSettingsChanged can hot-update live values.
-        _starterState: state,
-      };
-    },
-    actions: {
-      getStatus: async ({ settings }) => buildAddonStatus(settings),
-      invoke: async (actionId, _input, { settings }) => {
-        if (actionId === "ping_addon") {
-          pingCount += 1;
-          return {
-            ok: true,
-            message: {
-              default: `Starter plugin healthy (checks: ${pingCount}).`,
-              i18n: { "zh-CN": `示例插件运行正常（已检测 ${pingCount} 次）。` },
-            },
-            status: buildAddonStatus(settings),
-            data: { pingCount, cordisSingleton: isCordisCtx },
-          };
-        }
-        if (actionId === "reset_addon") {
-          pingCount = 0;
-          return {
-            ok: true,
-            message: { default: "Counter reset.", i18n: { "zh-CN": "计数已重置。" } },
-            status: buildAddonStatus(settings),
-            data: { pingCount },
-          };
-        }
-        return {
-          ok: false,
-          message: { default: `Unknown action: ${actionId}` },
-        };
-      },
-    },
     lifecycle: {
-      onSettingsChanged: async (handle, nextSettings) => {
+      onSettingsChanged: async (handle, patch) => {
+        // A missing key means "leave it alone". null restores the declared default.
         const state = handle._starterState;
-        if (state && typeof nextSettings.greeting_prefix === "string") {
-          state.prefix = nextSettings.greeting_prefix;
+        // A uniform update can simply return "applied". This batch can mix hot and cold keys.
+        const activationByKey = {};
+        if ("greeting_prefix" in patch) {
+          state.prefix = patch.greeting_prefix ?? defaults.greeting_prefix;
+          activationByKey.greeting_prefix = "applied";
         }
-        if (state && typeof nextSettings.verbose_mode === "boolean") {
-          state.verbose = nextSettings.verbose_mode;
+        if ("verbose_mode" in patch) {
+          state.verbose = patch.verbose_mode ?? defaults.verbose_mode;
+          activationByKey.verbose_mode = "applied";
         }
-        if (Object.prototype.hasOwnProperty.call(nextSettings, "channel_tier")) {
-          return { restartRequired: true };
+        if ("session_title" in patch) {
+          state.sessionTitle = patch.session_title ?? defaults.session_title;
+          activationByKey.session_title = "next-session";
         }
-        return { restartRequired: false };
+        if ("channel_tier" in patch) {
+          const desired = patch.channel_tier ?? defaults.channel_tier;
+          activationByKey.channel_tier = desired === state.channel ? "unchanged" : "restart";
+        }
+        // Only the settings panel reads the configured flag. Echo never needs a copy of the key.
+        if ("api_secret" in patch) activationByKey.api_secret = "unchanged";
+        return { activationByKey };
       },
     },
   };

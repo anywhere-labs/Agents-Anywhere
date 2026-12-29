@@ -251,6 +251,7 @@ test(
       },
     });
     assert.equal(started.agent_id, "antigravity");
+    assert.equal(await client.canRestartAgent("antigravity", started.runtime_epoch), true);
 
     // 3. Hot-updating agy_app_data_dir MUST return restart_required: false and warm the new app_data_dir worker
     const hotUpdate = await client.updateAgentRuntime({

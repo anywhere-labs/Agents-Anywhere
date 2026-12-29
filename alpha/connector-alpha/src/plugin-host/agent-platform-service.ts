@@ -18,7 +18,10 @@ import {
   type AgentBeforeUpdateContext,
   type AgentBeforeUpdateResult,
   type AgentHandle,
-  type AgentPluginDefinition,
+  type AgentDefinition,
+  type AgentRuntimeService,
+  ACTIVATIONS,
+  type ActivationResult,
   type AgentPluginManifest,
   type AgentProbeContext,
   type AgentProbeResult,
@@ -45,10 +48,13 @@ import type {
   AgentConfigInspection,
   AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
+import { AgentConfigError } from "../runtime/agent-config/types.js";
+import { isAgentService, isolateAgentServices, provideAgentServices } from "../plugin-sdk/agent-scope.js";
 import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
 import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
 import type { AcpRuntimePluginService } from "../plugins/support/acp-runtime-plugin.js";
-import type { CustomAgentLaunchSpec, PluginAgentExitedEvent } from "./schemas.js";
+import type { CustomAgentLaunchSpec, PluginAgentExitedEvent, RuntimeSettingsResult } from "./schemas.js";
+import { defaultSettingsResult } from "./schemas.js";
 
 /**
  * Synchronous in-memory mirror of per-agent session hints pushed from Connector Core.
@@ -145,7 +151,8 @@ export class SessionHintsMirror implements RuntimeSessionHintsView {
 
 interface RegisteredAgentEntry {
   readonly pluginId: string;
-  readonly definition: AgentPluginDefinition;
+  readonly scope: Context;
+  readonly unregister: () => Promise<void>;
   readonly normalizedManifest: AgentPluginManifest;
 }
 
@@ -161,11 +168,14 @@ export interface AgentStartResult {
   readonly agentId: string;
   readonly protocolVersion: 1 | 2 | null;
   readonly runtimeEpoch: number;
+  readonly supportsRestartCheck?: boolean;
 }
 
 const AGENT_ID_STRICT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export interface AgentPlatformServiceConfig {
+  readonly onManifestChange?: (manifest: AgentPluginManifest) => void;
+  readonly runtimeEpochBase?: number;
   /** Reserved built-in agent IDs and aliases that third-party plugins may not register. */
   readonly reservedBuiltinIds?: ReadonlySet<string>;
   /** Test-only opt-in matching `PluginLoaderConfig.allowBuiltinOverride`. */
@@ -178,12 +188,13 @@ export class AgentPlatformService extends Service {
 
   private readonly _reservedBuiltinIds: ReadonlySet<string>;
   private readonly _allowBuiltinOverride: boolean;
+  private readonly _onManifestChange: AgentPlatformServiceConfig["onManifestChange"];
   private readonly _agents = new Map<string, RegisteredAgentEntry>();
   private readonly _aliases = new Map<string, string>();
   private readonly _live = new Map<string, LiveRuntimeEntry>();
   private readonly _starting = new Map<string, Promise<AgentStartResult>>();
   private readonly _stopping = new Map<string, Promise<void>>();
-  private _nextRuntimeEpoch = 0;
+  private _nextRuntimeEpoch: number;
   private readonly _loadingContext = new AsyncLocalStorage<{
     readonly pluginId: string;
     readonly defaultIcon: CompiledAgentMark | null;
@@ -193,6 +204,8 @@ export class AgentPlatformService extends Service {
 
   constructor(ctx: Context, config: AgentPlatformServiceConfig = {}) {
     super(ctx, "agentPlatform");
+    this._nextRuntimeEpoch = config.runtimeEpochBase ?? 0;
+    this._onManifestChange = config.onManifestChange;
     const reserved = new Set<string>();
     for (const raw of config.reservedBuiltinIds ?? []) {
       const norm = raw.trim().toLowerCase();
@@ -233,7 +246,7 @@ export class AgentPlatformService extends Service {
     };
   }
 
-  registerAgent(definition: AgentPluginDefinition): () => Promise<void> {
+  registerAgent(definition: AgentDefinition, scope = isolateAgentServices(this.ctx)): () => Promise<void> {
     const rawManifest = definition.manifest;
     const id = rawManifest.id.trim().toLowerCase();
     if (!id || !AGENT_ID_STRICT_PATTERN.test(id)) {
@@ -284,110 +297,139 @@ export class AgentPlatformService extends Service {
       compiledIcon = validateAgentMark(rawManifest.icon);
     }
 
-    const projectedInstallMethods =
-      rawManifest.installMethods ?? definition.ops?.installMethods;
-    let projectedNpmPackageSpec = rawManifest.npmPackageSpec;
-    if (!projectedNpmPackageSpec && projectedInstallMethods) {
-      for (const method of projectedInstallMethods) {
-        if (method.id !== "npm") continue;
-        const parsed = parseCatalogNpmCommand(method.command);
-        if (parsed) {
-          projectedNpmPackageSpec = parsed.packageSpec;
-          break;
+    const services = "probe" in definition && definition.probe
+      ? { ...definition, agentRuntime: definition }
+      : definition;
+    const release = provideAgentServices(scope, services);
+    // A child can lose or regain a dependency while the Agent stays registered.
+    const projectManifest = (): AgentPluginManifest => {
+      const ops = scope.get("ops");
+      const auth = scope.get("auth");
+      const configDriver = scope.get("configDriver");
+      const projectedInstallMethods =
+        rawManifest.installMethods ?? ops?.installMethods;
+      let projectedNpmPackageSpec = rawManifest.npmPackageSpec;
+      if (!projectedNpmPackageSpec && projectedInstallMethods) {
+        for (const method of projectedInstallMethods) {
+          if (method.id !== "npm") continue;
+          const parsed = parseCatalogNpmCommand(method.command);
+          if (parsed) {
+            projectedNpmPackageSpec = parsed.packageSpec;
+            break;
+          }
         }
       }
-    }
-    const projectedLoginArgs = rawManifest.loginArgs ?? definition.auth?.loginArgs;
-    const projectedLogoutArgs = rawManifest.logoutArgs ?? definition.auth?.logoutArgs;
-    const autoTitleField = rawManifest.settingsSchema?.find((f) => f.key === "auto_title");
-    const projectedDefaultAutoTitle =
-      rawManifest.defaultAutoTitle !== undefined
-        ? rawManifest.defaultAutoTitle
-        : typeof autoTitleField?.defaultValue === "boolean"
-          ? autoTitleField.defaultValue
-          : undefined;
+      const projectedLoginArgs = rawManifest.loginArgs ?? auth?.loginArgs;
+      const projectedLogoutArgs = rawManifest.logoutArgs ?? auth?.logoutArgs;
+      const autoTitleField = rawManifest.settingsSchema?.find((f) => f.key === "auto_title");
+      const projectedDefaultAutoTitle =
+        rawManifest.defaultAutoTitle !== undefined
+          ? rawManifest.defaultAutoTitle
+          : typeof autoTitleField?.defaultValue === "boolean"
+            ? autoTitleField.defaultValue
+            : undefined;
 
-    const normalizedManifest: AgentPluginManifest = {
-      ...rawManifest,
-      id,
-      ...(compiledIcon ? { icon: compiledIcon.mark, iconHash: compiledIcon.hash } : {}),
-      ...(projectedInstallMethods ? { installMethods: projectedInstallMethods } : {}),
-      ...(projectedNpmPackageSpec ? { npmPackageSpec: projectedNpmPackageSpec } : {}),
-      ...(projectedLoginArgs ? { loginArgs: projectedLoginArgs } : {}),
-      ...(projectedLogoutArgs ? { logoutArgs: projectedLogoutArgs } : {}),
-      ...(projectedDefaultAutoTitle !== undefined
-        ? { defaultAutoTitle: projectedDefaultAutoTitle }
-        : {}),
-      capabilities: {
-        ...(rawManifest.capabilities ?? {}),
-        supportsInstall:
-          rawManifest.capabilities?.supportsInstall ??
-          Boolean(definition.ops?.install || (projectedInstallMethods?.length ?? 0) > 0),
-        supportsUpdate:
-          rawManifest.capabilities?.supportsUpdate ??
-          Boolean(definition.ops?.update || definition.ops?.checkUpdate),
-        supportsLogin:
-          rawManifest.capabilities?.supportsLogin ??
-          Boolean(projectedLoginArgs?.length),
-        supportsLogout:
-          rawManifest.capabilities?.supportsLogout ??
-          Boolean(definition.auth?.signOut || projectedLogoutArgs?.length),
-        supportsConfig:
-          rawManifest.capabilities?.supportsConfig ?? Boolean(definition.configDriver),
-        supportsModelConfig:
-          rawManifest.capabilities?.supportsModelConfig ??
-          (definition.configDriver?.supportsModelConfig ??
-            (definition.configDriver ? definition.configDriver.supportedFormats.length > 0 : false)),
-        supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(definition.mcpDriver),
-        supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(definition.usage),
-        supportsActions:
-          rawManifest.capabilities?.supportsActions ??
-          Boolean(definition.actions || (rawManifest.actions?.length ?? 0) > 0),
-        ...(definition.configDriver
-          ? {
-              supportedApiFormats: definition.configDriver.supportedFormats,
-              ...(definition.configDriver.defaultFormat !== undefined
-                ? { defaultApiFormat: definition.configDriver.defaultFormat }
-                : {}),
-              ...(definition.configDriver.supportsMultiModel !== undefined
-                ? { supportsMultiModel: definition.configDriver.supportsMultiModel }
-                : {}),
-              ...(definition.configDriver.requiresModel !== undefined
-                ? { requiresModel: definition.configDriver.requiresModel }
-                : {}),
-              ...(definition.configDriver.ccSwitchAppType !== undefined
-                ? { ccSwitchAppType: definition.configDriver.ccSwitchAppType }
-                : {}),
-              ...(definition.configDriver.ccSwitchCompatible !== undefined
-                ? { ccSwitchCompatible: definition.configDriver.ccSwitchCompatible }
-                : {}),
-            }
+      return {
+        ...rawManifest,
+        id,
+        ...(compiledIcon ? { icon: compiledIcon.mark, iconHash: compiledIcon.hash } : {}),
+        ...(projectedInstallMethods ? { installMethods: projectedInstallMethods } : {}),
+        ...(projectedNpmPackageSpec ? { npmPackageSpec: projectedNpmPackageSpec } : {}),
+        ...(projectedLoginArgs ? { loginArgs: projectedLoginArgs } : {}),
+        ...(projectedLogoutArgs ? { logoutArgs: projectedLogoutArgs } : {}),
+        ...(projectedDefaultAutoTitle !== undefined
+          ? { defaultAutoTitle: projectedDefaultAutoTitle }
           : {}),
-      },
+        capabilities: {
+          ...(rawManifest.capabilities ?? {}),
+          supportsInstall:
+            rawManifest.capabilities?.supportsInstall ??
+            Boolean(projectedInstallMethods?.length),
+          supportsUpdate:
+            rawManifest.capabilities?.supportsUpdate ??
+            Boolean(ops?.checkUpdate),
+          supportsLogin:
+            rawManifest.capabilities?.supportsLogin ??
+            Boolean(projectedLoginArgs?.length),
+          supportsLogout:
+            rawManifest.capabilities?.supportsLogout ??
+            Boolean(auth?.signOut || projectedLogoutArgs?.length),
+          supportsConfig:
+            rawManifest.capabilities?.supportsConfig ?? Boolean(configDriver),
+          supportsModelConfig:
+            rawManifest.capabilities?.supportsModelConfig ??
+            (configDriver?.supportsModelConfig ??
+              (configDriver ? configDriver.supportedFormats.length > 0 : false)),
+          supportsMcp: rawManifest.capabilities?.supportsMcp ?? Boolean(scope.get("mcpDriver")),
+          supportsUsage: rawManifest.capabilities?.supportsUsage ?? Boolean(scope.get("usage")),
+          supportsActions:
+            rawManifest.capabilities?.supportsActions ??
+            Boolean(scope.get("actions")),
+          ...(configDriver
+            ? {
+                supportedApiFormats: configDriver.supportedFormats,
+                ...(configDriver.defaultFormat !== undefined
+                  ? { defaultApiFormat: configDriver.defaultFormat }
+                  : {}),
+                ...(configDriver.supportsMultiModel !== undefined
+                  ? { supportsMultiModel: configDriver.supportsMultiModel }
+                  : {}),
+                ...(configDriver.requiresModel !== undefined
+                  ? { requiresModel: configDriver.requiresModel }
+                  : {}),
+                ...(configDriver.ccSwitchAppType !== undefined
+                  ? { ccSwitchAppType: configDriver.ccSwitchAppType }
+                  : {}),
+                ...(configDriver.ccSwitchCompatible !== undefined
+                  ? { ccSwitchCompatible: configDriver.ccSwitchCompatible }
+                  : {}),
+              }
+            : {}),
+        },
+      };
     };
 
-    const entry: RegisteredAgentEntry = {
-      pluginId,
-      definition,
-      normalizedManifest,
+    let removing: Promise<void> | undefined;
+    const unregister = (): Promise<void> => {
+      if (removing) return removing;
+      if (this._agents.get(id) !== entry) return Promise.resolve();
+      this._agents.delete(id);
+      unwatch();
+      for (const alias of validatedAliases) this._aliases.delete(alias);
+      return removing = this.stopAgent(id).finally(release);
     };
-    this._agents.set(id, entry);
-
-    for (const alias of validatedAliases) {
-      this._aliases.set(alias, id);
-    }
-
-    return () => {
-      if (this._agents.get(id) === entry) {
-        this._agents.delete(id);
-      }
-      for (const alias of validatedAliases) {
-        if (this._aliases.get(alias) === id) {
-          this._aliases.delete(alias);
+    const entry: RegisteredAgentEntry = { pluginId, scope, get normalizedManifest() { return projectManifest(); }, unregister };
+    // Cordis filters this event by the service's isolation realm. Only read ready bindings:
+    // the event value can still point at a component which is being withdrawn.
+    let queued = false;
+    const unwatch = scope[Context.services].on("service", (name) => {
+      if (!isAgentService(name) || this._agents.get(id) !== entry) return;
+      if (name === "agentRuntime") {
+        if (!scope.get(name)) {
+          const live = this._live.get(id);
+          if (live || this._starting.has(id)) void this.stopAgent(id);
+          if (live) this._emitExit(id, live.runtimeEpoch, "Agent runtime service withdrawn");
         }
+        return;
       }
-      return this.stopAgent(id).catch(() => undefined);
-    };
+      if (!this._onManifestChange || queued || name === "lifecycle") return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (this._agents.get(id) === entry && scope.fiber.isReady) this._onManifestChange?.(entry.normalizedManifest);
+      });
+    });
+    this._agents.set(id, entry);
+    for (const alias of validatedAliases) this._aliases.set(alias, id);
+
+    // A raw Cordis plugin may throw after registering its first Agent, before returning cleanup.
+    scope.effect(() => unregister);
+    return unregister;
+  }
+
+  async unregisterPluginAgents(pluginId: string): Promise<void> {
+    const owned = [...this._agents.values()].filter((entry) => entry.pluginId === pluginId);
+    await Promise.all(owned.map((entry) => entry.unregister()));
   }
 
   resolveAgentId(rawId: string): string {
@@ -408,18 +450,28 @@ export class AgentPlatformService extends Service {
     return this._live.has(this.resolveAgentId(agentId));
   }
 
-  private _requireEntry(rawId: string): RegisteredAgentEntry {
+  private _requireEntry(rawId: string, expectedEpoch?: number | null): RegisteredAgentEntry {
     const id = this.resolveAgentId(rawId);
     const entry = this._agents.get(id);
     if (!entry) {
       throw new AapError("not_found", `Unknown plugin agent "${rawId}"`);
     }
+    // undefined is an unpinned legacy call. null explicitly targets a stopped agent.
+    if (expectedEpoch !== undefined && (this._live.get(id)?.runtimeEpoch ?? null) !== expectedEpoch) {
+      throw new AapError("cancelled", "Agent changed before write. Retry the update.", { retryable: true });
+    }
     return entry;
+  }
+
+  private _requireRuntime(entry: RegisteredAgentEntry): AgentRuntimeService {
+    const runtime = entry.scope.get("agentRuntime");
+    if (!runtime) throw new AapError("not_found", "Agent runtime dependency unavailable", { retryable: true });
+    return runtime;
   }
 
   async probeAgent(rawId: string, ctx: AgentProbeContext): Promise<AgentProbeResult> {
     const entry = this._requireEntry(rawId);
-    return entry.definition.probe(ctx);
+    return this._requireRuntime(entry).probe(ctx);
   }
 
   async resolveStartupTimeoutMs(
@@ -428,14 +480,15 @@ export class AgentPlatformService extends Service {
     ctx: { env: NodeJS.ProcessEnv; args?: readonly string[] },
   ): Promise<number> {
     const entry = this._requireEntry(rawId);
-    const resolver = entry.definition.lifecycle?.resolveStartupTimeoutMs;
-    if (!resolver) return defaultMs;
-    return resolver(defaultMs, ctx);
+    const lifecycle = entry.scope.get("lifecycle");
+    if (!lifecycle?.resolveStartupTimeoutMs) return defaultMs;
+    return lifecycle.resolveStartupTimeoutMs(defaultMs, ctx);
   }
 
   async checkAuthStatus(rawId: string, ctx: AgentAuthCheckContext): Promise<AgentAuthCheckResult> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.auth?.checkStatus) {
+    const auth = entry.scope.get("auth");
+    if (!auth?.checkStatus) {
       return {
         authenticated: false,
         status: "unknown",
@@ -446,7 +499,7 @@ export class AgentPlatformService extends Service {
         detail: null,
       };
     }
-    const res = await entry.definition.auth.checkStatus(ctx);
+    const res = await auth.checkStatus(ctx);
     return {
       ...res,
       status: res.status ?? (res.authenticated ? "authenticated" : "unauthenticated"),
@@ -458,17 +511,45 @@ export class AgentPlatformService extends Service {
   async signOutAgent(
     rawId: string,
     ctx: Omit<AgentSignOutContext, "liveHandler">,
+    expectedEpoch?: number | null,
   ): Promise<AgentSignOutResult> {
-    const entry = this._requireEntry(rawId);
+    const entry = this._requireEntry(rawId, expectedEpoch);
     const id = entry.normalizedManifest.id;
-    if (!entry.definition.auth?.signOut) {
+    const auth = entry.scope.get("auth");
+    if (!auth?.signOut) {
       throw new AapError("unsupported_capability", `Agent "${id}" does not support sign-out`);
     }
     const liveHandler = this._live.get(id)?.handle.handler ?? null;
-    return entry.definition.auth.signOut({
-      ...ctx,
-      liveHandler,
-    });
+    try {
+      const result = await auth.signOut({ ...ctx, liveHandler });
+      if (result?.ok !== true) return { ok: false };
+      return result;
+    } catch (error) {
+      if (error instanceof AapError && ["unsupported_capability", "not_found"].includes(error.code)) {
+        throw new AapError(error.code, "Sign-out unavailable", {
+          details: { reason: error.code === "not_found" ? "program_not_found" : "sign_out_unsupported" },
+        });
+      }
+      throw new AapError("internal", "Agent sign-out failed");
+    }
+  }
+
+  async finishAgentOperation(
+    rawId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentBeforeUpdateContext["platform"], ok: boolean, expectedEpoch: number | null,
+  ): Promise<ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const live = this._live.get(entry.normalizedManifest.id);
+    try {
+      const activation = operation === "sign-in"
+        ? live && await entry.scope.get("auth")?.afterSignIn?.(live.handle)
+        : await entry.scope.get("ops")?.[operation === "install" ? "afterInstall" : "afterUpdate"]?.({ platform, ok });
+      if (activation === undefined) return {};
+      if (!ACTIVATIONS.includes(activation)) throw new Error();
+      return { activation };
+    } catch {
+      throw new AapError("internal", "Agent completion hook failed");
+    }
   }
 
   async checkAgentUpdate(
@@ -476,7 +557,8 @@ export class AgentPlatformService extends Service {
     ctx: AgentUpdateCheckContext,
   ): Promise<AgentUpdateCheckResult> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.ops?.checkUpdate) {
+    const ops = entry.scope.get("ops");
+    if (!ops?.checkUpdate) {
       return {
         supported: false,
         status: "unsupported",
@@ -490,7 +572,7 @@ export class AgentPlatformService extends Service {
         detail: null,
       };
     }
-    return entry.definition.ops.checkUpdate(ctx);
+    return ops.checkUpdate(ctx);
   }
 
   async prepareAgentUpdate(
@@ -498,14 +580,15 @@ export class AgentPlatformService extends Service {
     ctx: AgentBeforeUpdateContext,
   ): Promise<AgentBeforeUpdateResult> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.ops?.beforeUpdate) {
+    const ops = entry.scope.get("ops");
+    if (!ops?.beforeUpdate) {
       return {
         stopRunning: ctx.platform === "windows",
         preCommands: [],
         fallbackManagers: [],
       };
     }
-    const res = await entry.definition.ops.beforeUpdate(ctx);
+    const res = await ops.beforeUpdate(ctx);
     return {
       stopRunning: res?.stopRunning ?? ctx.platform === "windows",
       preCommands: res?.preCommands ?? [],
@@ -513,6 +596,13 @@ export class AgentPlatformService extends Service {
       fallbackManagers: res?.fallbackManagers ?? [],
       ...(res?.detail !== undefined ? { detail: res.detail } : {}),
     };
+  }
+
+  private _emitExit(agentId: string, runtimeEpoch: number, reason: string) {
+    const event = { agentId, runtimeEpoch, reason: reason || "agent runtime exited" };
+    for (const cb of this._onAgentExitListeners) {
+      try { cb(event); } catch { /* isolate listener errors */ }
+    }
   }
 
   async startAgent(
@@ -547,6 +637,7 @@ export class AgentPlatformService extends Service {
           agentId: id,
           protocolVersion: existing.handle.protocolVersion ?? null,
           runtimeEpoch: existing.runtimeEpoch,
+          supportsRestartCheck: typeof existing.handle.canRestart === "function",
         };
       }
 
@@ -574,7 +665,7 @@ export class AgentPlatformService extends Service {
 
       let handle: AgentHandle;
       if (entry) {
-        handle = await entry.definition.createRuntime(fullLaunchCtx);
+        handle = await this._requireRuntime(entry).createRuntime(fullLaunchCtx);
       } else if (customLaunch!.protocol === "acp") {
         const acpRuntime = (this.ctx as Context & { acpRuntime?: AcpRuntimePluginService }).acpRuntime;
         if (!acpRuntime) {
@@ -614,24 +705,9 @@ export class AgentPlatformService extends Service {
         throw new AapError("cancelled", `Plugin agent "${id}" was stopped during startup`);
       }
 
-      const emitExited = (reason: string) => {
-        const ev: PluginAgentExitedEvent = {
-          agentId: id,
-          runtimeEpoch,
-          reason: reason || "agent runtime exited",
-        };
-        for (const cb of this._onAgentExitListeners) {
-          try {
-            cb(ev);
-          } catch {
-            // isolate listener errors
-          }
-        }
-      };
-
       let liveRegistered = false;
       let syncExitReason: string | null = null;
-      const unsubExit = handle.onExit((reason) => {
+      const onExit = (reason: string) => {
         if (!liveRegistered) {
           if (syncExitReason === null) {
             syncExitReason = reason || "agent runtime exited";
@@ -639,18 +715,26 @@ export class AgentPlatformService extends Service {
           return;
         }
         const current = this._live.get(id);
-        if (current?.handle === handle) {
+        if (current?.runtimeEpoch === runtimeEpoch) {
           this._live.delete(id);
           current.unsubExit();
-          emitExited(reason);
+          this._emitExit(id, runtimeEpoch, reason);
         }
-      });
+      };
+      let unsubExit: () => void;
+      try {
+        unsubExit = handle.onExit(onExit);
+        if (typeof unsubExit !== "function") throw new Error("AgentHandle.onExit must return a disposer");
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        throw error;
+      }
 
       if (syncExitReason !== null) {
         // Third-party/native plugin fired onExit synchronously during registration:
         // do not leak a dead handle into `_live`, and still notify Connector Core.
         unsubExit();
-        emitExited(syncExitReason);
+        this._emitExit(id, runtimeEpoch, syncExitReason);
       } else {
         liveRegistered = true;
         this._live.set(id, { agentId: id, runtimeEpoch, handle, hintsMirror, unsubExit });
@@ -659,6 +743,7 @@ export class AgentPlatformService extends Service {
         agentId: id,
         protocolVersion: handle.protocolVersion ?? null,
         runtimeEpoch,
+        supportsRestartCheck: typeof handle.canRestart === "function",
       };
     })();
 
@@ -675,10 +760,11 @@ export class AgentPlatformService extends Service {
   async updateAgentRuntime(
     rawId: string,
     update: {
+      readonly expectedEpoch?: number;
       readonly settings?: Readonly<Record<string, unknown>>;
       readonly hintsPatch?: RuntimeSessionHintsPatch;
     },
-  ): Promise<{ restartRequired: boolean }> {
+  ): Promise<RuntimeSettingsResult> {
     const resolvedId = this.resolveAgentId(rawId);
     const entry = this._agents.get(resolvedId);
     const id = entry ? entry.normalizedManifest.id : rawId.trim();
@@ -686,24 +772,60 @@ export class AgentPlatformService extends Service {
     if (!live) {
       throw new AapError("not_found", `Plugin agent "${id}" is not running`, { retryable: true });
     }
+    if (update.expectedEpoch !== undefined && live.runtimeEpoch !== update.expectedEpoch) {
+      throw new AapError("cancelled", "Agent runtime changed before update", { retryable: true });
+    }
     if (update.hintsPatch) {
       live.hintsMirror.applyPatch(update.hintsPatch);
     }
-    let restartRequired = false;
     if (update.settings !== undefined && entry) {
-      if (entry.definition.lifecycle?.onSettingsChanged) {
-        const res = await entry.definition.lifecycle.onSettingsChanged(live.handle, update.settings);
-        restartRequired = Boolean(res?.restartRequired);
-      } else {
-        const schema = entry.normalizedManifest.settingsSchema ?? [];
-        restartRequired = schema.some(
-          (field) =>
-            field.restartRequired !== false &&
-            Object.prototype.hasOwnProperty.call(update.settings!, field.key),
-        );
+      const lifecycle = entry.scope.get("lifecycle");
+      if (lifecycle?.onSettingsChanged) {
+        let res;
+        try {
+          res = await lifecycle.onSettingsChanged(live.handle, update.settings);
+        } catch {
+          // A plugin error can include the complete settings patch, including write-only secrets.
+          throw new AapError("internal", "Plugin settings update failed", { retryable: true });
+        }
+        if (this._live.get(id) !== live) {
+          throw new AapError("cancelled", `Plugin agent "${id}" changed during update`);
+        }
+        if (typeof res === "string") {
+          if (!ACTIVATIONS.includes(res)) throw new AapError("internal", "Invalid settings activation");
+          return { activation: res, restartRequired: res === "restart" };
+        }
+        if (res && "ok" in res && res.ok === false) {
+          throw new AapError("internal", "Plugin rejected settings update");
+        }
+        if (res && "activationByKey" in res) {
+          const keys = Object.keys(update.settings);
+          const byKey = res.activationByKey;
+          if (!byKey || keys.some(key => !Object.hasOwn(byKey, key) || !ACTIVATIONS.includes(byKey[key]!))) {
+            throw new AapError("internal", "Missing or invalid per-setting activation");
+          }
+          return {
+            activationByKey: Object.fromEntries(keys.map(key => [key, byKey[key]!])),
+            restartRequired: keys.some(key => byKey[key] === "restart"),
+          };
+        }
+        if (typeof res?.restartRequired === "boolean") return { restartRequired: res.restartRequired };
       }
+      // API v1 hooks returning void previously meant no restart for fields without activation.
+      return defaultSettingsResult(entry.normalizedManifest.settingsSchema ?? [], update.settings, !!lifecycle?.onSettingsChanged);
     }
-    return { restartRequired };
+    return { restartRequired: false };
+  }
+
+  async canRestartAgent(rawId: string, runtimeEpoch: number): Promise<boolean> {
+    const id = this.resolveAgentId(rawId);
+    const live = this._live.get(id);
+    if (live?.runtimeEpoch !== runtimeEpoch || !live.handle.canRestart) return false;
+    try {
+      return await live.handle.canRestart() === true && this._live.get(id) === live;
+    } catch {
+      return false;
+    }
   }
 
   async stopAgent(rawId: string, options?: { expectedEpoch?: number }): Promise<void> {
@@ -775,15 +897,6 @@ export class AgentPlatformService extends Service {
     await Promise.all([...this._stopping.values()].map((p) => p.catch(() => undefined)));
   }
 
-  async stopAgentsForPlugin(pluginId: string): Promise<void> {
-    const ids: string[] = [];
-    for (const [id, entry] of this._agents.entries()) {
-      if (entry.pluginId === pluginId) ids.push(id);
-    }
-    await Promise.all(ids.map((id) => this.stopAgent(id)));
-    await this.waitForPendingStops();
-  }
-
   async stopAllAgents(): Promise<void> {
     const ids = new Set<string>([...this._live.keys(), ...this._starting.keys()]);
     await Promise.all([...ids].map((id) => this.stopAgent(id)));
@@ -804,8 +917,9 @@ export class AgentPlatformService extends Service {
     ctx: { env: NodeJS.ProcessEnv; settings: Readonly<Record<string, unknown>> },
   ): Promise<PluginAddonStatus | null> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.actions?.getStatus) return null;
-    return entry.definition.actions.getStatus(ctx);
+    const actions = entry.scope.get("actions");
+    if (!actions?.getStatus) return null;
+    return actions.getStatus(ctx);
   }
 
   async invokeAction(
@@ -813,12 +927,14 @@ export class AgentPlatformService extends Service {
     actionId: string,
     input: Readonly<Record<string, unknown>>,
     ctx: { env: NodeJS.ProcessEnv; settings: Readonly<Record<string, unknown>>; signal?: AbortSignal },
+    expectedEpoch?: number | null,
   ): Promise<PluginActionResult> {
-    const entry = this._requireEntry(rawId);
-    if (!entry.definition.actions) {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const actions = entry.scope.get("actions");
+    if (!actions) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" does not expose actions`);
     }
-    return entry.definition.actions.invoke(actionId, input, ctx);
+    return actions.invoke(actionId, input, ctx);
   }
 
   async readUsage(
@@ -826,18 +942,41 @@ export class AgentPlatformService extends Service {
     ctx: { env: NodeJS.ProcessEnv; program?: string | null; refresh?: boolean },
   ): Promise<AgentUsageSnapshot> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.usage) {
+    const usage = entry.scope.get("usage");
+    if (!usage) {
       return { available: false };
     }
-    return entry.definition.usage.readUsage(ctx);
+    return usage.readUsage(ctx);
+  }
+
+  /** Do not propagate arbitrary driver exceptions (URLs, keys, file contents) across the Worker boundary. */
+  private async runConfigDriver<T>(entry: RegisteredAgentEntry, run: () => Promise<T>): Promise<T> {
+    const id = entry.normalizedManifest.id;
+    const live = this._live.get(id);
+    let result: T;
+    try {
+      result = await run();
+    } catch (error) {
+      if (error instanceof AgentConfigError) {
+        const code = error.code === "profile_not_found" ? "not_found"
+          : error.code === "io_error" ? "internal" : "invalid_argument";
+        throw new AapError(code, "Agent configuration failed", { details: { reason: error.code } });
+      }
+      throw new AapError("internal", "Plugin configuration failed");
+    }
+    if (this._agents.get(id) !== entry || this._live.get(id) !== live) {
+      throw new AapError("cancelled", "Agent changed during configuration. Retry the update.", { retryable: true });
+    }
+    return result;
   }
 
   async inspectConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigInspection> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.configDriver) {
+    const configDriver = entry.scope.get("configDriver");
+    if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return entry.definition.configDriver.inspect({ env });
+    return this.runConfigDriver(entry, () => configDriver.inspect({ env }));
   }
 
   async diffConfig(
@@ -846,30 +985,34 @@ export class AgentPlatformService extends Service {
     env: NodeJS.ProcessEnv,
   ): Promise<AgentConfigDiffResult> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.configDriver) {
+    const configDriver = entry.scope.get("configDriver");
+    if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return entry.definition.configDriver.diff(input, { env });
+    return this.runConfigDriver(entry, () => configDriver.diff(input, { env }));
   }
 
   async applyConfig(
     rawId: string,
     input: AgentConfigApplyInput,
     env: NodeJS.ProcessEnv,
-  ): Promise<AgentConfigApplyResult> {
-    const entry = this._requireEntry(rawId);
-    if (!entry.definition.configDriver) {
+    expectedEpoch?: number | null,
+  ): Promise<AgentConfigApplyResult & ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const configDriver = entry.scope.get("configDriver");
+    if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return entry.definition.configDriver.apply(input, { env });
+    return this.runConfigDriver(entry, () => configDriver.apply(input, { env }));
   }
 
-  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv): Promise<AgentConfigRestoreResult> {
-    const entry = this._requireEntry(rawId);
-    if (!entry.definition.configDriver) {
+  async restoreConfig(rawId: string, env: NodeJS.ProcessEnv, expectedEpoch?: number | null): Promise<AgentConfigRestoreResult & ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const configDriver = entry.scope.get("configDriver");
+    if (!configDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no configDriver`);
     }
-    return entry.definition.configDriver.restore({ env });
+    return this.runConfigDriver(entry, () => configDriver.restore({ env }));
   }
 
   async listMcp(
@@ -877,10 +1020,11 @@ export class AgentPlatformService extends Service {
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
   ): Promise<readonly McpServerConfigEntry[]> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.mcpDriver) {
+    const mcpDriver = entry.scope.get("mcpDriver");
+    if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return entry.definition.mcpDriver.list(ctx);
+    return mcpDriver.list(ctx);
   }
 
   async diffMcp(
@@ -889,34 +1033,39 @@ export class AgentPlatformService extends Service {
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
   ): Promise<readonly McpConfigDiffEntry[]> {
     const entry = this._requireEntry(rawId);
-    if (!entry.definition.mcpDriver) {
+    const mcpDriver = entry.scope.get("mcpDriver");
+    if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return entry.definition.mcpDriver.diff(servers, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.diff(servers, ctx));
   }
 
   async applyMcp(
     rawId: string,
     servers: readonly McpServerConfigEntry[],
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
-  ): Promise<{ ok: boolean; changed: number }> {
-    const entry = this._requireEntry(rawId);
-    if (!entry.definition.mcpDriver) {
+    expectedEpoch?: number | null,
+  ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const mcpDriver = entry.scope.get("mcpDriver");
+    if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return entry.definition.mcpDriver.apply(servers, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.apply(servers, ctx));
   }
 
   async removeMcp(
     rawId: string,
     serverId: string,
     ctx: { env: NodeJS.ProcessEnv; scope: McpScopeKind; cwd?: string },
-  ): Promise<{ ok: boolean }> {
-    const entry = this._requireEntry(rawId);
-    if (!entry.definition.mcpDriver) {
+    expectedEpoch?: number | null,
+  ): Promise<{ ok: boolean } & ActivationResult> {
+    const entry = this._requireEntry(rawId, expectedEpoch);
+    const mcpDriver = entry.scope.get("mcpDriver");
+    if (!mcpDriver) {
       throw new AapError("not_found", `Agent "${entry.normalizedManifest.id}" has no mcpDriver`);
     }
-    return entry.definition.mcpDriver.remove(serverId, ctx);
+    return this.runConfigDriver(entry, () => mcpDriver.remove(serverId, ctx));
   }
 }
 

@@ -43,10 +43,8 @@ import {
 } from "../plugins/index.js";
 import type {
   AgentConfigApplyInput,
-  AgentConfigApplyResult,
   AgentConfigDiffResult,
   AgentConfigInspection,
-  AgentConfigRestoreResult,
 } from "../runtime/agent-config/types.js";
 import type { AgentInstallMethod, AgentPlatform } from "../runtime/agents/agent-catalog.js";
 import type { StateDb } from "../storage/state-db.js";
@@ -58,12 +56,13 @@ import {
   type AapUnaryMethod,
   type RemoteAapHandlerOptions,
 } from "./aap-proxy.js";
-import { AgentPlatformService } from "./agent-platform-service.js";
+import { AgentPlatformService, type AgentStartResult } from "./agent-platform-service.js";
 import type { PluginRuntimeClient } from "./client.js";
 import { PluginLoaderService, type BuiltinPluginPackage } from "./plugin-loader.js";
 import type {
   CustomAgentLaunchSpec,
   PluginAgentExitedEvent,
+  RuntimeSettingsResult,
   PluginSummary,
 } from "./schemas.js";
 import type { PluginHostSnapshot } from "./supervisor.js";
@@ -95,6 +94,7 @@ export interface PluginBridgeAuthCheckOptions {
 }
 
 export interface PluginBridgeSignOutOptions {
+  readonly expectedEpoch?: number | null;
   readonly program?: string | null;
   readonly env?: Record<string, string>;
   readonly settings?: Record<string, unknown>;
@@ -147,12 +147,14 @@ export interface PluginRuntimeBridge {
   ): Promise<number>;
   startAgent(
     params: PluginBridgeStartAgentParams,
-  ): Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
+  ): Promise<AgentStartResult>;
   updateAgentRuntime(params: {
     agentId: string;
+    expectedEpoch?: number;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }): Promise<{ restartRequired: boolean }>;
+  }): Promise<RuntimeSettingsResult>;
+  canRestartAgent(agentId: string, runtimeEpoch: number): Promise<boolean>;
   stopAgent(agentId: string, opts?: { expectedEpoch?: number }): Promise<void>;
   createRemoteAapHandler(agentId: string, options?: RemoteAapHandlerOptions): AapHandler;
   getAddonStatus(
@@ -164,6 +166,7 @@ export interface PluginRuntimeBridge {
     actionId: string,
     opts?: {
       input?: Record<string, unknown>;
+      expectedEpoch?: number | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
@@ -181,6 +184,7 @@ export interface PluginRuntimeBridge {
     agentId: string,
     opts?: PluginBridgeSignOutOptions,
   ): Promise<AgentSignOutResult>;
+  finishAgentOperation: PluginRuntimeClient["finishAgentOperation"];
   checkAgentUpdate(
     agentId: string,
     opts?: PluginBridgeUpdateCheckOptions,
@@ -195,13 +199,14 @@ export interface PluginRuntimeBridge {
     input: AgentConfigApplyInput,
     env?: Record<string, string>,
   ): Promise<AgentConfigDiffResult>;
-  applyConfig(
-    agentId: string,
-    input: AgentConfigApplyInput,
-    env?: Record<string, string>,
-  ): Promise<AgentConfigApplyResult>;
-  restoreConfig(agentId: string, env?: Record<string, string>): Promise<AgentConfigRestoreResult>;
+  applyConfig: PluginRuntimeClient["applyConfig"];
+  restoreConfig: PluginRuntimeClient["restoreConfig"];
+  listMcp: PluginRuntimeClient["listMcp"];
+  diffMcp: PluginRuntimeClient["diffMcp"];
+  applyMcp: PluginRuntimeClient["applyMcp"];
+  removeMcp: PluginRuntimeClient["removeMcp"];
   onAgentExit(listener: (event: PluginAgentExitedEvent) => void): () => void;
+  onManifestChange?: PluginRuntimeClient["onManifestChange"];
   onHostStateChange(listener: (snapshot: PluginHostSnapshot) => void): () => void;
   getHostSnapshot(): PluginHostSnapshot;
   dispose(): Promise<void>;
@@ -257,12 +262,18 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
         agentId: res.agent_id,
         protocolVersion: res.protocol_version,
         runtimeEpoch: res.runtime_epoch,
+        supportsRestartCheck: res.supports_restart_check === true,
       };
     },
     async updateAgentRuntime(params) {
       const res = await client().updateAgentRuntime(params);
-      return { restartRequired: res.restart_required };
+      return {
+        restartRequired: res.restart_required,
+        ...(res.activation ? { activation: res.activation } : {}),
+        ...(res.activation_by_key ? { activationByKey: res.activation_by_key } : {}),
+      };
     },
+    canRestartAgent: (id, epoch) => client().canRestartAgent(id, epoch),
     stopAgent: (agentId, opts) => client().stopAgent(agentId, opts),
     createRemoteAapHandler: (agentId, opts) => client().createRemoteAapHandler(agentId, opts),
     getAddonStatus: (agentId, opts) => client().getAddonStatus(agentId, opts),
@@ -270,13 +281,19 @@ export function createWorkerPluginBridge(options: WorkerPluginBridgeOptions): Pl
     readUsage: (agentId, opts) => client().readUsage(agentId, opts),
     checkAuthStatus: (agentId, opts) => client().checkAuthStatus(agentId, opts),
     signOutAgent: (agentId, opts) => client().signOutAgent(agentId, opts),
+    finishAgentOperation: (...args) => client().finishAgentOperation(...args),
     checkAgentUpdate: (agentId, opts) => client().checkAgentUpdate(agentId, opts),
     prepareAgentUpdate: (agentId, opts) => client().prepareAgentUpdate(agentId, opts),
     inspectConfig: (agentId, env) => client().inspectConfig(agentId, env),
     diffConfig: (agentId, input, env) => client().diffConfig(agentId, input, env),
-    applyConfig: (agentId, input, env) => client().applyConfig(agentId, input, env),
-    restoreConfig: (agentId, env) => client().restoreConfig(agentId, env),
+    applyConfig: (...args) => client().applyConfig(...args),
+    restoreConfig: (...args) => client().restoreConfig(...args),
+    listMcp: (...args) => client().listMcp(...args),
+    diffMcp: (...args) => client().diffMcp(...args),
+    applyMcp: (...args) => client().applyMcp(...args),
+    removeMcp: (...args) => client().removeMcp(...args),
     onAgentExit: (listener) => options.onAgentExit(listener),
+    onManifestChange: (listener) => client().onManifestChange(listener),
     onHostStateChange: (listener) => options.onHostStateChange(listener),
     getHostSnapshot: () => options.getSnapshot(),
     dispose: async () => undefined,
@@ -311,6 +328,7 @@ export function createInProcessPluginBridge(
 ): PluginRuntimeBridge {
   const rootCtx = new Context();
   const exitListeners = new Set<(event: PluginAgentExitedEvent) => void>();
+  const manifestListeners = new Set<(manifest: AgentPluginManifest) => void>();
   const stateListeners = new Set<(snapshot: PluginHostSnapshot) => void>();
   const fallbackKv = new Map<string, string>();
   const baseEnv = inheritedEnv(options.env ?? process.env);
@@ -347,6 +365,9 @@ export function createInProcessPluginBridge(
 
   const ready = (async () => {
     const ap = await rootCtx.use(AgentPlatformService, {
+      onManifestChange: (manifest) => {
+        for (const listener of manifestListeners) listener(manifest);
+      },
       reservedBuiltinIds: getReservedBuiltinAgentIds(),
       allowBuiltinOverride: options.allowBuiltinOverride === true,
     });
@@ -461,7 +482,7 @@ export function createInProcessPluginBridge(
     },
     async startAgent(params) {
       const { ap } = await ensureReady();
-      const res = await ap.startAgent(params.agentId, {
+      return ap.startAgent(params.agentId, {
         title: params.title,
         defaultCwd: params.defaultCwd,
         ...(params.command !== undefined ? { command: params.command } : {}),
@@ -474,18 +495,18 @@ export function createInProcessPluginBridge(
         ...(params.customLaunch !== undefined ? { customLaunch: params.customLaunch } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      return {
-        agentId: res.agentId,
-        protocolVersion: res.protocolVersion,
-        runtimeEpoch: res.runtimeEpoch,
-      };
     },
     async updateAgentRuntime(params) {
       const { ap } = await ensureReady();
       return ap.updateAgentRuntime(params.agentId, {
+        expectedEpoch: params.expectedEpoch,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
         ...(params.hintsPatch !== undefined ? { hintsPatch: params.hintsPatch } : {}),
       });
+    },
+    async canRestartAgent(agentId, runtimeEpoch) {
+      const { ap } = await ensureReady();
+      return ap.canRestartAgent(agentId, runtimeEpoch);
     },
     async stopAgent(agentId, opts) {
       if (disposed) return;
@@ -533,7 +554,7 @@ export function createInProcessPluginBridge(
         env: mergeEnv(opts.env),
         settings: opts.settings ?? {},
         ...(opts.signal ? { signal: opts.signal } : {}),
-      });
+      }, opts.expectedEpoch);
     },
     async readUsage(agentId, opts = {}) {
       const { ap } = await ensureReady();
@@ -569,7 +590,11 @@ export function createInProcessPluginBridge(
         ...(opts.program !== undefined ? { program: opts.program } : {}),
         ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
-      });
+      }, opts.expectedEpoch);
+    },
+    async finishAgentOperation(...args) {
+      const { ap } = await ensureReady();
+      return ap.finishAgentOperation(...args);
     },
     async checkAgentUpdate(agentId, opts = {}) {
       const { ap } = await ensureReady();
@@ -606,13 +631,33 @@ export function createInProcessPluginBridge(
       const { ap } = await ensureReady();
       return ap.diffConfig(agentId, input, mergeEnv(env));
     },
-    async applyConfig(agentId, input, env) {
+    async applyConfig(agentId, input, env, expectedEpoch) {
       const { ap } = await ensureReady();
-      return ap.applyConfig(agentId, input, mergeEnv(env));
+      return ap.applyConfig(agentId, input, mergeEnv(env), expectedEpoch);
     },
-    async restoreConfig(agentId, env) {
+    async restoreConfig(agentId, env, expectedEpoch) {
       const { ap } = await ensureReady();
-      return ap.restoreConfig(agentId, mergeEnv(env));
+      return ap.restoreConfig(agentId, mergeEnv(env), expectedEpoch);
+    },
+    async listMcp(agentId, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.listMcp(agentId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+    },
+    async diffMcp(agentId, servers, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.diffMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) });
+    },
+    async applyMcp(agentId, servers, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.applyMcp(agentId, servers, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) }, opts.expectedEpoch);
+    },
+    async removeMcp(agentId, serverId, scope, opts = {}) {
+      const { ap } = await ensureReady();
+      return ap.removeMcp(agentId, serverId, { scope, cwd: opts.cwd, env: mergeEnv(opts.env) }, opts.expectedEpoch);
+    },
+    onManifestChange(listener) {
+      manifestListeners.add(listener);
+      return () => { manifestListeners.delete(listener); };
     },
     onAgentExit(listener) {
       exitListeners.add(listener);
@@ -634,6 +679,7 @@ export function createInProcessPluginBridge(
       loader = null;
       await rootCtx.fiber.dispose().catch(() => undefined);
       exitListeners.clear();
+      manifestListeners.clear();
       stateListeners.clear();
     },
   };

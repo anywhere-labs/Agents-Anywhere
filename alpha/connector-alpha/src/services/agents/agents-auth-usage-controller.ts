@@ -19,6 +19,7 @@ import type {
 import type { CatalogAgent } from "../../runtime/agents/agent-catalog.js";
 import type { CcSwitchApp, CcSwitchStore } from "../../runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../../runtime/agents/multi-agent-aap-hub.js";
+import { activationOf } from "../../runtime/agents/hub/hub-activation.js";
 import type { SubscriptionUsage, UsageAgent } from "../../runtime/agents/subscription-usage.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import type { StateDb } from "../../storage/state-db.js";
@@ -293,6 +294,10 @@ export class AgentsAuthUsageController {
   }
 
   async signOut(agentId: string, signal: AbortSignal) {
+    return this.hub.withAgentWrite(agentId, () => this.performSignOut(agentId, signal));
+  }
+
+  private async performSignOut(agentId: string, signal: AbortSignal) {
     if (!this.hubAccess.canSignOut(agentId)) {
       throw new MeshCallError("failed_precondition", `${agentId} does not support sign-out`, {
         retryable: false,
@@ -305,6 +310,7 @@ export class AgentsAuthUsageController {
     const program = config?.command ?? scanEntry?.program ?? null;
     try {
       let message: string | null = null;
+      let activation: ReturnType<typeof activationOf> = "restart";
       if (this.customSignOutRunner) {
         const syntheticAgent = this.explicitCatalog?.find((c) => c.id === agentId);
         const manifest = this.hubAccess.manifestOf(agentId);
@@ -332,21 +338,22 @@ export class AgentsAuthUsageController {
         await bridge.ready;
         const runtimeEnv = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
         const res = await bridge.signOutAgent(agentId, {
+          expectedEpoch: this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null,
           program,
           env: runtimeEnv,
           settings: this.hubAccess.effectivePluginSettings(agentId),
           signal,
         });
+        if (res?.ok !== true) throw new MeshCallError("failed_precondition", "Agent sign-out failed");
+        activation = activationOf(res, "restart");
         message = res.detail ?? null;
       }
       this.stateDb.deleteLastSessionConfig(agentId);
       this.invalidateUsage(agentId);
       this.cacheDb.invalidateAgentCaps(agentId);
-      let restarted = false;
-      if (this.hub.runtimeInfo(agentId).status === "running") {
-        await this.hub.restartAgent(agentId).catch(() => undefined);
-        restarted = true;
-      }
+      const { restarted } = await this.hub.onAgentSettingsChanged(agentId, {
+        restartIfRunning: true, change: { keys: ["auth"], activation },
+      });
       this.hub.notifyAgentChanged(agentId);
       return { agent_id: agentId, signed_out: true, restarted, message };
     } catch (err) {

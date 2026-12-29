@@ -21,6 +21,7 @@ import {
 } from "../src/index.js";
 import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
 import { isCollaboratorMethodAllowed } from "../src/security/device-gate.js";
+import { AgentSettingsSchema, AgentSettingsResultSchema } from "../src/services/agents/schemas.js";
 import { makeTempDir as makeSharedTempDir } from "./_helpers/test-helpers.js";
 
 const CONNECTOR_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -463,7 +464,16 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
 
   // 4. Declarative get_settings + strict schema validation + write-only secret redline
   const initialSettings = await agents.get_settings("starter-echo");
-  assert.ok(initialSettings.settings_schema && initialSettings.settings_schema.length === 4);
+  assert.deepEqual(initialSettings.settings_status?.session_title, { saved: false, status: "not-running" });
+  assert.equal(initialSettings.settings_schema?.find(f => f.key === "session_title")?.activation, "next-session");
+  const { settings_status: _status, ...legacy } = initialSettings;
+  legacy.settings_schema = legacy.settings_schema?.map(({ activation: _activation, ...field }) => field);
+  assert.equal(AgentSettingsSchema.parse(legacy).settings_status, undefined);
+  assert.equal(AgentSettingsResultSchema.parse({
+    settings: legacy, restart_required: false, restarted: false,
+  }).settings.settings_status, undefined);
+  assert.ok(initialSettings.settings_schema?.some(field => field.key === "session_title"));
+  assert.equal(initialSettings.settings_values?.session_title, "New Session");
   assert.equal(initialSettings.settings_values?.greeting_prefix, "Hello");
   assert.equal(initialSettings.settings_values?.verbose_mode, false);
   assert.equal(initialSettings.settings_values?.channel_tier, "stable");
@@ -518,6 +528,10 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   assert.equal(afterSecret.settings.settings_values?.greeting_prefix, "Bonjour");
   assert.equal(afterSecret.settings.settings_values?.verbose_mode, true);
   assert.deepEqual(afterSecret.settings.configured_secret_keys, ["api_secret"]);
+  assert.deepEqual(afterSecret.settings.settings_status?.api_secret, { saved: true, status: "unchanged" });
+  assert.deepEqual(afterSecret.settings.settings_status?.verbose_mode, {
+    saved: true, status: "applied", effective_value: true,
+  });
   assert.equal(
     JSON.stringify(afterSecret).includes(secretPlaintext),
     false,
@@ -545,7 +559,7 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   );
   assert.deepEqual(afterClear.settings.configured_secret_keys, []);
 
-  // Updating restartRequired=true field marks restart_required
+  // Updating a cold field marks restart_required and keeps the running value.
   const afterChannel = await agents.update_settings(
     "starter-echo",
     undefined, undefined, undefined, undefined, undefined, false,
@@ -553,6 +567,10 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
     { channel_tier: "canary" },
   );
   assert.equal(afterChannel.restart_required, true);
+  assert.deepEqual(afterChannel.settings.settings_status?.channel_tier, {
+    saved: true, status: "restart", effective_value: "stable",
+  });
+  assert.deepEqual((await agents.get_settings("starter-echo")).settings_status, afterChannel.settings.settings_status);
 
   // 4b. P1-4: Real runnable starter-agent-plugin AAP session flow (create -> send -> Echo reply -> rename -> delete)
   const createdSession = await host.hub.createSession(
@@ -584,6 +602,43 @@ test("Full dual-process ConnectorHost E2E: install starter-agent-plugin (.tgz + 
   assert.ok(assistantItem && assistantItem.type === "message");
   const replyText = assistantItem.parts.find((p) => p.type === "text")?.text ?? "";
   assert.equal(replyText, "Hola: ping from hub [verbose]", "live hot-updated settings must shape Echo reply");
+
+  // A hot key in a mixed patch must keep working when only the cold override is cleared.
+  const changeEcho = (patch: Record<string, unknown>) => agents.update_settings(
+    "starter-echo", undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch,
+  );
+  const updates = t.mock.method(host.hub.pluginBridge, "updateAgentRuntime");
+  const reset = await changeEcho({ channel_tier: null, greeting_prefix: null, session_title: "Planning" });
+  assert.equal(reset.restart_required, false);
+  assert.deepEqual(reset.settings.settings_status?.channel_tier, {
+    saved: false, status: "unchanged", effective_value: "stable",
+  });
+  assert.deepEqual(reset.settings.settings_status?.session_title, { saved: true, status: "next-session" });
+  assert.deepEqual(reset.settings.settings_status?.greeting_prefix, {
+    saved: false, status: "applied", effective_value: "Hello",
+  });
+  const mixed = await updates.mock.calls.find(call => call.arguments[0].settings?.session_title)?.result;
+  assert.deepEqual(mixed?.activationByKey, {
+    channel_tier: "unchanged", greeting_prefix: "applied", session_title: "next-session",
+  });
+  const createUntitled = () => host.hub.createSession({ agent: "starter-echo", cwd: dataDir }, {});
+  const planning = await createUntitled();
+  assert.equal(planning.session.title, "Hello: Planning");
+  assert.equal((await changeEcho({ channel_tier: "canary", verbose_mode: null, session_title: null })).restart_required, true);
+  const cold = await updates.mock.calls.find(call => call.arguments[0].settings?.channel_tier === "canary")?.result;
+  assert.deepEqual(cold?.activationByKey, {
+    channel_tier: "restart", verbose_mode: "applied", session_title: "next-session",
+  });
+  updates.mock.restore();
+  assert.equal((await changeEcho({ channel_tier: null })).restart_required, false);
+  assert.equal((await createUntitled()).session.title, "Hello: New Session");
+  assert.equal((await host.hub.getSession({ session_id: planning.session.id }, {})).session.title, "Hello: Planning");
+  await host.hub.send({
+    session_id: starterSid, client_msg_id: "msg-starter-reset", parts: [{ type: "text", text: "again" }],
+  }, {});
+  const resetReply = await host.hub.getSnapshot({ session_id: starterSid }, {});
+  assert.match(JSON.stringify(resetReply.turns.at(-1)), /"Hello: again"/);
 
   const renamed = await host.hub.renameSession({ session_id: starterSid, title: "Renamed Starter Chat" }, {});
   assert.equal(renamed.session.title, "Renamed Starter Chat");

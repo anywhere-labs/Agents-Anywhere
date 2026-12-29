@@ -417,7 +417,14 @@ export class AgentConfigEngine {
     return this.#legacyCurrentId(normalizeConfigAgentId(agentId));
   }
 
-  legacySaveProvider(
+  legacySaveProvider(agentId: string, input: Parameters<AgentConfigEngine["saveProviderRecord"]>[1], id?: string): LegacyProviderView {
+    const saved = this.saveProviderRecord(agentId, input, id);
+    if (saved.current) this.apply(agentId, this.providerApplyInput(agentId, saved.id));
+    return saved;
+  }
+
+  /** Persist the selection record only. Online callers route native writes through the plugin. */
+  saveProviderRecord(
     agentId: string,
     input: {
       name: string;
@@ -478,19 +485,7 @@ export class AgentConfigEngine {
     map[canonicalId] = list;
     this.#writeLegacyProviders(map);
 
-    const activeId = this.#legacyCurrentId(canonicalId);
-    if (activeId === entry.id) {
-      this.apply(canonicalId, {
-        profile_id: entry.id,
-        profile_name: entry.name,
-        base_url: entry.baseUrl,
-        api_key: entry.apiKey,
-        api_format: entry.apiFormat,
-        models: specs,
-        default_model: specs[0]?.id ?? null,
-      });
-    }
-    return this.#toLegacyView(entry, activeId);
+    return this.#toLegacyView(entry, this.#legacyCurrentId(canonicalId));
   }
 
   legacySwitchProvider(agentId: string, providerId: string | null): { providerId: string | null } {
@@ -499,12 +494,19 @@ export class AgentConfigEngine {
       this.restore(canonicalId);
       return { providerId: null };
     }
+    this.apply(canonicalId, this.providerApplyInput(canonicalId, providerId));
+    return { providerId };
+  }
+
+  /** Contains write-only credentials. Pass directly to the driver, never return to a client. */
+  providerApplyInput(agentId: string, providerId: string): AgentConfigApplyInput {
+    const canonicalId = normalizeConfigAgentId(agentId);
     const map = this.#readLegacyProviders();
     const entry = (map[canonicalId] ?? []).find((p) => p.id === providerId);
     if (!entry) {
       throw new AgentConfigError("profile_not_found", `Provider "${providerId}" not found for ${canonicalId}`);
     }
-    this.apply(canonicalId, {
+    return {
       profile_id: entry.id,
       profile_name: entry.name,
       base_url: entry.baseUrl,
@@ -512,8 +514,7 @@ export class AgentConfigEngine {
       api_format: entry.apiFormat,
       models: entry.modelSpecs ?? entry.models.map((id) => ({ id })),
       default_model: entry.model ?? entry.models[0] ?? null,
-    });
-    return { providerId: entry.id };
+    };
   }
 
   legacyRemoveProvider(agentId: string, providerId: string): { removed: boolean } {

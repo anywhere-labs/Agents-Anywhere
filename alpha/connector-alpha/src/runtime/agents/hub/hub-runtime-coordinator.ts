@@ -45,6 +45,7 @@ import {
 import type { SessionInteractionWatcher } from "../session-interaction-watcher.js";
 import type { SessionProgressWatcher } from "../session-progress-watcher.js";
 import type { HubCatalogRegistry, ResolvedHubLaunchPlan } from "./hub-catalog-registry.js";
+import { observedBusy, RuntimeActivation, type AgentChange } from "./hub-activation.js";
 import { HubPluginBridge } from "./hub-plugin-bridge.js";
 import type { HubSessionOverlay } from "./hub-session-overlay.js";
 import {
@@ -282,6 +283,9 @@ export class HubRuntimeCoordinator {
     rt = {
       id: agentId,
       process: proc,
+      activation: new RuntimeActivation(),
+      submissions: 0,
+      submissionRevision: 0,
       startPromise: null,
       startGeneration: 0,
       startLaunchMode: null,
@@ -401,6 +405,7 @@ export class HubRuntimeCoordinator {
     rt: AgentRuntime,
     options?: { launchMode?: "interactive" | "background_reconnect" },
   ): Promise<void> {
+    if (this.updating.has(rt.id)) return Promise.reject(new AapError("cancelled", "Agent is updating", { retryable: true }));
     if (rt.process.status === "running") return Promise.resolve();
     const launchMode = options?.launchMode ?? "interactive";
     const supersedingBackgroundReconnect =
@@ -470,6 +475,7 @@ export class HubRuntimeCoordinator {
         if (rt.startGeneration !== gen) {
           throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
         }
+        rt.activation = new RuntimeActivation(plan.settings, this.catalogRegistry.manifestOf(rt.id)?.settingsSchema);
         this.telemetry?.recordAgentLifecycle({ agentId: rt.id, op: "launch", outcome: "ok" });
       } catch (err) {
         if (!(err instanceof AapError && err.code === "cancelled")) {
@@ -493,6 +499,7 @@ export class HubRuntimeCoordinator {
   }
 
   async ensureRunning(agentId: string): Promise<AgentRuntime> {
+    if (this.updating.has(agentId)) throw new AapError("cancelled", "Agent is updating", { retryable: true });
     if (!this.catalogRegistry.isKnownAgent(agentId)) {
       throw new AapError("not_found", `Unknown agent: ${agentId}`, {
         details: { reason: "unknown_agent" },
@@ -629,6 +636,7 @@ export class HubRuntimeCoordinator {
     const seconds = this.stateDb.getSettings().idleSleepSeconds;
     if (seconds === null || seconds <= 0) return false;
     if (this.activeWatchers > 0 || this.runningTurns() > 0) return false;
+    if ([...this.runtimes.values()].some((rt) => rt.submissions || rt.activation.automatic)) return false;
     const running = [...this.runtimes.values()].filter(
       (rt) => rt.process.status === "running" || rt.process.status === "starting",
     );
@@ -650,6 +658,9 @@ export class HubRuntimeCoordinator {
     if (this.sleeping || this.disposed) return;
     for (const rt of this.runtimes.values()) {
       if (rt.process.status !== "running") continue;
+      if (rt.activation.automatic && !this.writes.has(rt.id)) {
+        void this.withAgentWrite(rt.id, () => this.restartWhenSafe(rt)).catch(noop);
+      }
       if (this.now() - rt.lastRefreshAt < this.refreshIntervalMs) continue;
       void this.onRefreshRuntime(rt, { force: true }).catch((err) =>
         this.log("warn", "periodic refresh failed", { agent_id: rt.id, error: errMessage(err) }),
@@ -798,47 +809,144 @@ export class HubRuntimeCoordinator {
     });
   }
 
+  private readonly writes = new Map<string, { tail: Promise<unknown>; owner?: RuntimeActivation }>();
+
+  /** Order the actual write and its live notification together, including retries after errors. */
+  async withAgentWrite<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    const queue = this.writes.get(agentId) ?? { tail: Promise.resolve() };
+    const run = async () => {
+      const rt = this.runtimes.get(agentId);
+      if (rt?.startPromise) await rt.startPromise.catch(noop);
+      // A manual restart or Worker recovery can replace the owner while a driver is writing.
+      queue.owner = this.runtimes.get(agentId)?.activation;
+      return work();
+    };
+    const next = queue.tail.then(run, run);
+    queue.tail = next;
+    this.writes.set(agentId, queue);
+    try {
+      return await next;
+    } finally {
+      if (queue.tail === next) this.writes.delete(agentId);
+    }
+  }
+
+  async duringSubmission<T>(agentId: string, submit: () => Promise<T>): Promise<T> {
+    const rt = this.runtimeFor(agentId);
+    rt.submissions++;
+    rt.submissionRevision++;
+    try {
+      return await submit();
+    } finally {
+      rt.submissions--;
+    }
+  }
+
+  private readonly updating = new Set<string>();
+
+  /** Reserve the stop and swap together. A new send cannot relaunch the old binary in between. */
+  async pauseForUpdate(agentId: string): Promise<() => void> {
+    const rt = this.runtimes.get(agentId);
+    const busy = () => new AapError("cancelled", "Cannot safely stop this agent for update. Retry when idle.", {
+      retryable: true, details: { reason: "agent_busy" },
+    });
+    const reserve = async () => {
+      if (this.updating.has(agentId) || rt?.startPromise || rt?.submissions) throw busy();
+      this.updating.add(agentId);
+      const release = () => { this.updating.delete(agentId); };
+      try {
+        if (rt) {
+          this.cancelReconnect(rt);
+          await rt.process.stop();
+        }
+        return release;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
+    if (!rt || rt.process.status !== "running") return reserve();
+    const release = await this.ifSafeToStop(rt, "update", reserve);
+    if (!release) throw busy();
+    return release;
+  }
+
+  private async ifSafeToStop<T>(
+    rt: AgentRuntime, reason: "update" | "automatic", stop: () => Promise<T>,
+  ): Promise<T | undefined> {
+    const state = rt.activation;
+    const blocked = () => observedBusy(rt) || (reason === "automatic" && !state.automatic);
+    if (blocked()) return;
+    const revision = rt.submissionRevision;
+    if (!await rt.process.canRestart().catch(() => false) || revision !== rt.submissionRevision) return;
+    if (this.disposed || this.sleeping || this.updating.has(rt.id) || this.runtimes.get(rt.id) !== rt ||
+        rt.activation !== state || blocked() || rt.process.status !== "running") return;
+    // Enter stop synchronously with the final submission/epoch check.
+    return stop();
+  }
+
+  private async restartWhenSafe(rt: AgentRuntime): Promise<boolean> {
+    const state = rt.activation;
+    if (!state.automatic) return false;
+    const info = await this.ifSafeToStop(rt, "automatic", () => this.restartAgent(rt.id));
+    return info?.status === "running" && rt.activation !== state;
+  }
+
   async onAgentSettingsChanged(
     agentId: string,
-    options: { restartIfRunning?: boolean; force?: boolean; settingsDelta?: Record<string, unknown> } = {},
+    options: AgentChange = {},
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
+    const rt = this.runtimes.get(agentId);
+    const current = () => ({ restart_required: this.runtimes.get(agentId)?.process.restartRequired ?? false, restarted: false });
+    const queue = this.writes.get(agentId);
+    if (queue && queue.owner !== rt?.activation) {
+      throw new AapError("cancelled", "Agent restarted during the change. Retry the update.", { retryable: true });
+    }
+    if (options.change?.activation === "unchanged") return current();
     this.cacheDb.invalidateAgentCaps(agentId);
     this.lastCapsJson.delete(agentId);
-    this.catalogRegistry.invalidateScanCache();
+    // A driver already evaluated its own write. Only host launch fields need a new executable scan.
+    const checkLaunch = options.checkLaunch ?? !options.change;
+    if (checkLaunch) this.catalogRegistry.invalidateScanCache();
 
-    if (options.settingsDelta && Object.prototype.hasOwnProperty.call(options.settingsDelta, "auto_title")) {
-      const enabled = this.catalogRegistry.effectiveAutoTitle(agentId) === true;
-      this.pushSessionHintsPatch(agentId, { autoTitleEnabled: enabled });
+    if (!rt || rt.process.status !== "running") return current();
+    const state = rt.activation;
+    const auto = options.restartIfRunning === true && rt.process.supportsRestartCheck;
+    if (options.settingsDelta) {
+      const desired = this.catalogRegistry.effectivePluginSettings(agentId);
+      const delta = state.changed(options.settingsDelta, desired);
+      // Host-owned titles go through session hints, outside the plugin's batch result.
+      const manifest = this.catalogRegistry.manifestOf(agentId);
+      // Sync an explicit title preference even when reverting after a failed plugin hook.
+      const hints = manifest?.defaultAutoTitle !== undefined && Object.hasOwn(options.settingsDelta, "auto_title")
+        ? { autoTitleEnabled: desired.auto_title === true } : undefined;
+      if (hints) delete delta.auto_title;
+      const keys = Object.keys(delta);
+      if (keys.length || hints) {
+        try {
+          const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta, hints);
+          if (rt.activation !== state || rt.process.status !== "running") return current();
+          if (hints) state.settings(["auto_title"], desired, { activation: "applied", restartRequired: false }, false);
+          if (keys.length) state.settings(keys, desired, result, auto, manifest?.settingsSchema);
+        } catch {
+          if (rt.activation === state && rt.process.status === "running") state.failed(hints ? [...keys, "auto_title"] : keys);
+          throw new AapError("internal", "Settings were saved but the running agent could not apply them. Retry the update.", {
+            retryable: true, details: { reason: "settings_activation_failed" },
+          });
+        }
+      }
     }
+    if (options.change) state.record(options.change.keys, options.change.activation, auto);
+    if (options.force) state.record(["model"], "restart", auto);
 
-    const rt = this.runtimes.get(agentId);
-    if (!rt || rt.process.status !== "running") {
-      return { restart_required: false, restarted: false };
+    if (checkLaunch) {
+      const resolved = await this.catalogRegistry.resolveLaunchPlan(agentId);
+      if (rt.activation !== state || rt.process.status !== "running") return current();
+      state.launch(!resolved.ok || resolved.fingerprint !== rt.process.fingerprint, auto);
     }
-
-    let pluginRestartRequired = false;
-    if (options.settingsDelta && Object.keys(options.settingsDelta).length > 0) {
-      const liveRes = await this.pluginBridgeAdapter
-        .applyRuntimeSettings(agentId, options.settingsDelta)
-        .catch(() => ({ restartRequired: false }));
-      pluginRestartRequired = liveRes.restartRequired;
-    }
-
-    const resolved = await this.catalogRegistry.resolveLaunchPlan(agentId);
-    const changed =
-      options.force === true ||
-      pluginRestartRequired ||
-      !resolved.ok ||
-      resolved.fingerprint !== rt.process.fingerprint;
-    if (!changed) {
-      return { restart_required: false, restarted: false };
-    }
-    if (options.restartIfRunning) {
-      await this.restartAgent(agentId);
-      return { restart_required: false, restarted: true };
-    }
-    rt.process.markRestartRequired();
-    return { restart_required: true, restarted: false };
+    rt.process.setRestartRequired(state.required);
+    if (auto && await this.restartWhenSafe(rt)) return { restart_required: false, restarted: true };
+    return current();
   }
 
   // ── Enable / disable / restart ─────────────────────────────────────────────────────────────────────────────────
@@ -933,6 +1041,7 @@ export class HubRuntimeCoordinator {
   }
 
   async restartAgent(agentId: string): Promise<AgentRuntimeInfo> {
+    if (this.updating.has(agentId)) throw new AapError("cancelled", "Agent is updating", { retryable: true });
     if (!this.catalogRegistry.isKnownAgent(agentId)) {
       throw new AapError("not_found", `Unknown agent: ${agentId}`);
     }

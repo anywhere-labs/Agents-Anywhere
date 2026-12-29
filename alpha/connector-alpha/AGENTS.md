@@ -16,14 +16,17 @@ Connector 在工作设备上启动和连接 Agent，向本机、远程客户端�
 
 ## 区分插件包和 Agent 行为
 
+设计与验证范围见 [Agent 插件与 SDK](docs/agent-plugin-sdk.md)。
+
 [加载器](src/plugin-host/plugin-loader.ts) 从 `aa-plugin.json` 或 `package.json` 的 `agentsAnywhere` 读取插件 ID、版本、API 版本和入口模块。外部插件不要占用内置 ID 或别名。
 
-在入口用 [defineAgentPlugin](src/plugin-sdk/types.ts) 注册 Agent。最小实现包含 `manifest`（向客户端声明能力）、`probe`（检测本机程序）和 `createRuntime`（启动会话运行时）。标准 ACP 插件可注入 [acpRuntime](src/plugins/support/acp-runtime-plugin.ts)，复用 `probe` 和 `launch`。按需实现登录、更新、配置、用量、自定义操作和生命周期钩子，未实现的能力不要声明为可用。
+在入口用 [defineAgentPlugin](src/plugin-sdk/types.ts) 注册 Agent。返回 `manifest`，并提供包含 `probe` 和 `createRuntime` 的 `agentRuntime`。可以直接返回服务，也可以在工厂里用 `await ctx.use(...)` 加载独立的 Cordis 组件。每个服务只提供一次，`inject` 只声明调用依赖。旧插件可继续在顶层提供这两个方法。标准 ACP 插件可注入 [acpRuntime](src/plugins/support/acp-runtime-plugin.ts)，调用 `ctx.acpRuntime.create({ programs })`。按需实现登录、更新、配置、用量、自定义操作和生命周期钩子，未实现的能力不要声明为可用。
 
 用临时数据目录验证安装、发现、启动、创建会话与卸载。验证装包后的入口和依赖能在独立宿主中解析，避免只在仓库依赖齐全时可用。可参考[外部插件加载测试](tests/plugin-host-hardening.test.ts)。
 
 ## 实现时守住边界
 
+- 创建独立 ACP 插件用 `corepack yarn new:plugin <id> [目标目录]`，会生成插件并检查类型。选空目录，参见[最小示例](examples/starter-acp-plugin/README.md)。
 - 新服务可用 `corepack yarn new:service <name>`。`corepack yarn new:agent <id>` 生成的是**配置驱动**，接入会话运行时另看插件接口。先用 `--dry-run` 查看计划。若输出中的注册提示写了正式版路径，仍在当前模块内操作。
 - 宿主负责装配，服务通过 Cordis 上下文或事件总线获取依赖，不能反向导入宿主。Cordis 的 Service 子类用 TypeScript `private`，避免代理无法访问的 ES `#private`。具体约束见[架构测试](tests/connector-full-cordis.test.ts)。
 - 区分 [权威状态和可重建缓存](src/storage/)。不要把会话正文写入设备状态库。凭据与配置原子写入，限制文件权限为 `0600`，日志不输出凭据。

@@ -119,6 +119,7 @@ function installEchoWorkerPlugin(dataDir: string): void {
         };
         return {
           protocolVersion: null,
+          canRestart: () => sessionObj.status === "idle",
           handler: {
             async getAgents() {
               return {
@@ -577,11 +578,13 @@ test("Wave P3-B (Scenario 3a): runtime_epoch early-exit tombstone prevents dead 
       }
       return { agentId: params.agentId, protocolVersion: null, runtimeEpoch: 7 };
     },
+    canRestartAgent: async () => false,
     stopAgent: async () => undefined,
     updateAgentRuntime: async () => ({ restartRequired: false }),
     createRemoteAapHandler: () => fakeHandler,
     checkAuthStatus: async () => ({ authenticated: false }),
     signOutAgent: async () => ({ ok: true }),
+    finishAgentOperation: async () => ({}),
     checkAgentUpdate: async () => ({ supported: false, updateAvailable: false }),
     prepareAgentUpdate: async () => ({ stopRunning: false, preCommands: [] }),
     readUsage: async () => ({ available: false }),
@@ -589,6 +592,10 @@ test("Wave P3-B (Scenario 3a): runtime_epoch early-exit tombstone prevents dead 
     diffConfig: async () => ({} as never),
     applyConfig: async () => ({} as never),
     restoreConfig: async () => ({} as never),
+    listMcp: async () => [],
+    diffMcp: async () => [],
+    applyMcp: async () => ({ ok: true, changed: 0 }),
+    removeMcp: async () => ({ ok: true }),
     getAddonStatus: async () => null,
     invokeAction: async () => ({ ok: true }),
     onAgentExit: (cb) => {

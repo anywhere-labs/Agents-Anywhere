@@ -30,6 +30,7 @@ import {
 } from "@anywhere-labs/aap";
 
 import { getChannelProfile, resolveChannel } from "../../../common/channel.js";
+import { createRestartCheck } from "../drivers/restart-check.js";
 import { WorkBuddyChannel, type WorkBuddyRemoteEvent, type WorkBuddyTransport } from "./channel.js";
 import { LocalWorkBuddyJsonlStore } from "./local-jsonl.js";
 import {
@@ -179,6 +180,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
   private readonly agentTitle: string;
   private readonly transport: WorkBuddyTransport;
   private readonly engine = new AapSessionEngine();
+  private readonly engineIdle = createRestartCheck(this.engine);
   private readonly localJsonl: LocalWorkBuddyJsonlStore;
   private readonly placeholderCwd: string;
   private readonly onStderr: ((line: string) => void) | undefined;
@@ -197,6 +199,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
   private offEvent: (() => void) | undefined;
   private offDisconnect: (() => void) | undefined;
   private listingPromise: Promise<void> | undefined;
+  private listedGeneration?: number;
   private lastListedAt = 0;
   private stopped = false;
 
@@ -224,6 +227,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
     this.offEvent = transport.onEvent((event) => this.handleRemoteEvent(event));
     this.offDisconnect = transport.onDisconnect((reason) => {
       if (this.stopped) return;
+      this.listedGeneration = undefined;
       this.onStderr?.(`[workbuddy] channel disconnected: ${reason}`);
       this.publishAgentDescriptor("starting", reason);
       // Do not immediately kill the adapter: reconnect lazily on the next call or watcher tick.
@@ -250,6 +254,16 @@ export class WorkBuddyAgentAdapter implements AapHandler {
     });
     return adapter;
   }
+
+  readonly canRestart = (): boolean => {
+    if (this.stopped || !this.transport.connected || this.listedGeneration !== this.transport.generation ||
+        this.sessionChains.size || !this.engineIdle()) return false;
+    // A live stateChange can precede the next timeline entry, which still shows the prior turn as done.
+    for (const { meta } of this.sessions.values()) {
+      if (!asStr(meta.state).trim() || !isIdleWorkBuddyState(meta.state)) return false;
+    }
+    return true;
+  };
 
   async close(): Promise<void> {
     if (this.stopped) return;
@@ -897,11 +911,14 @@ export class WorkBuddyAgentAdapter implements AapHandler {
 
   private async refreshSessionList(force: boolean, signal?: AbortSignal): Promise<void> {
     await this.ensureReady(signal);
-    if (!force && Date.now() - this.lastListedAt < 5_000 && this.sessions.size > 0) {
+    if (!force && this.listedGeneration === this.transport.generation &&
+        Date.now() - this.lastListedAt < 5_000 && this.sessions.size > 0) {
       return;
     }
     if (!this.listingPromise) {
       this.listingPromise = (async () => {
+        const generation = this.transport.generation;
+        this.listedGeneration = undefined;
         const all = new Map<string, RawRow>();
         for (let page = 1; page <= 100; page += 1) {
           const raw = await this.transport.invoke<Record<string, unknown>>(
@@ -932,6 +949,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
           }
         }
         this.lastListedAt = Date.now();
+        this.listedGeneration = generation;
       })().finally(() => {
         this.listingPromise = undefined;
       });

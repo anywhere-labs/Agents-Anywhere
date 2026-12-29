@@ -10,9 +10,11 @@
 import { mutates, query, service, stream, z, type RpcContext } from "meshcall";
 
 import { PLUGIN_HOST_SERVICE, PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
+import type { AgentStartResult } from "./agent-platform-service.js";
 import { serializeAapError } from "./aap-proxy.js";
 import type {
   AgentAuthCheckContext,
+  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateContext,
   AgentBeforeUpdateResult,
@@ -62,10 +64,13 @@ import {
   PluginPayloadOutputSchema,
   PluginRuntimeHealthOutputSchema,
   PluginRuntimeListOutputSchema,
+  type PluginStartAgentOutput,
   PluginStartAgentOutputSchema,
   PluginStartupTimeoutOutputSchema,
   PluginSummarySchema,
   PluginUpdateAgentRuntimeOutputSchema,
+  type PluginUpdateAgentRuntimeOutput,
+  type RuntimeSettingsResult,
   RuntimeSessionHintsPatchSchema,
   RuntimeSessionHintsSnapshotSchema,
   type CustomAgentLaunchSpec,
@@ -89,6 +94,7 @@ export interface PluginHostControlHandlers {
     fields?: Record<string, unknown>,
   ) => void;
   readonly onAgentExited?: (event: PluginAgentExitedEvent) => void;
+  readonly onManifestChange?: (manifest: AgentPluginManifest) => void;
   readonly getPluginKv?: (pluginId: string, key: string) => string | null;
   readonly setPluginKv?: (pluginId: string, key: string, value: string | null) => void;
 }
@@ -171,6 +177,17 @@ export class PluginHostControlService {
   }
 
   @mutates({
+    description: "Refresh one registered Agent after its local Cordis services change.",
+    idempotent: true,
+    input: { manifest: z.record(z.string(), z.unknown()) },
+    output: PluginHostOkOutputSchema,
+  })
+  async notify_agent_manifest(manifest: Record<string, unknown>, _ctx: RpcContext) {
+    this._handlers.onManifestChange?.(manifest as unknown as AgentPluginManifest);
+    return { ok: true };
+  }
+
+  @mutates({
     description: "Notify Connector Core that a live plugin agent runtime exited unexpectedly.",
     idempotent: true,
     input: {
@@ -233,7 +250,12 @@ export interface PluginRuntimeHandlers {
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
     },
+    expectedEpoch?: number | null,
   ) => Promise<AgentSignOutResult>;
+  readonly finishAgentOperation?: (
+    agentId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expectedEpoch: number | null,
+  ) => Promise<ActivationResult>;
   readonly checkAgentUpdate?: (
     agentId: string,
     ctx: AgentUpdateCheckContext,
@@ -256,12 +278,14 @@ export interface PluginRuntimeHandlers {
     sessionHints?: RuntimeSessionHintsSnapshot;
     customLaunch?: CustomAgentLaunchSpec;
     signal?: AbortSignal;
-  }) => Promise<{ agentId: string; protocolVersion: 1 | 2 | null; runtimeEpoch: number }>;
+  }) => Promise<AgentStartResult>;
   readonly updateAgentRuntime: (params: {
     agentId: string;
+    expectedEpoch?: number;
     settings?: Record<string, unknown>;
     hintsPatch?: RuntimeSessionHintsPatch;
-  }) => Promise<{ restartRequired: boolean }>;
+  }) => Promise<RuntimeSettingsResult>;
+  readonly canRestartAgent?: (agentId: string, runtimeEpoch: number) => Promise<boolean>;
   readonly stopAgent: (agentId: string, expectedEpoch?: number) => Promise<void>;
   readonly getAddonStatus: (
     agentId: string,
@@ -275,6 +299,7 @@ export interface PluginRuntimeHandlers {
     env: Record<string, string>,
     settings: Record<string, unknown>,
     signal?: AbortSignal,
+    expectedEpoch?: number | null,
   ) => Promise<PluginActionResult>;
   readonly readUsage: (
     agentId: string,
@@ -292,8 +317,11 @@ export interface PluginRuntimeHandlers {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string>,
-  ) => Promise<AgentConfigApplyResult>;
-  readonly restoreConfig: (agentId: string, env: Record<string, string>) => Promise<AgentConfigRestoreResult>;
+    expectedEpoch?: number | null,
+  ) => Promise<AgentConfigApplyResult & ActivationResult>;
+  readonly restoreConfig: (
+    agentId: string, env: Record<string, string>, expectedEpoch?: number | null,
+  ) => Promise<AgentConfigRestoreResult & ActivationResult>;
   readonly listMcp: (
     agentId: string,
     scope: McpScopeKind,
@@ -313,14 +341,16 @@ export interface PluginRuntimeHandlers {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
-  ) => Promise<{ ok: boolean; changed: number }>;
+    expectedEpoch?: number | null,
+  ) => Promise<{ ok: boolean; changed: number } & ActivationResult>;
   readonly removeMcp: (
     agentId: string,
     serverId: string,
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string>,
-  ) => Promise<{ ok: boolean }>;
+    expectedEpoch?: number | null,
+  ) => Promise<{ ok: boolean } & ActivationResult>;
   readonly aapUnary: (
     agentId: string,
     method: AapUnaryMethod,
@@ -539,6 +569,7 @@ export class PluginRuntimeService {
     description: "Run non-interactive sign-out for a plugin agent (CLI logout or live AAP logout).",
     input: {
       agent_id: z.string().min(1),
+      expected_epoch: z.number().int().positive().nullable().optional(),
       program: z.string().nullable().optional(),
       env: z.record(z.string(), z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
@@ -547,6 +578,7 @@ export class PluginRuntimeService {
   })
   async sign_out_agent(
     agent_id: string,
+    expected_epoch: number | null | undefined,
     program: string | null | undefined,
     env: Record<string, string> | undefined,
     settings: Record<string, unknown> | undefined,
@@ -561,11 +593,29 @@ export class PluginRuntimeService {
         ...(program !== undefined ? { program } : {}),
         ...(settings !== undefined ? { settings } : {}),
         signal: ctx.signal,
-      });
+      }, expected_epoch);
       return { payload: res };
     } catch (err) {
       serializeAapError(err);
     }
+  }
+
+  @mutates({
+    description: "Notify the plugin of a completed authentication, installation or update.",
+    input: {
+      agent_id: z.string().min(1),
+      operation: z.enum(["sign-in", "install", "update"]),
+      platform: PlatformSchema,
+      ok: z.boolean(),
+      expected_epoch: z.number().int().positive().nullable(),
+    },
+    output: PluginPayloadOutputSchema,
+  })
+  async finish_agent_operation(
+    agent_id: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expected_epoch: number | null,
+  ) {
+    return { payload: await this._handlers.finishAgentOperation?.(agent_id, operation, platform, ok, expected_epoch) ?? {} };
   }
 
   @query({
@@ -709,7 +759,7 @@ export class PluginRuntimeService {
     session_hints: RuntimeSessionHintsSnapshot | undefined,
     custom_launch: CustomAgentLaunchSpec | undefined,
     ctx: RpcContext,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
+  ): Promise<PluginStartAgentOutput> {
     const res = await this._handlers.startAgent({
       agentId: agent_id,
       title,
@@ -730,6 +780,7 @@ export class PluginRuntimeService {
       agent_id: res.agentId,
       protocol_version: res.protocolVersion,
       runtime_epoch: res.runtimeEpoch,
+      supports_restart_check: res.supportsRestartCheck === true,
     };
   }
 
@@ -740,6 +791,7 @@ export class PluginRuntimeService {
       agent_id: z.string().min(1),
       settings: z.record(z.string(), z.unknown()).optional(),
       hints_patch: RuntimeSessionHintsPatchSchema.optional(),
+      expected_epoch: z.number().int().positive().optional(),
     },
     output: PluginUpdateAgentRuntimeOutputSchema,
   })
@@ -747,14 +799,29 @@ export class PluginRuntimeService {
     agent_id: string,
     settings: Record<string, unknown> | undefined,
     hints_patch: RuntimeSessionHintsPatch | undefined,
+    expected_epoch: number | undefined,
     _ctx: RpcContext,
-  ): Promise<{ restart_required: boolean }> {
+  ): Promise<PluginUpdateAgentRuntimeOutput> {
     const res = await this._handlers.updateAgentRuntime({
       agentId: agent_id,
       ...(settings !== undefined ? { settings } : {}),
       ...(hints_patch !== undefined ? { hintsPatch: hints_patch } : {}),
+      ...(expected_epoch !== undefined ? { expectedEpoch: expected_epoch } : {}),
     });
-    return { restart_required: res.restartRequired };
+    return {
+      restart_required: res.restartRequired,
+      ...(res.activation ? { activation: res.activation } : {}),
+      ...(res.activationByKey ? { activation_by_key: res.activationByKey } : {}),
+    };
+  }
+
+  @query({
+    description: "Check whether the current plugin handle confirms an automatic restart is safe.",
+    input: { agent_id: z.string().min(1), runtime_epoch: z.number().int().positive() },
+    output: z.object({ safe: z.boolean() }).meta({ id: "PluginCanRestartOutput" }),
+  })
+  async can_restart_agent(agent_id: string, runtime_epoch: number, _ctx: RpcContext): Promise<{ safe: boolean }> {
+    return { safe: await this._handlers.canRestartAgent?.(agent_id, runtime_epoch) === true };
   }
 
   @mutates({
@@ -801,6 +868,7 @@ export class PluginRuntimeService {
       input: z.record(z.string(), z.unknown()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       settings: z.record(z.string(), z.unknown()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -810,6 +878,7 @@ export class PluginRuntimeService {
     input: Record<string, unknown> | undefined,
     env: Record<string, string> | undefined,
     settings: Record<string, unknown> | undefined,
+    expected_epoch: number | null | undefined,
     ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     const res = await this._handlers.invokeAction(
@@ -819,6 +888,7 @@ export class PluginRuntimeService {
       env ?? {},
       settings ?? {},
       ctx.signal,
+      expected_epoch,
     );
     return { payload: res };
   }
@@ -890,6 +960,7 @@ export class PluginRuntimeService {
       agent_id: z.string().min(1),
       input: z.record(z.string(), z.unknown()),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -897,6 +968,7 @@ export class PluginRuntimeService {
     agent_id: string,
     input: Record<string, unknown>,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     return {
@@ -904,6 +976,7 @@ export class PluginRuntimeService {
         agent_id,
         input as unknown as AgentConfigApplyInput,
         env ?? {},
+        expected_epoch,
       ),
     };
   }
@@ -914,15 +987,17 @@ export class PluginRuntimeService {
     input: {
       agent_id: z.string().min(1),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
   async restore_config(
     agent_id: string,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
-    return { payload: await this._handlers.restoreConfig(agent_id, env ?? {}) };
+    return { payload: await this._handlers.restoreConfig(agent_id, env ?? {}, expected_epoch) };
   }
 
   @query({
@@ -984,6 +1059,7 @@ export class PluginRuntimeService {
       scope: McpScopeSchema,
       cwd: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -993,6 +1069,7 @@ export class PluginRuntimeService {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
     return {
@@ -1002,6 +1079,7 @@ export class PluginRuntimeService {
         scope,
         cwd,
         env ?? {},
+        expected_epoch,
       ),
     };
   }
@@ -1015,6 +1093,7 @@ export class PluginRuntimeService {
       scope: McpScopeSchema,
       cwd: z.string().optional(),
       env: z.record(z.string(), z.string()).optional(),
+      expected_epoch: z.number().int().positive().nullable().optional(),
     },
     output: PluginPayloadOutputSchema,
   })
@@ -1024,9 +1103,10 @@ export class PluginRuntimeService {
     scope: McpScopeKind,
     cwd: string | undefined,
     env: Record<string, string> | undefined,
+    expected_epoch: number | null | undefined,
     _ctx: RpcContext,
   ): Promise<{ payload: unknown }> {
-    return { payload: await this._handlers.removeMcp(agent_id, server_id, scope, cwd, env ?? {}) };
+    return { payload: await this._handlers.removeMcp(agent_id, server_id, scope, cwd, env ?? {}, expected_epoch) };
   }
 
   @mutates({

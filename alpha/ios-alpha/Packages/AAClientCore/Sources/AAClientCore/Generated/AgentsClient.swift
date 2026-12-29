@@ -367,9 +367,10 @@ public struct PluginSettingField: Codable, Sendable, Hashable {
     public var options: [PluginSettingOption]?
     public var confirmPrompt: LocalizedString?
     public var restartRequired: Bool?
+    public var activation: String?
     public var platforms: [String]?
 
-    public init(key: String, type: String, label: LocalizedString, description: LocalizedString? = nil, defaultValue: JSONValue? = nil, options: [PluginSettingOption]? = nil, confirmPrompt: LocalizedString? = nil, restartRequired: Bool? = nil, platforms: [String]? = nil) {
+    public init(key: String, type: String, label: LocalizedString, description: LocalizedString? = nil, defaultValue: JSONValue? = nil, options: [PluginSettingOption]? = nil, confirmPrompt: LocalizedString? = nil, restartRequired: Bool? = nil, activation: String? = nil, platforms: [String]? = nil) {
         self.key = key
         self.type = type
         self.label = label
@@ -378,6 +379,7 @@ public struct PluginSettingField: Codable, Sendable, Hashable {
         self.options = options
         self.confirmPrompt = confirmPrompt
         self.restartRequired = restartRequired
+        self.activation = activation
         self.platforms = platforms
     }
 }
@@ -391,6 +393,27 @@ public struct PluginSettingOption: Codable, Sendable, Hashable {
     public init(value: String, label: LocalizedString) {
         self.value = value
         self.label = label
+    }
+}
+
+public struct PluginSettingStatus: Codable, Sendable, Hashable {
+    public var saved: Bool
+    public var status: String
+    public var effectiveValue: JSONValue?
+    public var retryable: Bool?
+
+    public init(saved: Bool, status: String, effectiveValue: JSONValue? = nil, retryable: Bool? = nil) {
+        self.saved = saved
+        self.status = status
+        self.effectiveValue = effectiveValue
+        self.retryable = retryable
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case saved
+        case status
+        case effectiveValue = "effective_value"
+        case retryable
     }
 }
 
@@ -458,12 +481,13 @@ public struct AgentSettings: Codable, Sendable, Hashable {
     public var proxy: ProxySettings?
     public var settingsSchema: [PluginSettingField]?
     public var settingsValues: [String: JSONValue]?
+    public var settingsStatus: [String: PluginSettingStatus]?
     public var configuredSecretKeys: [String]?
     public var actions: [PluginActionDescriptor]?
     public var addonStatus: PluginAddonStatus?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, settingsStatus: [String: PluginSettingStatus]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -483,6 +507,7 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         self.proxy = proxy
         self.settingsSchema = settingsSchema
         self.settingsValues = settingsValues
+        self.settingsStatus = settingsStatus
         self.configuredSecretKeys = configuredSecretKeys
         self.actions = actions
         self.addonStatus = addonStatus
@@ -509,6 +534,7 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         case proxy
         case settingsSchema = "settings_schema"
         case settingsValues = "settings_values"
+        case settingsStatus = "settings_status"
         case configuredSecretKeys = "configured_secret_keys"
         case actions
         case addonStatus = "addon_status"
@@ -536,6 +562,7 @@ public struct AgentSettings: Codable, Sendable, Hashable {
         try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encodeIfPresent(settingsSchema, forKey: .settingsSchema)
         try container.encodeIfPresent(settingsValues, forKey: .settingsValues)
+        try container.encodeIfPresent(settingsStatus, forKey: .settingsStatus)
         try container.encodeIfPresent(configuredSecretKeys, forKey: .configuredSecretKeys)
         try container.encodeIfPresent(actions, forKey: .actions)
         try container.encodeIfPresent(addonStatus, forKey: .addonStatus)
@@ -635,12 +662,13 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
     public var proxy: ProxySettings?
     public var settingsSchema: [PluginSettingField]?
     public var settingsValues: [String: JSONValue]?
+    public var settingsStatus: [String: PluginSettingStatus]?
     public var configuredSecretKeys: [String]?
     public var actions: [PluginActionDescriptor]?
     public var addonStatus: PluginAddonStatus?
     public var updatedAt: String?
 
-    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
+    public init(agentID: String, kind: String, name: String, `protocol`: String, enabled: Bool, command: String? = nil, args: [String]? = nil, supportsArgs: Bool, baseArgs: [String], envKeys: [String], scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, agyTransport: String? = nil, codexDesktopBridge: Bool? = nil, autoTitle: Bool? = nil, proxy: ProxySettings? = nil, settingsSchema: [PluginSettingField]? = nil, settingsValues: [String: JSONValue]? = nil, settingsStatus: [String: PluginSettingStatus]? = nil, configuredSecretKeys: [String]? = nil, actions: [PluginActionDescriptor]? = nil, addonStatus: PluginAddonStatus? = nil, updatedAt: String? = nil) {
         self.agentID = agentID
         self.kind = kind
         self.name = name
@@ -660,6 +688,7 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         self.proxy = proxy
         self.settingsSchema = settingsSchema
         self.settingsValues = settingsValues
+        self.settingsStatus = settingsStatus
         self.configuredSecretKeys = configuredSecretKeys
         self.actions = actions
         self.addonStatus = addonStatus
@@ -686,6 +715,7 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         case proxy
         case settingsSchema = "settings_schema"
         case settingsValues = "settings_values"
+        case settingsStatus = "settings_status"
         case configuredSecretKeys = "configured_secret_keys"
         case actions
         case addonStatus = "addon_status"
@@ -713,6 +743,7 @@ public struct AgentSettingsResultAgentSettings: Codable, Sendable, Hashable {
         try container.encodeIfPresent(proxy, forKey: .proxy)
         try container.encodeIfPresent(settingsSchema, forKey: .settingsSchema)
         try container.encodeIfPresent(settingsValues, forKey: .settingsValues)
+        try container.encodeIfPresent(settingsStatus, forKey: .settingsStatus)
         try container.encodeIfPresent(configuredSecretKeys, forKey: .configuredSecretKeys)
         try container.encodeIfPresent(actions, forKey: .actions)
         try container.encodeIfPresent(addonStatus, forKey: .addonStatus)

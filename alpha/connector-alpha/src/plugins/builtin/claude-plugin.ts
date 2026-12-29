@@ -2,7 +2,7 @@
  * Pre-installed built-in Cordis plugin for Claude Code (`builtin-claude`).
  */
 
-import type { Context } from "cordis";
+import { Context, Service } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
 
@@ -10,6 +10,7 @@ import {
   defineAgentPlugin,
   PLUGIN_SDK_API_VERSION,
   type AgentPluginDefinition,
+  type AgentUsageFacet,
   type PluginPackageManifest,
 } from "../../plugin-sdk/index.js";
 import type { BuiltinPluginPackage } from "../../plugin-host/plugin-loader.js";
@@ -20,12 +21,34 @@ import {
   probeAgentVersion,
 } from "../../runtime/agents/agent-catalog.js";
 import { resolveClaudeExecutableForSpec } from "../../runtime/agents/drivers/registry.js";
+import { createRestartCheck } from "../../runtime/agents/drivers/restart-check.js";
 import { managedToolsCatalogFolders } from "../../runtime/agents/managed-npm.js";
 import { readSubscriptionUsage } from "../../runtime/agents/subscription-usage.js";
-import type { ConfigUtilsPluginService } from "../support/config-utils-plugin.js";
-import type { UpdateUtilsPluginService } from "../support/update-utils-plugin.js";
 import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 import { BUILTIN_AGENT_ALIASES } from "./static-skill-targets.js";
+
+class ClaudeUsage extends Service implements AgentUsageFacet {
+  constructor(ctx: Context) { super(ctx, "usage"); }
+
+  async readUsage({ env }: { env: NodeJS.ProcessEnv }) {
+    const claudeDir = env.CLAUDE_CONFIG_DIR?.trim();
+    const res = await readSubscriptionUsage("claude", {
+      ...(claudeDir ? { claudeDir } : {}),
+      env,
+    });
+    return {
+      available: res.status === "ok",
+      plan: res.plan ?? null,
+      summary: res.error ?? null,
+      windows: res.windows.map((w) => ({
+        label: w.name,
+        usedPercent: w.usedPercent,
+        resetsAt: w.resetsAt ?? null,
+      })),
+      raw: res as unknown as Record<string, unknown>,
+    };
+  }
+}
 
 export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
   const catalogEntry = AGENT_CATALOG.find((a) => a.id === "claude")!;
@@ -42,13 +65,25 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
 
   const plugin = defineAgentPlugin<void>(
     "builtin-claude",
-    (ctx: Context): AgentPluginDefinition => {
-      const configFs = (ctx as Context & { configFs: ConfigUtilsPluginService }).configFs;
-      const updateUtils = (ctx as Context & { updateUtils: UpdateUtilsPluginService }).updateUtils;
-      const configDriver = configFs.createConfigFacet("claude");
-      const ops = updateUtils.createOpsFacet(catalogEntry);
-      const auth = updateUtils.createAuthFacet(catalogEntry);
-
+    async (ctx): Promise<AgentPluginDefinition> => {
+      await ctx.use(ClaudeUsage);
+      const config = ctx.use({
+        inject: ["configFs"],
+        apply(local: Context) {
+          const driver = local.configFs.createConfigFacet("claude");
+          if (driver) local.provide("configDriver", driver);
+        },
+      });
+      const updates = ctx.use({
+        inject: ["updateUtils"],
+        apply(local: Context) {
+          local.provide("ops", local.updateUtils.createOpsFacet(catalogEntry));
+          local.provide("auth", local.updateUtils.createAuthFacet(catalogEntry));
+        },
+      });
+      // Wait for available services before projecting the first catalog. Others stay pending.
+      if (ctx.get("configFs")) await config;
+      if (ctx.get("updateUtils")) await updates;
       return {
         manifest: {
           id: "claude",
@@ -77,12 +112,6 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           },
           capabilities: {
             supportsArgs: false,
-            supportsLogin: Boolean(catalogEntry.login?.length),
-            supportsLogout: Boolean(catalogEntry.logout?.length),
-            supportsInstall: catalogEntry.install.length > 0,
-            supportsUpdate: updateUtils.supportsUpdateCheck("claude"),
-            supportsConfig: Boolean(configDriver),
-            supportsUsage: true,
           },
         },
         async probe(probeCtx) {
@@ -138,37 +167,14 @@ export function createBuiltinClaudePlugin(): BuiltinPluginPackage {
           }
           return {
             handler: adapter,
+            canRestart: createRestartCheck(adapter.engine),
             protocolVersion: null,
             close: () => adapter.close(),
             onExit: () => () => undefined,
           };
         },
-        ops,
-        auth,
-        ...(configDriver ? { configDriver } : {}),
-        usage: {
-          async readUsage({ env }) {
-            const claudeDir = env.CLAUDE_CONFIG_DIR?.trim();
-            const res = await readSubscriptionUsage("claude", {
-              ...(claudeDir ? { claudeDir } : {}),
-              env,
-            });
-            return {
-              available: res.status === "ok",
-              plan: res.plan ?? null,
-              summary: res.error ?? null,
-              windows: res.windows.map((w) => ({
-                label: w.name,
-                usedPercent: w.usedPercent,
-                resetsAt: w.resetsAt ?? null,
-              })),
-              raw: res as unknown as Record<string, unknown>,
-            };
-          },
-        },
       };
     },
-    ["configFs", "updateUtils"],
   );
 
   return { manifest, icon: mark, plugin };

@@ -61,6 +61,9 @@ test(
 
     // Every pre-installed agent exposes a validated monochrome AgentMark + 12-hex iconHash
     const catalog = await client.listCatalog();
+    const claude = catalog.find(m => m.id === "claude")!;
+    assert.ok(claude.capabilities?.supportsConfig && claude.capabilities?.supportsUsage);
+    assert.ok(claude.installMethods?.length && claude.loginArgs?.length);
     for (const agentId of EXPECTED_WAVE_P2_AGENTS) {
       const manifest = catalog.find((m) => m.id === agentId);
       assert.ok(manifest, `expected catalog manifest for ${agentId}`);

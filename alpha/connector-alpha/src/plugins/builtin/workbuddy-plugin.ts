@@ -119,6 +119,7 @@ export function createBuiltinWorkBuddyPlugin(): BuiltinPluginPackage {
           }
           return {
             handler: adapter,
+            canRestart: adapter.canRestart,
             protocolVersion: null,
             close: () => adapter.close(),
             onExit: exit.onExit,

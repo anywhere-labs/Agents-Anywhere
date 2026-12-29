@@ -150,16 +150,28 @@ export class AgentsPluginsController {
     input: Record<string, unknown> | undefined,
     signal?: AbortSignal,
   ) {
+    return this.hub.withAgentWrite(agentId, () => this.runAction(agentId, actionId, input, signal));
+  }
+
+  private async runAction(agentId: string, actionId: string, input?: Record<string, unknown>, signal?: AbortSignal) {
     try {
       const bridge = this.getBridge();
+      const expectedEpoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
       const env = await this.hubAccess.resolveAgentRuntimeEnv(agentId);
       const settings = this.hubAccess.effectivePluginSettings(agentId);
       const res = await bridge.invokeAction(agentId, actionId, {
+        expectedEpoch,
         ...(input ? { input } : {}),
         env,
         settings,
         ...(signal ? { signal } : {}),
       });
+      // Actions have no restart_if_running permission. Surface the pending change without stopping work.
+      if (res.ok && res.restartRequired) {
+        await this.hub.onAgentSettingsChanged(agentId, {
+          change: { keys: ["action:" + actionId], activation: "restart" },
+        });
+      }
       const wireStatus = toWireAddonStatus(res.status);
       return {
         ok: Boolean(res.ok),

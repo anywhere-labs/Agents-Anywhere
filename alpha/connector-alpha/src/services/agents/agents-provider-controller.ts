@@ -8,6 +8,8 @@
 
 import { MeshCallError, type z } from "meshcall";
 
+import { activationOf } from "../../runtime/agents/hub/hub-activation.js";
+import type { ActivationResult } from "../../plugin-sdk/index.js";
 import type { PluginRuntimeBridge } from "../../plugin-host/bridge.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import type { AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../../storage/state-db.js";
@@ -346,11 +348,18 @@ export class AgentsProviderController {
   }
 
   async switchProvider(agentId: string, providerId: string | null, restartIfRunning?: boolean) {
+    return this.hub.withAgentWrite(agentId, () => this.selectProvider(agentId, providerId, restartIfRunning === true));
+  }
+
+  private async selectProvider(agentId: string, providerId: string | null, restartIfRunning: boolean) {
     const caps = this.requireProviderSupport(agentId);
     try {
-      const switched = this.agentConfig
-        ? this.agentConfig.legacySwitchProvider(agentId, providerId)
-        : this.ccSwitch!.switch(caps.ccApp!, providerId);
+      const change = this.agentConfig
+        ? providerId === null
+          ? await this.restoreNative(agentId)
+          : await this.applyNative(agentId, this.agentConfig.providerApplyInput(agentId, providerId))
+        : undefined;
+      if (!this.agentConfig) this.ccSwitch!.switch(caps.ccApp!, providerId);
       const custom = this.hubAccess.manifestOf(agentId) === undefined ? this.stateDb.getCustomAgent(agentId) : null;
       if (custom && custom.providerId !== null) {
         this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
@@ -360,15 +369,8 @@ export class AgentsProviderController {
           this.stateDb.upsertAgentConfig(agentId, { providerId: null });
         }
       }
-      this.stateDb.deleteLastSessionConfig(agentId);
-      this.invalidateUsage(agentId);
-      this.cacheDb.invalidateAgentCaps(agentId);
-      const outcome = await this.hub.onAgentSettingsChanged(agentId, {
-        restartIfRunning: restartIfRunning === true,
-        force: true,
-      });
-      this.hub.notifyAgentChanged(agentId);
-      return { agent_id: agentId, provider_id: switched.providerId, ...outcome };
+      const outcome = await this.notifyNativeConfigChanged(agentId, restartIfRunning, change ?? {});
+      return { agent_id: agentId, provider_id: providerId, ...outcome };
     } catch (err) {
       throw toMeshError(err);
     }
@@ -389,6 +391,10 @@ export class AgentsProviderController {
     applied_hash?: string | undefined;
     applied_summary?: z.infer<typeof AppliedBindingSummarySchema> | undefined;
   }) {
+    return this.hub.withAgentWrite(input.agent_id, () => this.persistProvider(input));
+  }
+
+  private async persistProvider(input: Parameters<AgentsProviderController["saveProvider"]>[0]) {
     const {
       agent_id,
       provider_id,
@@ -416,7 +422,7 @@ export class AgentsProviderController {
         ...(model_specs !== undefined ? { modelSpecs: model_specs } : {}),
       };
       const saved = this.agentConfig
-        ? this.agentConfig.legacySaveProvider(agent_id, saveInput, provider_id)
+        ? this.agentConfig.saveProviderRecord(agent_id, saveInput, provider_id)
         : this.ccSwitch!.save(caps.ccApp!, saveInput, provider_id);
       let binding: ProviderBindingRecord | null = null;
       if (source_provider_id && applied_hash && applied_summary) {
@@ -433,11 +439,10 @@ export class AgentsProviderController {
         this.stateDb.deleteProviderBinding(agent_id, saved.id);
       }
       if (provider_id && saved.current) {
-        this.stateDb.deleteLastSessionConfig(agent_id);
-        this.invalidateUsage(agent_id);
-        this.cacheDb.invalidateAgentCaps(agent_id);
-        await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: true, force: true });
-        this.hub.notifyAgentChanged(agent_id);
+        const change = this.agentConfig
+          ? await this.applyNative(agent_id, this.agentConfig.providerApplyInput(agent_id, saved.id))
+          : {};
+        await this.notifyNativeConfigChanged(agent_id, true, change);
       }
       return this.providerInfo(saved, binding, caps.defaultFormat);
     } catch (err) {
@@ -476,15 +481,20 @@ export class AgentsProviderController {
   private async notifyNativeConfigChanged(
     agentId: string,
     restartIfRunning: boolean,
+    result: ActivationResult & { applied?: boolean; restored?: boolean },
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
+    const activation = activationOf(result, result.applied === false || result.restored === false ? "unchanged" : "restart");
     const known = this.hubAccess.knownAgentIds().includes(agentId);
     if (!known) return { restart_required: false, restarted: false };
+    if (activation === "unchanged") {
+      return { restart_required: this.hub.runtimeInfo(agentId).restart_required, restarted: false };
+    }
     this.stateDb.deleteLastSessionConfig(agentId);
     this.invalidateUsage(agentId);
     this.cacheDb.invalidateAgentCaps(agentId);
     const outcome = await this.hub.onAgentSettingsChanged(agentId, {
       restartIfRunning,
-      force: true,
+      change: { keys: ["model"], activation },
     });
     this.hub.notifyAgentChanged(agentId);
     return outcome;
@@ -505,7 +515,6 @@ export class AgentsProviderController {
   }
 
   async listAgentConfigs(agentIds?: string[]) {
-    this.requireAgentConfigEngine();
     const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
     const installedById = new Map(scan.map((entry) => [entry.agent_id, entry.installed]));
     const targetIds =
@@ -528,7 +537,6 @@ export class AgentsProviderController {
   }
 
   async inspectAgentConfig(agentId: string) {
-    this.requireAgentConfigEngine();
     try {
       const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
       const scanEntry = scan.find((e) => e.agent_id === agentId);
@@ -578,7 +586,6 @@ export class AgentsProviderController {
   }
 
   async diffAgentConfig(agentId: string, applyInput: AgentConfigApplyInput) {
-    this.requireAgentConfigEngine();
     try {
       if (this.canRouteThroughPluginConfig(agentId)) {
         const bridge = this.getBridge();
@@ -591,47 +598,62 @@ export class AgentsProviderController {
     }
   }
 
+  private async applyNative(agentId: string, input: AgentConfigApplyInput) {
+    if (!this.canRouteThroughPluginConfig(agentId)) return this.requireAgentConfigEngine().apply(agentId, input);
+    const bridge = this.getBridge();
+    const epoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
+    await bridge.ready;
+    return bridge.applyConfig(agentId, input, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)), epoch);
+  }
+
+  private async restoreNative(agentId: string) {
+    if (!this.canRouteThroughPluginConfig(agentId)) return this.requireAgentConfigEngine().restore(agentId);
+    const bridge = this.getBridge();
+    const epoch = this.hub.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
+    await bridge.ready;
+    return bridge.restoreConfig(agentId, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)), epoch);
+  }
+
   async applyAgentConfig(
     agentId: string,
     applyInput: AgentConfigApplyInput,
     restartIfRunning?: boolean,
   ) {
-    this.requireAgentConfigEngine();
-    try {
-      const applied = this.canRouteThroughPluginConfig(agentId)
-        ? await (async () => {
-            const bridge = this.getBridge();
-            await bridge.ready;
-            return bridge.applyConfig(agentId, applyInput, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)));
-          })()
-        : this.requireAgentConfigEngine().apply(agentId, applyInput);
-      const outcome = await this.notifyNativeConfigChanged(applied.agent_id, restartIfRunning !== false);
-      return { ...applied, ...outcome };
-    } catch (err) {
-      throw toMeshError(err);
-    }
+    return this.hub.withAgentWrite(agentId, async () => {
+      try {
+        const applied = await this.applyNative(agentId, applyInput);
+        const outcome = await this.notifyNativeConfigChanged(agentId, restartIfRunning !== false, applied);
+        return { ...applied, ...outcome };
+      } catch (err) {
+        throw toMeshError(err);
+      }
+    });
+  }
+
+  private restoreOne(agentId: string, restartIfRunning: boolean) {
+    return this.hub.withAgentWrite(agentId, async () => {
+      const restored = await this.restoreNative(agentId);
+      const outcome = await this.notifyNativeConfigChanged(agentId, restartIfRunning, restored);
+      return { ...restored, ...outcome };
+    });
   }
 
   async restoreAgentConfig(agentId: string, restartIfRunning?: boolean) {
-    const engine = this.requireAgentConfigEngine();
     try {
       if (agentId.trim().toLowerCase() === "all") {
         const pluginTargets = this.hub
           .listManifests()
           .filter((m) => m.capabilities?.supportsConfig)
           .map((m) => m.id);
-        const bridge = this.getBridge();
-        await bridge.ready;
         const enriched = [];
         let anyRestartRequired = false;
         let anyRestarted = false;
         for (const id of pluginTargets) {
-          const item = await bridge.restoreConfig(id, envToRecord(this.hubAccess.effectiveAgentEnv(id)));
+          const item = await this.restoreOne(id, restartIfRunning !== false);
           if (!item.restored && !item.had_backup) continue;
-          const outcome = await this.notifyNativeConfigChanged(item.agent_id, restartIfRunning !== false);
-          if (outcome.restart_required) anyRestartRequired = true;
-          if (outcome.restarted) anyRestarted = true;
-          enriched.push({ ...item, ...outcome });
+          if (item.restart_required) anyRestartRequired = true;
+          if (item.restarted) anyRestarted = true;
+          enriched.push(item);
         }
         return {
           agent_id: "all",
@@ -644,15 +666,7 @@ export class AgentsProviderController {
           restarted: anyRestarted,
         };
       }
-      const res = this.canRouteThroughPluginConfig(agentId)
-        ? await (async () => {
-            const bridge = this.getBridge();
-            await bridge.ready;
-            return bridge.restoreConfig(agentId, envToRecord(this.hubAccess.effectiveAgentEnv(agentId)));
-          })()
-        : engine.restore(agentId);
-      const outcome = await this.notifyNativeConfigChanged(res.agent_id, restartIfRunning !== false);
-      return { ...res, ...outcome };
+      return await this.restoreOne(agentId, restartIfRunning !== false);
     } catch (err) {
       throw toMeshError(err);
     }

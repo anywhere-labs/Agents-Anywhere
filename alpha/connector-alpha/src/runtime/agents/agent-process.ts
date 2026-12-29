@@ -143,6 +143,16 @@ export class AgentProcess {
     this.sharedSupervisor = options.supervisor;
   }
 
+  get supportsRestartCheck(): boolean {
+    return typeof this.activeInstance?.handle?.canRestart === "function";
+  }
+
+  async canRestart(): Promise<boolean> {
+    const handle = this.activeInstance?.handle;
+    if (this.status !== "running" || !handle?.canRestart) return false;
+    return await handle.canRestart() === true && handle === this.activeInstance?.handle;
+  }
+
   get handler(): AapHandler | null {
     return this.status === "running" && this.activeInstance?.handle
       ? this.activeInstance.handle.handler
@@ -419,9 +429,9 @@ export class AgentProcess {
     this.setStatus("error");
   }
 
-  markRestartRequired(): void {
-    if (this.restartRequired) return;
-    this.restartRequired = true;
+  setRestartRequired(required: boolean): void {
+    if (this.restartRequired === required) return;
+    this.restartRequired = required;
     for (const l of [...this.listeners]) l(this, this.status);
   }
 

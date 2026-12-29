@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 切换模型、更改设置或退出登录时，如果无法确认任务已结束，Agent 会等待手动重启。使用 DSH 或部分旧插件时，请在任务结束后重启 Agent。需要先停止 Agent 的更新也会暂停，请在任务结束后重试。（[#1466](https://github.com/anywhere-labs/Agents-Anywhere/pull/1466)）
 - 手机端直接连接 Tokens Anywhere（设备授权码登录）需要 Server v3 执行 `v3_16` 数据库迁移（仅在 Tokens 连接表新增可空列，不改写已有数据，兼容旧版客户端与已有连接）。（[#1319](https://github.com/anywhere-labs/Agents-Anywhere/pull/1319)）
 
 ### Codex 与 Claude
@@ -14,6 +15,7 @@
 
 ### Web 与 Desktop 界面
 
+- 修复将 Agent 设置改回原值后仍提示重启、设置未能生效或退出登录失败时仍显示成功的问题。（[#1466](https://github.com/anywhere-labs/Agents-Anywhere/pull/1466)）
 - 修复刷新列表时新建的对话或较早的对话可能消失、已删除的对话重新出现、运行中的对话显示为空闲的问题。（[#1464](https://github.com/anywhere-labs/Agents-Anywhere/pull/1464)）
 - 大幅提升桌面端与网页端冷启动、侧边栏动画及多设备场景下的界面流畅度：合并启动期会话更新并避免重复写入本机离线缓存，改为按设备独立启停监听（单台设备离线或切换连接线路不再打断其他设备），减少侧边栏与右侧详情栏不必要的整树重绘。（[#1365](https://github.com/anywhere-labs/Agents-Anywhere/pull/1365)、[#1366](https://github.com/anywhere-labs/Agents-Anywhere/pull/1366)、[#1368](https://github.com/anywhere-labs/Agents-Anywhere/pull/1368)、[#1402](https://github.com/anywhere-labs/Agents-Anywhere/pull/1402)）
 - 下线旧版实验性内置「Orches 聊天助手」界面，多 Agent 编排统一通过 `orches` 命令行、MCP 与官方 Agent Skill 完成，同时完整保留「模型网关」、Tokens Anywhere 账号连接与云端同步密码能力。（[#1367](https://github.com/anywhere-labs/Agents-Anywhere/pull/1367)）

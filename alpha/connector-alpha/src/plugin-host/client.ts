@@ -9,6 +9,7 @@ import type { Mesh } from "meshcall";
 import { PLUGIN_RUNTIME_SERVICE } from "../host/local-router-host.js";
 import { deserializeAapError } from "./aap-proxy.js";
 import type {
+  ActivationResult,
   AgentAuthCheckResult,
   AgentBeforeUpdateResult,
   AgentLaunchMode,
@@ -45,10 +46,23 @@ import {
 import type {
   CustomAgentLaunchSpec,
   PluginRuntimeHealthOutput,
+  PluginStartAgentOutput,
+  PluginUpdateAgentRuntimeOutput,
   PluginSummary,
 } from "./schemas.js";
 
 export class PluginRuntimeClient {
+  private readonly manifestListeners = new Set<(manifest: AgentPluginManifest) => void>();
+
+  onManifestChange(listener: (manifest: AgentPluginManifest) => void) {
+    this.manifestListeners.add(listener);
+    return () => { this.manifestListeners.delete(listener); };
+  }
+
+  notifyManifestChange(manifest: AgentPluginManifest) {
+    for (const listener of this.manifestListeners) listener(manifest);
+  }
+
   private readonly _getMesh: () => Mesh;
   private readonly _instanceId: string;
 
@@ -238,6 +252,7 @@ export class PluginRuntimeClient {
   async signOutAgent(
     agentId: string,
     opts: {
+      expectedEpoch?: number | null;
       program?: string | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
@@ -250,6 +265,7 @@ export class PluginRuntimeClient {
         "sign_out_agent",
         {
           agent_id: agentId,
+          expected_epoch: opts.expectedEpoch,
           ...(opts.program !== undefined ? { program: opts.program } : {}),
           ...(opts.env !== undefined ? { env: opts.env } : {}),
           ...(opts.settings !== undefined ? { settings: opts.settings } : {}),
@@ -261,6 +277,16 @@ export class PluginRuntimeClient {
     } catch (err) {
       deserializeAapError(err);
     }
+  }
+
+  async finishAgentOperation(
+    agentId: string, operation: "sign-in" | "install" | "update",
+    platform: AgentPlatform, ok: boolean, expectedEpoch: number | null,
+  ): Promise<ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: ActivationResult }>(
+      "finish_agent_operation", { agent_id: agentId, operation, platform, ok, expected_epoch: expectedEpoch }, 20_000,
+    );
+    return res.payload;
   }
 
   async checkAgentUpdate(
@@ -341,10 +367,10 @@ export class PluginRuntimeClient {
       signal?: AbortSignal;
     },
     timeoutMs: number | null = null,
-  ): Promise<{ agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }> {
+  ): Promise<PluginStartAgentOutput> {
     return this._call<
       Record<string, unknown>,
-      { agent_id: string; protocol_version: 1 | 2 | null; runtime_epoch: number }
+      PluginStartAgentOutput
     >(
       "start_agent",
       {
@@ -370,20 +396,29 @@ export class PluginRuntimeClient {
   async updateAgentRuntime(
     params: {
       agentId: string;
+      expectedEpoch?: number;
       settings?: Record<string, unknown>;
       hintsPatch?: RuntimeSessionHintsPatch;
     },
     timeoutMs = 15_000,
-  ): Promise<{ restart_required: boolean }> {
-    return this._call<Record<string, unknown>, { restart_required: boolean }>(
+  ): Promise<PluginUpdateAgentRuntimeOutput> {
+    return this._call<Record<string, unknown>, PluginUpdateAgentRuntimeOutput>(
       "update_agent_runtime",
       {
         agent_id: params.agentId,
         ...(params.settings !== undefined ? { settings: params.settings } : {}),
+        ...(params.expectedEpoch !== undefined ? { expected_epoch: params.expectedEpoch } : {}),
         ...(params.hintsPatch !== undefined ? { hints_patch: params.hintsPatch } : {}),
       },
       timeoutMs,
     );
+  }
+
+  async canRestartAgent(agentId: string, runtimeEpoch: number): Promise<boolean> {
+    const result = await this._call<Record<string, unknown>, { safe: boolean }>(
+      "can_restart_agent", { agent_id: agentId, runtime_epoch: runtimeEpoch }, 3000,
+    );
+    return result.safe;
   }
 
   async stopAgent(
@@ -421,6 +456,7 @@ export class PluginRuntimeClient {
     actionId: string,
     opts: {
       input?: Record<string, unknown>;
+      expectedEpoch?: number | null;
       env?: Record<string, string>;
       settings?: Record<string, unknown>;
       signal?: AbortSignal;
@@ -432,6 +468,7 @@ export class PluginRuntimeClient {
       {
         agent_id: agentId,
         action_id: actionId,
+        ...(opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : {}),
         ...(opts.input ? { input: opts.input } : {}),
         ...(opts.env ? { env: opts.env } : {}),
         ...(opts.settings ? { settings: opts.settings } : {}),
@@ -484,18 +521,21 @@ export class PluginRuntimeClient {
     agentId: string,
     input: AgentConfigApplyInput,
     env: Record<string, string> = {},
-  ): Promise<AgentConfigApplyResult> {
-    const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult }>(
+    expectedEpoch?: number | null,
+  ): Promise<AgentConfigApplyResult & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigApplyResult & ActivationResult }>(
       "apply_config",
-      { agent_id: agentId, input: input as unknown as Record<string, unknown>, env },
+      { agent_id: agentId, input, env, expected_epoch: expectedEpoch },
     );
     return res.payload;
   }
 
-  async restoreConfig(agentId: string, env: Record<string, string> = {}): Promise<AgentConfigRestoreResult> {
-    const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult }>(
+  async restoreConfig(
+    agentId: string, env: Record<string, string> = {}, expectedEpoch?: number | null,
+  ): Promise<AgentConfigRestoreResult & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: AgentConfigRestoreResult & ActivationResult }>(
       "restore_config",
-      { agent_id: agentId, env },
+      { agent_id: agentId, env, expected_epoch: expectedEpoch },
     );
     return res.payload;
   }
@@ -541,15 +581,16 @@ export class PluginRuntimeClient {
     agentId: string,
     servers: readonly McpServerConfigEntry[],
     scope: McpScopeKind,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
-  ): Promise<{ ok: boolean; changed: number }> {
+    opts: { cwd?: string; env?: Record<string, string>; expectedEpoch?: number | null } = {},
+  ): Promise<{ ok: boolean; changed: number } & ActivationResult> {
     const res = await this._call<
       Record<string, unknown>,
-      { payload: { ok: boolean; changed: number } }
+      { payload: { ok: boolean; changed: number } & ActivationResult }
     >(
       "apply_mcp",
       {
         agent_id: agentId,
+        expected_epoch: opts.expectedEpoch,
         servers: servers as unknown as Record<string, unknown>[],
         scope,
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
@@ -563,13 +604,14 @@ export class PluginRuntimeClient {
     agentId: string,
     serverId: string,
     scope: McpScopeKind,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
-  ): Promise<{ ok: boolean }> {
-    const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } }>(
+    opts: { cwd?: string; env?: Record<string, string>; expectedEpoch?: number | null } = {},
+  ): Promise<{ ok: boolean } & ActivationResult> {
+    const res = await this._call<Record<string, unknown>, { payload: { ok: boolean } & ActivationResult }>(
       "remove_mcp",
       {
         agent_id: agentId,
         server_id: serverId,
+        expected_epoch: opts.expectedEpoch,
         scope,
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(opts.env ? { env: opts.env } : {}),

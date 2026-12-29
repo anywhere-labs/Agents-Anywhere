@@ -58,7 +58,7 @@ import {
   createInProcessPluginBridge,
   type PluginRuntimeBridge,
 } from "../../plugin-host/bridge.js";
-import type { AgentPluginManifest } from "../../plugin-sdk/index.js";
+import type { AgentPluginManifest, McpScopeKind, McpServerConfigEntry } from "../../plugin-sdk/index.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { StateDb } from "../../storage/state-db.js";
@@ -76,6 +76,7 @@ import type { AgentHandlerFactory } from "./agent-process.js";
 import type { CcSwitchStore } from "./cc-switch.js";
 import type { AgentDriverRegistryService, AgentSupervisorService } from "./drivers/index.js";
 import { HubEventBus } from "./hub-cordis.js";
+import { activationOf, type AgentChange } from "./hub/hub-activation.js";
 import { HubCatalogRegistry } from "./hub/hub-catalog-registry.js";
 import { HubRuntimeCoordinator } from "./hub/hub-runtime-coordinator.js";
 import { HubSessionIndex } from "./hub/hub-session-index.js";
@@ -616,9 +617,78 @@ export class MultiAgentAapHub implements AapHandler {
     return this.sessionIndex.parseSessionId(composite);
   }
 
+  withAgentWrite<T>(agentId: string, work: () => Promise<T>): Promise<T> {
+    return this.runtimeCoordinator.withAgentWrite(agentId, work);
+  }
+
+  pauseForUpdate(agentId: string) {
+    return this.runtimeCoordinator.pauseForUpdate(agentId);
+  }
+
+  async finishAgentOperation(
+    agentId: string, operation: "sign-in" | "install" | "update", ok: boolean,
+  ): Promise<{ restarted: boolean; restart_required: boolean; restart_error?: string }> {
+    const rt = this.runtimes.get(agentId);
+    const running = rt?.process.status === "running";
+    const result = this.manifestOf(agentId)
+      ? await this.pluginBridge.finishAgentOperation(
+          agentId, operation, this.catalogRegistry.platform, ok, rt?.activeRuntimeEpoch ?? null,
+        )
+      : {};
+    if (!ok) return { restarted: false, restart_required: this.runtimeInfo(agentId).restart_required };
+    const login = operation === "sign-in";
+    const outcome = await this.onAgentSettingsChanged(agentId, {
+      // Legacy login and install never automatically stopped an active process.
+      restartIfRunning: operation === "update",
+      change: { keys: [login ? "auth" : "binary"], activation: activationOf(result, login ? "applied" : "restart") },
+    });
+    if (running && !outcome.restarted && rt?.process.status === "error") {
+      return { ...outcome, restart_error: "Failed to restart updated agent" };
+    }
+    return outcome;
+  }
+
+  /** Host-internal MCP sync. A driver owns the file format and reports activation after persistence. */
+  async updateAgentMcp(
+    agentId: string,
+    target: { scope: McpScopeKind; cwd?: string; restartIfRunning?: boolean },
+    operation: { servers: readonly McpServerConfigEntry[] } | { remove: string },
+  ) {
+    return this.withAgentWrite(agentId, async () => {
+      if (!this.manifestOf(agentId)?.capabilities?.supportsMcp) {
+        throw new AapError("unsupported_capability", "Agent does not support MCP configuration");
+      }
+      if (target.scope === "project" && !target.cwd) {
+        throw new AapError("invalid_argument", "Project MCP configuration needs a working directory");
+      }
+      const { scope, restartIfRunning } = target;
+      const cwd = scope === "project" ? target.cwd : undefined;
+      const env = Object.fromEntries(Object.entries(this.effectiveAgentEnv(agentId))
+        .filter((pair): pair is [string, string] => pair[1] !== undefined));
+      const bridge = this.pluginBridge;
+      const expectedEpoch = this.runtimes.get(agentId)?.activeRuntimeEpoch ?? null;
+      await bridge.ready;
+      const options = { cwd, env, expectedEpoch };
+      const ids = "servers" in operation
+        ? (await bridge.diffMcp(agentId, operation.servers, scope, options))
+            .filter((item) => item.action !== "unchanged").map((item) => item.serverId)
+        : [operation.remove];
+      const result = "servers" in operation
+        ? await bridge.applyMcp(agentId, operation.servers, scope, options)
+        : await bridge.removeMcp(agentId, operation.remove, scope, options);
+      const activation = activationOf(result, "changed" in result && result.changed === 0 ? "unchanged" : "restart");
+      // Diff is advisory. The write may discover drift, even when the preview was empty.
+      // With no identifiable servers keep a scope-wide reason until the next restart.
+      const affected = ids.length || activation !== "restart" ? ids : [null];
+      const keys = affected.map(id => JSON.stringify(["mcp", scope, cwd, id]));
+      const outcome = await this.onAgentSettingsChanged(agentId, { restartIfRunning, change: { keys, activation } });
+      return { ...result, ...outcome };
+    });
+  }
+
   onAgentSettingsChanged(
     agentId: string,
-    options?: { restartIfRunning?: boolean; force?: boolean; settingsDelta?: Record<string, unknown> },
+    options?: AgentChange,
   ): Promise<{ restart_required: boolean; restarted: boolean }> {
     return this.runtimeCoordinator.onAgentSettingsChanged(agentId, options);
   }
@@ -705,7 +775,17 @@ export class MultiAgentAapHub implements AapHandler {
     this.runtimeCoordinator.touch();
     const agentId = this.pickAgent(params.agent);
     const rt = await this.runtimeCoordinator.ensureRunning(agentId);
-    const result = await this.runtimeCoordinator.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx);
+    const owner = rt.activation;
+    const result = await this.runtimeCoordinator.duringSubmission(agentId, () =>
+      this.runtimeCoordinator.handlerOf(rt).authenticate({ ...params, agent: agentId }, ctx));
+    if (result.status === "authenticated" && params.method_id !== "logout") {
+      await this.withAgentWrite(agentId, async () => {
+        if (this.runtimes.get(agentId)?.activation !== owner) {
+          throw new AapError("cancelled", "Agent changed during sign-in", { retryable: true });
+        }
+        await this.finishAgentOperation(agentId, "sign-in", true);
+      });
+    }
     this.cacheDb.invalidateSubscriptionUsage(agentId);
     this.cacheDb.invalidateAgentCaps(agentId);
     this.runtimeCoordinator.lastCapsJson.delete(agentId);

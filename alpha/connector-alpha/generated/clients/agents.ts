@@ -893,6 +893,7 @@ export interface PluginSettingField {
   options?: Array<PluginSettingOption>;
   confirmPrompt?: LocalizedString;
   restartRequired?: boolean;
+  activation?: "applied" | "unchanged" | "next-session" | "restart";
   platforms?: Array<"macos" | "linux" | "windows">;
 }
 
@@ -906,6 +907,13 @@ export type LocalizedString = string | LocalizedString2;
 export interface PluginSettingOption {
   value: string;
   label: LocalizedString;
+}
+
+export interface PluginSettingStatus {
+  saved: boolean;
+  status: "not-running" | "applied" | "unchanged" | "next-session" | "restart" | "failed" | "unknown";
+  effective_value?: string | boolean | null;
+  retryable?: boolean;
 }
 
 export interface PluginActionDescriptor {
@@ -950,6 +958,7 @@ export interface AgentSettings {
   proxy?: ProxySettings;
   settings_schema?: Array<PluginSettingField>;
   settings_values?: Record<string, unknown>;
+  settings_status?: Record<string, PluginSettingStatus>;
   configured_secret_keys?: Array<string>;
   actions?: Array<PluginActionDescriptor>;
   addon_status?: PluginAddonStatus | null;
@@ -1071,6 +1080,15 @@ export const AgentSettingsSchema: JsonSchema = {
       },
       "additionalProperties": {}
     },
+    "settings_status": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/PluginSettingStatus"
+      }
+    },
     "configured_secret_keys": {
       "type": "array",
       "items": {
@@ -1187,6 +1205,15 @@ export const AgentSettingsSchema: JsonSchema = {
         "restartRequired": {
           "type": "boolean"
         },
+        "activation": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "unchanged",
+            "next-session",
+            "restart"
+          ]
+        },
         "platforms": {
           "type": "array",
           "items": {
@@ -1245,6 +1272,40 @@ export const AgentSettingsSchema: JsonSchema = {
       "required": [
         "value",
         "label"
+      ]
+    },
+    "PluginSettingStatus": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "not-running",
+            "applied",
+            "unchanged",
+            "next-session",
+            "restart",
+            "failed",
+            "unknown"
+          ]
+        },
+        "effective_value": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "saved",
+        "status"
       ]
     },
     "PluginActionDescriptor": {
@@ -1380,6 +1441,7 @@ export interface AgentSettingsResultAgentSettings {
   proxy?: ProxySettings;
   settings_schema?: Array<PluginSettingField>;
   settings_values?: Record<string, unknown>;
+  settings_status?: Record<string, PluginSettingStatus>;
   configured_secret_keys?: Array<string>;
   actions?: Array<PluginActionDescriptor>;
   addon_status?: PluginAddonStatus | null;
@@ -1526,6 +1588,15 @@ export const AgentSettingsResultSchema: JsonSchema = {
           },
           "additionalProperties": {}
         },
+        "settings_status": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginSettingStatus"
+          }
+        },
         "configured_secret_keys": {
           "type": "array",
           "items": {
@@ -1642,6 +1713,15 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "restartRequired": {
           "type": "boolean"
         },
+        "activation": {
+          "type": "string",
+          "enum": [
+            "applied",
+            "unchanged",
+            "next-session",
+            "restart"
+          ]
+        },
         "platforms": {
           "type": "array",
           "items": {
@@ -1700,6 +1780,40 @@ export const AgentSettingsResultSchema: JsonSchema = {
       "required": [
         "value",
         "label"
+      ]
+    },
+    "PluginSettingStatus": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "not-running",
+            "applied",
+            "unchanged",
+            "next-session",
+            "restart",
+            "failed",
+            "unknown"
+          ]
+        },
+        "effective_value": {
+          "type": [
+            "string",
+            "boolean",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "saved",
+        "status"
       ]
     },
     "PluginActionDescriptor": {

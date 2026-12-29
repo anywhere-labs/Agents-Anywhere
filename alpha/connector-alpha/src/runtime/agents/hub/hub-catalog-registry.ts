@@ -128,7 +128,7 @@ export class HubCatalogRegistry {
   private readonly probeBinary: ProbeBinary | undefined;
   private readonly probeTool: ProbeTool | undefined;
   private readonly env: NodeJS.ProcessEnv | undefined;
-  private readonly platform: AgentPlatform;
+  readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly telemetry: TelemetrySink | undefined;
 
@@ -204,6 +204,14 @@ export class HubCatalogRegistry {
     });
     this.catalogRefreshInFlight = run;
     return run;
+  }
+
+  /** Only a catalog refresh may add or remove IDs. Service events update existing entries. */
+  updateManifest(manifest: AgentPluginManifest) {
+    if (!this.manifestsById.has(manifest.id)) return;
+    this.manifestsById.set(manifest.id, manifest);
+    this.cacheDb.invalidateSubscriptionUsage(manifest.id);
+    this.cacheDb.invalidateAgentCaps(manifest.id);
   }
 
   listManifests(): AgentPluginManifest[] {
@@ -317,7 +325,11 @@ export class HubCatalogRegistry {
     if (this.customAgent(agentId)) return {};
     const manifest = this.manifestsById.get(agentId);
     const config = this.stateDb.getAgentConfig(agentId);
-    return buildEffectivePluginSettings(agentId, manifest, config);
+    const settings = buildEffectivePluginSettings(agentId, manifest, config);
+    for (const field of manifest?.settingsSchema ?? []) {
+      if (field.defaultValue != null && !Object.hasOwn(settings, field.key)) settings[field.key] = field.defaultValue;
+    }
+    return settings;
   }
 
   effectiveProxy(agentId: string): ProxyConfig {
@@ -352,7 +364,8 @@ export class HubCatalogRegistry {
         sig.env = Object.entries(cfg.env).sort(([a], [b]) => a.localeCompare(b));
       }
       if (deps.has("settings") && cfg.settings && Object.keys(cfg.settings).length > 0) {
-        sig.settings = cfg.settings;
+        const visible = new Set(m.settingsSchema?.filter(f => f.type !== "secret").map(f => f.key));
+        sig.settings = Object.fromEntries(Object.entries(cfg.settings).filter(([key]) => visible.has(key)));
       }
       if (Object.keys(sig).length > 0) overrides[m.id] = sig;
     }
@@ -735,17 +748,7 @@ export class HubCatalogRegistry {
     const settings = this.effectivePluginSettings(agentId);
     const proxy = this.effectiveProxy(agentId);
 
-    // Settings keys with `restartRequired === false` (e.g. hot-updated storage dir) and `auto_title`
-    // (synced live via `RuntimeSessionHints`) must not alter the launch fingerprint.
-    const restartSettings: Record<string, unknown> = {};
-    const schemaByKey = new Map((manifest.settingsSchema ?? []).map((f) => [f.key, f]));
-    for (const [k, v] of Object.entries(settings)) {
-      if (k === "auto_title") continue;
-      const field = schemaByKey.get(k);
-      if (field?.restartRequired === false) continue;
-      restartSettings[k] = v;
-    }
-
+    // Plugin settings are evaluated against the live handle by its lifecycle service.
     const fingerprint = hashLaunchFingerprint({
       kind: "plugin",
       agentId,
@@ -753,7 +756,6 @@ export class HubCatalogRegistry {
       command: resolvedProgram,
       args: extraArgs,
       env: mergedUserEnv,
-      settings: restartSettings,
       proxy,
     });
 

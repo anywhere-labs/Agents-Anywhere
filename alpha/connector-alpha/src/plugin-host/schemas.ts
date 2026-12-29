@@ -5,6 +5,7 @@
 
 import { z } from "meshcall";
 
+import { ACTIVATIONS, type ActivationResult, type Activation, type PluginSettingField } from "../plugin-sdk/index.js";
 import { AAP_STREAM_METHODS, AAP_UNARY_METHODS } from "./aap-proxy.js";
 
 export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
@@ -79,15 +80,44 @@ export const PluginStartAgentOutputSchema = z
   .object({
     agent_id: z.string(),
     protocol_version: z.union([z.literal(1), z.literal(2)]).nullable(),
+    supports_restart_check: z.boolean().optional(),
     runtime_epoch: z.number().int().positive(),
   })
   .meta({ id: "PluginStartAgentOutput" });
+export type PluginStartAgentOutput = z.infer<typeof PluginStartAgentOutputSchema>;
 
 export const PluginUpdateAgentRuntimeOutputSchema = z
   .object({
     restart_required: z.boolean(),
+    activation: z.enum(ACTIVATIONS).optional(),
+    activation_by_key: z.record(z.string(), z.enum(ACTIVATIONS)).optional(),
   })
   .meta({ id: "PluginUpdateAgentRuntimeOutput" });
+
+export type PluginUpdateAgentRuntimeOutput = z.infer<typeof PluginUpdateAgentRuntimeOutputSchema>;
+
+export interface RuntimeSettingsResult extends ActivationResult {
+  readonly restartRequired: boolean;
+  readonly activationByKey?: Readonly<Record<string, Activation>>;
+}
+
+export function defaultSettingsResult(
+  schema: readonly PluginSettingField[], patch: Readonly<Record<string, unknown>>, hookRan = false,
+): RuntimeSettingsResult {
+  const entries: [string, Activation][] = [];
+  for (const field of schema) {
+    if (!Object.hasOwn(patch, field.key)) continue;
+    // Without a live hook an "applied" declaration cannot confirm a new effective value.
+    // A legacy void hook leaves undeclared keys unknown and never requests a restart for them.
+    if (field.activation === "applied" && !hookRan) continue;
+    const activation = field.activation ?? (!hookRan && field.restartRequired !== false ? "restart" : undefined);
+    if (activation) entries.push([field.key, activation]);
+  }
+  return {
+    restartRequired: entries.some(([, activation]) => activation === "restart"),
+    ...(entries.length ? { activationByKey: Object.fromEntries(entries) } : {}),
+  };
+}
 
 export const PluginStartupTimeoutOutputSchema = z
   .object({
@@ -155,6 +185,7 @@ export const McpScopeSchema = z.enum(["user", "project"]);
 /** Bootstrap envelope sent once from Connector Core to the Plugin Host over stdin. */
 export interface PluginHostBootstrapMessage {
   readonly v: 1;
+  readonly runtime_epoch_base?: number;
   readonly router_url: string;
   readonly username: string;
   readonly password: string;

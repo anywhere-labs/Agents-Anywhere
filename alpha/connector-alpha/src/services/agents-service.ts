@@ -231,6 +231,11 @@ export class AgentsService {
       requireKnown: (id) => this.requireKnown(id),
       getEnv: (id) => envToRecord(this.hubAccess.effectiveAgentEnv(id)),
       getSettings: (id) => this.hubAccess.effectivePluginSettings(id),
+      invoke: async (agentId, actionId) => {
+        const result = await this.pluginsController.invokeAgentAction(agentId, actionId, undefined);
+        if (!result.ok) throw new MeshCallError("internal", "Plugin action failed", { retryable: false });
+        return result.data;
+      },
     };
   }
 

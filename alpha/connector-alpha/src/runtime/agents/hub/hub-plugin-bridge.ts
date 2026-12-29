@@ -21,7 +21,7 @@ import {
   type DetectedSystemProxy,
 } from "../../../common/network-proxy.js";
 import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
-import type { PluginAgentExitedEvent } from "../../../plugin-host/schemas.js";
+import { defaultSettingsResult, type PluginAgentExitedEvent, type RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
 import type { PluginHostSnapshot } from "../../../plugin-host/supervisor.js";
 import type {
   RuntimeSessionHintsPatch,
@@ -162,6 +162,13 @@ export class HubPluginBridge {
       bridge.onAgentExit((event) => this.handlePluginAgentExit(event)),
       bridge.onHostStateChange((nextSnapshot) => this.handleWorkerStateChange(nextSnapshot)),
     );
+    if (bridge.onManifestChange) {
+      this.bridgeUnsubscribers.push(bridge.onManifestChange(manifest => {
+        this.catalogRegistry.updateManifest(manifest);
+        const rt = this.runtimes.get(manifest.id);
+        if (rt) this.broadcastAgent(rt);
+      }));
+    }
   }
 
   private handlePluginAgentExit(event: PluginAgentExitedEvent): void {
@@ -294,10 +301,10 @@ export class HubPluginBridge {
   pushSessionHintsPatch(agentId: string, patch: RuntimeSessionHintsPatch): void {
     if (this.isDisposed()) return;
     const rt = this.runtimes.get(agentId);
-    if (!rt || !rt.backedByPluginBridge || rt.process.status !== "running") return;
+    if (!rt || !rt.backedByPluginBridge || rt.process.status !== "running" || rt.activeRuntimeEpoch === null) return;
     const bridge = this.getBridge();
     void bridge
-      .updateAgentRuntime({ agentId, hintsPatch: patch })
+      .updateAgentRuntime({ agentId, expectedEpoch: rt.activeRuntimeEpoch, hintsPatch: patch })
       .catch(() => undefined);
   }
 
@@ -305,25 +312,24 @@ export class HubPluginBridge {
   async applyRuntimeSettings(
     agentId: string,
     settingsDelta: Record<string, unknown>,
-  ): Promise<{ restartRequired: boolean }> {
+    hintsPatch?: RuntimeSessionHintsPatch,
+  ): Promise<RuntimeSettingsResult> {
     const rt = this.runtimes.get(agentId);
     if (!rt || rt.process.status !== "running") {
       return { restartRequired: false };
     }
     if (rt.backedByPluginBridge) {
       const bridge = this.getBridge();
-      const res = await bridge.updateAgentRuntime({ agentId, settings: settingsDelta });
-      return { restartRequired: res.restartRequired };
+      if (rt.activeRuntimeEpoch === null) throw new AapError("cancelled", "Agent runtime is no longer available");
+      return bridge.updateAgentRuntime({
+        agentId, expectedEpoch: rt.activeRuntimeEpoch, hintsPatch,
+        ...(Object.keys(settingsDelta).length ? { settings: settingsDelta } : {}),
+      });
     }
     // Non-bridge injected-factory test runtime fallback: apply live hooks & inspect schema.
     applyLegacyLiveSettingsToProcess(rt.process, settingsDelta);
     const schema = this.catalogRegistry.manifestOf(agentId)?.settingsSchema ?? [];
-    const restartRequired = schema.some(
-      (field) =>
-        field.restartRequired !== false &&
-        Object.prototype.hasOwnProperty.call(settingsDelta, field.key),
-    );
-    return { restartRequired };
+    return defaultSettingsResult(schema, settingsDelta);
   }
 
   buildUnifiedHandlerFactory(): AgentHandlerFactory {
@@ -436,6 +442,9 @@ export class HubPluginBridge {
       const handle: AgentHandle = {
         handler,
         protocolVersion: started.protocolVersion,
+        ...(started.supportsRestartCheck
+          ? { canRestart: () => bridge.canRestartAgent(spec.agentId, started.runtimeEpoch) }
+          : {}),
         close: async () => {
           exitCallbacks.clear();
           // Guard against stale late closes killing a newer runtime epoch on the Worker.
