@@ -16,6 +16,7 @@ export const en = {
   "common.or": "or",
   "common.language": "Language",
   "common.themeLight": "Light",
+  "common.themePaper": "Paper",
   "common.themeDark": "Dark",
   "common.themeSystem": "System",
   "common.showPassword": "Show password",

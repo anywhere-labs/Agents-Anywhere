@@ -17,6 +17,7 @@ export const zhCN: Messages = {
   "common.or": "或",
   "common.language": "语言",
   "common.themeLight": "浅色",
+  "common.themePaper": "纸黄",
   "common.themeDark": "深色",
   "common.themeSystem": "跟随系统",
   "common.showPassword": "显示密码",

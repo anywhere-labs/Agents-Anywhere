@@ -307,6 +307,58 @@
   );
 }
 
+/*
+ * Warm-paper ("Paper") appearance. A third explicit choice beside light/dark.
+ * It is a light-type theme (no `.dark` class), so `dark:` variants and the
+ * `.dark`-scoped rules stay off; only the neutral surfaces warm up. Contrast
+ * was checked against the cream surfaces: body text, muted text and status
+ * text all stay above 4.5:1. The categorical series/device colors, gradients
+ * and radius/typography inherit the light (`:root`) defaults.
+ */
+.paper {
+  color-scheme: light;
+  --background: oklch(0.962 0.02 87);
+  --foreground: oklch(0.25 0.018 75);
+  --card: oklch(0.938 0.022 85);
+  --card-foreground: oklch(0.25 0.018 75);
+  --popover: oklch(0.978 0.015 87);
+  --popover-foreground: oklch(0.25 0.018 75);
+  --primary: oklch(0.31 0.02 70);
+  --primary-foreground: oklch(0.975 0.015 87);
+  --secondary: oklch(0.9 0.025 84);
+  --secondary-foreground: oklch(0.28 0.018 75);
+  --muted: oklch(0.925 0.022 85);
+  --muted-foreground: oklch(0.46 0.025 75);
+  --accent: oklch(0.9 0.025 84);
+  --accent-foreground: oklch(0.28 0.018 75);
+  --destructive: oklch(0.5 0.2 27);
+  --success: oklch(0.47 0.13 150);
+  --warning: oklch(0.5 0.14 70);
+  --banner: oklch(0.45 0.025 75);
+  --banner-foreground: oklch(0.975 0.015 87);
+  --border: rgb(66 51 28 / 14%);
+  --input: rgb(66 51 28 / 18%);
+  --ring: oklch(0.62 0.03 75);
+  --chart-1: oklch(0.86 0.022 85);
+  --chart-2: oklch(0.64 0.03 82);
+  --chart-3: oklch(0.5 0.03 80);
+  --chart-4: oklch(0.38 0.026 78);
+  --chart-5: oklch(0.27 0.022 75);
+  --sidebar: oklch(0.948 0.02 87);
+  --sidebar-foreground: oklch(0.25 0.018 75);
+  --sidebar-primary: oklch(0.31 0.02 70);
+  --sidebar-primary-foreground: oklch(0.975 0.015 87);
+  --sidebar-accent: oklch(0.9 0.025 84);
+  --sidebar-accent-foreground: oklch(0.25 0.018 75);
+  --sidebar-border: rgb(66 51 28 / 12%);
+  --sidebar-ring: oklch(0.62 0.03 75);
+  --surface-raised: oklch(0.93 0.023 85);
+  --surface-hover: oklch(0.9 0.026 84);
+  --border-strong: oklch(0.82 0.03 82);
+  --header-menu: var(--background);
+  --foreground-secondary: oklch(0.4 0.022 75);
+}
+
 @layer components {
   /* Three-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
   [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {

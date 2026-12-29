@@ -110,8 +110,8 @@ export function DesktopHostSync() {
   // Keep `<meta name="theme-color">` aligned with the active in-app theme so PWA titlebars/WCO stay matched.
   useEffect(() => {
     if (getDesktopBridge()) return
-    if (resolvedTheme !== "dark" && resolvedTheme !== "light") return
-    syncPwaThemeColorMeta(document, resolvedTheme === "dark")
+    if (resolvedTheme !== "dark" && resolvedTheme !== "light" && resolvedTheme !== "paper") return
+    syncPwaThemeColorMeta(document, resolvedTheme)
   }, [resolvedTheme])
 
   // Sync theme and locale changes to Electron main process (`nativeTheme`, native menus, tray, dialogs).
@@ -119,7 +119,11 @@ export function DesktopHostSync() {
     const bridge = getDesktopBridge()
     if (!bridge?.settings.update) return
     const normalizedTheme: DesktopThemeMode =
-      theme === "light" || theme === "dark" || theme === "system" ? theme : "dark"
+      theme === "light" || theme === "dark" || theme === "system"
+        ? theme
+        : theme === "paper"
+          ? "light"
+          : "dark"
     void bridge.settings
       .update({
         theme: normalizedTheme,
