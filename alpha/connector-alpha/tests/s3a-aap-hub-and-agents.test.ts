@@ -2347,6 +2347,11 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
   })();
   await waitFor(() => watchEvents.some((e) => e.type === "snapshot"), "agents watch snapshot");
 
+  stores.antigravity!.sessions.set("desktop-hot-1", {
+    id: "desktop-hot-1",
+    cwd: "/tmp/proj-desktop",
+    title: "Desktop Hot Switch",
+  });
   const upd = await clientMesh.unary<
     Record<string, unknown>,
     { settings: { agy_app_data_dir: string | null }; restart_required: boolean; restarted: boolean }
@@ -2361,6 +2366,13 @@ test("hub & AgentsService: agy_app_data_dir persists, live-updates without resta
   assert.equal(upd.settings.agy_app_data_dir, "antigravity");
   assert.equal(h.stateDb.getAgentConfig("antigravity")?.agyAppDataDir, "antigravity");
   assert.ok(liveDirCalls.includes("antigravity"));
+  await waitFor(
+    () => {
+      const meta = h.stateDb.getSessionMeta("antigravity:desktop-hot-1");
+      return meta?.title === "Desktop Hot Switch" && meta.cwd.endsWith("/proj-desktop");
+    },
+    "automatic session rescan after live agy_app_data_dir switch",
+  );
   await waitFor(
     () => watchEvents.some((e) => e.type === "upsert" && e.agent?.agent_id === "antigravity" && e.agent?.agy_app_data_dir === "antigravity"),
     "agents watch upsert for agy_app_data_dir",

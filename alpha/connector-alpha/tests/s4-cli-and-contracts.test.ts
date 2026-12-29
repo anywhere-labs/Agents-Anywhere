@@ -641,6 +641,35 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(settingsRes.rawOut.includes("top-secret-value"), false, "env values must never be printed");
   assert.equal(settingsRes.rawErr.includes("top-secret-value"), false);
 
+  const agyDirSet = await execCliJson<{ settings: { agy_app_data_dir: string | null } }>(
+    ["--data-dir", dataDir, "agents", "settings", "antigravity", "--agy-app-data-dir", "antigravity"],
+    { probeBinary: fakeProbe },
+  );
+  assert.equal(agyDirSet.code, EXIT_OK);
+  assert.equal(agyDirSet.json.data?.settings.agy_app_data_dir, "antigravity");
+
+  const agyDirClear = await execCliJson<{ settings: { agy_app_data_dir: string | null } }>(
+    ["--data-dir", dataDir, "agents", "settings", "antigravity", "--clear-agy-app-data-dir"],
+    { probeBinary: fakeProbe },
+  );
+  assert.equal(agyDirClear.code, EXIT_OK);
+  assert.equal(agyDirClear.json.data?.settings.agy_app_data_dir, "antigravity-cli");
+
+  const agyDirInvalid = await execCliJson(
+    ["--data-dir", dataDir, "agents", "settings", "antigravity", "--agy-app-data-dir", "bogus"],
+    { probeBinary: fakeProbe },
+  );
+  assert.notEqual(agyDirInvalid.code, EXIT_OK);
+  assert.equal(agyDirInvalid.json.ok, false);
+  assert.equal(agyDirInvalid.json.error?.code, "invalid_usage");
+
+  const agyDirWrongAgent = await execCliJson(
+    ["--data-dir", dataDir, "agents", "settings", "claude", "--agy-app-data-dir", "antigravity"],
+    { probeBinary: fakeProbe },
+  );
+  assert.notEqual(agyDirWrongAgent.code, EXIT_OK);
+  assert.equal(agyDirWrongAgent.json.ok, false);
+
   const clearRes = await execCliJson<{ cleared: boolean }>(["--data-dir", dataDir, "cache", "clear"]);
   assert.equal(clearRes.code, EXIT_OK);
   assert.equal(clearRes.json.data?.cleared, true);
