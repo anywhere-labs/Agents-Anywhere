@@ -68,6 +68,8 @@ export interface PluginSettingField {
   readonly options?: readonly PluginSettingOption[];
   readonly confirmPrompt?: LocalizedString;
   readonly restartRequired?: boolean;
+  /** Default when the hook supplies no result. Explicit runtime results take precedence. */
+  readonly activation?: Activation;
   readonly platforms?: readonly AgentPlatform[];
 }
 

@@ -356,7 +356,8 @@ export class HubCatalogRegistry {
         sig.env = Object.entries(cfg.env).sort(([a], [b]) => a.localeCompare(b));
       }
       if (deps.has("settings") && cfg.settings && Object.keys(cfg.settings).length > 0) {
-        sig.settings = cfg.settings;
+        const visible = new Set(m.settingsSchema?.filter(f => f.type !== "secret").map(f => f.key));
+        sig.settings = Object.fromEntries(Object.entries(cfg.settings).filter(([key]) => visible.has(key)));
       }
       if (Object.keys(sig).length > 0) overrides[m.id] = sig;
     }

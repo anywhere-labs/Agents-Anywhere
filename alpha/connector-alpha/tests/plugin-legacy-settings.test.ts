@@ -86,10 +86,14 @@ test("two independent v1 Echo packages retain raw null, isolate restart reasons 
   });
   assert.equal(await listed(two), true);
   assert.equal((await agents.get_settings(two)).settings_values?.greeting_prefix, "retry");
+  assert.deepEqual((await agents.get_settings(two)).settings_status?.greeting_prefix, {
+    saved: true, status: "failed", retryable: true,
+  });
   assert.equal((await update(two, { greeting_prefix: "retry" })).restart_required, true);
   assert.equal((await update(one, { channel_tier: "canary", verbose_mode: true })).restart_required, true);
   const reset = await update(one, { channel_tier: null });
   assert.equal(reset.settings.settings_values?.verbose_mode, true);
+  assert.deepEqual(reset.settings.settings_status?.verbose_mode, { saved: true, status: "unknown" });
   assert.equal(reset.restart_required, false);
   assert.equal(await listed(one), false);
   const patches = (id: string) => readFileSync(path.join(dir, id + ".log"), "utf8").trim().split("\n").map(row => JSON.parse(row));

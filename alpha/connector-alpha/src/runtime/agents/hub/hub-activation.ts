@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { AapError } from "@anywhere-labs/aap";
 import { ACTIVATIONS, type Activation, type ActivationResult } from "../../../plugin-sdk/index.js";
 import type { RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
@@ -20,55 +19,99 @@ export function activationOf(result: ActivationResult, fallback: Activation): Ac
   return result.activation;
 }
 
-function digest(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex");
+type SettingValue = string | boolean | null;
+type SettingStatus = Activation | "failed" | "unknown";
+interface LiveSetting {
+  status: SettingStatus;
+  // Absent for secrets and for values the hook hasn't confirmed.
+  effective?: SettingValue;
+  desired?: SettingValue;
+  secret: boolean;
 }
 
-/** Per successful launch. Remember equality, never retain settings or secrets in the pending list. */
+function displayValue(value: unknown): SettingValue {
+  return typeof value === "string" || typeof value === "boolean" ? value : null;
+}
+
+/** One generation only. Never retain a secret, even as a fingerprint for equality. */
 export class RuntimeActivation {
-  private readonly running = new Map<string, string>();
-  private readonly saved = new Map<string, string>();
+  private readonly fields = new Map<string, LiveSetting>();
   private readonly pending = new Map<string, boolean>();
 
-  constructor(settings: Readonly<Record<string, unknown>> = {}) {
-    for (const [key, value] of Object.entries(settings)) {
-      const hash = digest(value);
-      this.running.set(key, hash);
-      this.saved.set(key, hash);
+  constructor(settings: Readonly<Record<string, unknown>> = {}, schema: readonly PluginSettingField[] = []) {
+    for (const field of schema) {
+      const secret = field.type === "secret";
+      const value = secret ? null : displayValue(settings[field.key]);
+      this.fields.set(field.key, {
+        secret, status: "applied",
+        ...(secret ? {} : { effective: value, desired: value }),
+      });
     }
   }
 
   get required(): boolean { return this.pending.size > 0; }
   get automatic(): boolean { return this.required && [...this.pending.values()].every(Boolean); }
 
+  status(field: PluginSettingField, desired: unknown) {
+    const live = this.fields.get(field.key);
+    if (!live || live.secret !== (field.type === "secret") ||
+        (!live.secret && live.status !== "failed" && displayValue(desired) !== live.desired)) {
+      return { status: "unknown" as const };
+    }
+    return {
+      status: live.status,
+      ...(live.status === "failed" ? { retryable: true } : {}),
+      ...(!live.secret && live.effective !== undefined ? { effective_value: live.effective } : {}),
+    };
+  }
+
   changed(patch: Record<string, unknown>, desired: Record<string, unknown>) {
-    return Object.fromEntries(Object.entries(patch).filter(([key]) =>
-      digest(desired[key]) !== (this.saved.get(key) ?? digest(null))));
+    return Object.fromEntries(Object.entries(patch).filter(([key]) => {
+      const live = this.fields.get(key);
+      return !live || live.secret || live.status === "failed" || displayValue(desired[key]) !== live.desired;
+    }));
+  }
+
+  failed(keys: string[]) {
+    for (const key of keys) {
+      const live = this.fields.get(key);
+      if (!live) continue;
+      live.status = "failed";
+      // A throwing hook may have applied part of a batch. Retry even when saving the same value.
+      delete live.effective;
+      delete live.desired;
+      if (this.pending.has("setting:" + key)) this.pending.set("setting:" + key, false);
+    }
   }
 
   settings(
     keys: string[], desired: Record<string, unknown>, result: RuntimeSettingsResult,
     auto: boolean, schema: readonly PluginSettingField[] = [],
   ) {
-    // API v1 gives one flag for a batch. Attribute it to the cold keys if present,
-    // while honoring a hook that requests a restart for an otherwise hot-only patch.
-    const hot = new Set(schema.filter(field => field.restartRequired === false).map(field => field.key));
+    // API v1 gives one flag for a batch. Attribute it to cold keys, unless every key is hot.
+    const hot = new Set(schema.filter(field => field.activation
+      ? field.activation !== "restart" : field.restartRequired === false).map(field => field.key));
     const hasCold = keys.some(key => !hot.has(key));
     for (const key of keys) {
+      const live = this.fields.get(key);
       const activation = result.activationByKey?.[key] ?? result.activation;
       const restart = activation === undefined
         ? result.restartRequired && (!hasCold || !hot.has(key))
         : activation === "restart";
-      const value = digest(desired[key]);
       const source = "setting:" + key;
-      const reverted = value === (this.running.get(key) ?? digest(null));
-      this.saved.set(key, value);
-      if (activation === "applied") this.running.set(key, value);
+      const value = live && !live.secret ? displayValue(desired[key]) : undefined;
+      const reverted = value !== undefined && value === live?.effective;
       if (activation === "applied" || activation === "next-session" || reverted) {
         this.pending.delete(source);
       } else if (restart) {
         this.pending.set(source, auto);
       }
+      if (!live) continue;
+      if (value !== undefined) live.desired = value;
+      if (activation === "applied" && value !== undefined) live.effective = value;
+      live.status = this.pending.has(source) ? "restart"
+        : reverted && restart ? "unchanged" : activation ?? (reverted ? "unchanged" : "unknown");
+      if (live.status === "unknown" || live.status === "next-session") delete live.effective;
     }
   }
 

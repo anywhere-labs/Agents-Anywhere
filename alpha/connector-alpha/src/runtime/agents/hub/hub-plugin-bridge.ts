@@ -21,7 +21,7 @@ import {
   type DetectedSystemProxy,
 } from "../../../common/network-proxy.js";
 import type { PluginRuntimeBridge } from "../../../plugin-host/bridge.js";
-import type { PluginAgentExitedEvent, RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
+import { defaultSettingsResult, type PluginAgentExitedEvent, type RuntimeSettingsResult } from "../../../plugin-host/schemas.js";
 import type { PluginHostSnapshot } from "../../../plugin-host/supervisor.js";
 import type {
   RuntimeSessionHintsPatch,
@@ -322,12 +322,7 @@ export class HubPluginBridge {
     // Non-bridge injected-factory test runtime fallback: apply live hooks & inspect schema.
     applyLegacyLiveSettingsToProcess(rt.process, settingsDelta);
     const schema = this.catalogRegistry.manifestOf(agentId)?.settingsSchema ?? [];
-    const restartRequired = schema.some(
-      (field) =>
-        field.restartRequired !== false &&
-        Object.prototype.hasOwnProperty.call(settingsDelta, field.key),
-    );
-    return { restartRequired };
+    return defaultSettingsResult(schema, settingsDelta);
   }
 
   buildUnifiedHandlerFactory(): AgentHandlerFactory {

@@ -5,7 +5,7 @@
 
 import { z } from "meshcall";
 
-import { ACTIVATIONS, type ActivationResult, type Activation } from "../plugin-sdk/index.js";
+import { ACTIVATIONS, type ActivationResult, type Activation, type PluginSettingField } from "../plugin-sdk/index.js";
 import { AAP_STREAM_METHODS, AAP_UNARY_METHODS } from "./aap-proxy.js";
 
 export const PluginLogLevelSchema = z.enum(["debug", "info", "warn", "error"]);
@@ -99,6 +99,18 @@ export type PluginUpdateAgentRuntimeOutput = z.infer<typeof PluginUpdateAgentRun
 export interface RuntimeSettingsResult extends ActivationResult {
   readonly restartRequired: boolean;
   readonly activationByKey?: Readonly<Record<string, Activation>>;
+}
+
+export function defaultSettingsResult(
+  schema: readonly PluginSettingField[], patch: Readonly<Record<string, unknown>>, legacyHook = false,
+): RuntimeSettingsResult {
+  const fields = schema.filter(field => Object.hasOwn(patch, field.key));
+  const declared = fields.flatMap(field => field.activation ? [[field.key, field.activation] as const] : []);
+  return {
+    restartRequired: fields.some(field => field.activation
+      ? field.activation === "restart" : !legacyHook && field.restartRequired !== false),
+    ...(declared.length ? { activationByKey: Object.fromEntries(declared) } : {}),
+  };
 }
 
 export const PluginStartupTimeoutOutputSchema = z

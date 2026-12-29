@@ -512,7 +512,7 @@ export default defineAgentPlugin("starter-agent", async (ctx) => {
           key: "greeting_prefix",
           type: "text",
           defaultValue: defaults.greeting_prefix,
-          restartRequired: false,
+          activation: "applied",
           label: { default: "Greeting Prefix", i18n: { "zh-CN": "问候前缀" } },
           description: {
             default: "Start replies and new session titles with this text.",
@@ -523,7 +523,7 @@ export default defineAgentPlugin("starter-agent", async (ctx) => {
           key: "session_title",
           type: "text",
           defaultValue: defaults.session_title,
-          restartRequired: false,
+          activation: "next-session",
           label: { default: "Default Session Title", i18n: { "zh-CN": "默认会话标题" } },
           description: {
             default: "Use this title for new sessions without a name.",
@@ -534,7 +534,7 @@ export default defineAgentPlugin("starter-agent", async (ctx) => {
           key: "verbose_mode",
           type: "boolean",
           defaultValue: defaults.verbose_mode,
-          restartRequired: false,
+          activation: "applied",
           label: { default: "Verbose Logging", i18n: { "zh-CN": "详细日志" } },
           description: {
             default: "Emit extra diagnostic details for testing.",
@@ -545,7 +545,7 @@ export default defineAgentPlugin("starter-agent", async (ctx) => {
           key: "channel_tier",
           type: "select",
           defaultValue: defaults.channel_tier,
-          restartRequired: true,
+          activation: "restart",
           label: { default: "Channel Tier", i18n: { "zh-CN": "通道层级" } },
           options: [
             { value: "stable", label: { default: "Stable", i18n: { "zh-CN": "稳定版" } } },
@@ -555,7 +555,7 @@ export default defineAgentPlugin("starter-agent", async (ctx) => {
         {
           key: "api_secret",
           type: "secret",
-          restartRequired: false,
+          activation: "unchanged",
           label: { default: "API Token", i18n: { "zh-CN": "API 令牌" } },
           description: {
             default: "Write-only secret stored privately on this device.",

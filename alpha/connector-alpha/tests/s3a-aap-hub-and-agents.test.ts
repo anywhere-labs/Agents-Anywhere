@@ -1230,7 +1230,10 @@ test("aa.v3.Agents custom agents, catalog install, sign-in methods, and cached s
 
   // install: commands come from the catalog
   const installed = await unary<Record<string, unknown>>(clientMesh, "install", { agent_id: "pi", method: "npm" });
-  assert.equal(installed.state, "succeeded");
+  // The fake command exits zero but the probe still reports Pi missing.
+  assert.equal(installed.state, "failed");
+  assert.equal(installed.installed, false);
+  assert.match(String(installed.error), /not found/);
   assert.equal(installed.method, "npm");
   assert.deepEqual(installs, ["npm install -g --ignore-scripts @earendil-works/pi-coding-agent"]);
   assert.equal(installed.output, "installed ok");

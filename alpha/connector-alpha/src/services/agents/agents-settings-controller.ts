@@ -75,7 +75,8 @@ function toWireSettingField(field: PluginSettingField) {
     type: field.type,
     label: toWireLocalized(field.label),
     ...(field.description !== undefined ? { description: toWireLocalized(field.description) } : {}),
-    ...(field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+    ...(field.type !== "secret" && field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+    ...(field.activation ? { activation: field.activation } : {}),
     ...(field.options
       ? { options: field.options.map((o) => ({ value: o.value, label: toWireLocalized(o.label) })) }
       : {}),
@@ -337,6 +338,17 @@ export class AgentsSettingsController {
     const schema = manifest?.settingsSchema ?? [];
     const settingsValues: Record<string, unknown> = {};
     const configuredSecretKeys: string[] = [];
+    const runtime = this.hub.runtimes?.get(agentId);
+    const activation = runtime?.process.status === "running" ? runtime.activation : undefined;
+    const legacyOverrides: Record<string, unknown> = {
+      agy_app_data_dir: config?.agyAppDataDir, agy_transport: config?.agyTransport,
+      codex_desktop_bridge: config?.codexDesktopBridge, auto_title: config?.autoTitle,
+    };
+    const settingsStatus = Object.fromEntries(schema.map(field => [field.key, {
+      saved: Object.hasOwn(config?.settings ?? {}, field.key) ||
+        (Object.hasOwn(legacyOverrides, field.key) && legacyOverrides[field.key] != null),
+      ...(activation?.status(field, effectiveSettings[field.key]) ?? { status: "not-running" as const }),
+    }]));
     for (const field of schema) {
       const val = effectiveSettings[field.key];
       if (field.type === "secret") {
@@ -388,6 +400,7 @@ export class AgentsSettingsController {
         ? {
             settings_schema: schema.map(toWireSettingField),
             settings_values: settingsValues,
+            settings_status: settingsStatus,
             configured_secret_keys: configuredSecretKeys,
           }
         : {}),

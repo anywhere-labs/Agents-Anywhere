@@ -54,6 +54,7 @@ import { parseCatalogNpmCommand } from "../runtime/agents/managed-npm.js";
 import type { AapStdioPluginService } from "../plugins/support/aap-stdio-plugin.js";
 import type { AcpRuntimePluginService } from "../plugins/support/acp-runtime-plugin.js";
 import type { CustomAgentLaunchSpec, PluginAgentExitedEvent, RuntimeSettingsResult } from "./schemas.js";
+import { defaultSettingsResult } from "./schemas.js";
 
 /**
  * Synchronous in-memory mirror of per-agent session hints pushed from Connector Core.
@@ -761,7 +762,6 @@ export class AgentPlatformService extends Service {
     if (update.hintsPatch) {
       live.hintsMirror.applyPatch(update.hintsPatch);
     }
-    let restartRequired = false;
     if (update.settings !== undefined && entry) {
       const lifecycle = entry.scope.get("lifecycle");
       if (lifecycle?.onSettingsChanged) {
@@ -793,17 +793,12 @@ export class AgentPlatformService extends Service {
             restartRequired: keys.some(key => byKey[key] === "restart"),
           };
         }
-        restartRequired = Boolean(res?.restartRequired);
-      } else {
-        const schema = entry.normalizedManifest.settingsSchema ?? [];
-        restartRequired = schema.some(
-          (field) =>
-            field.restartRequired !== false &&
-            Object.prototype.hasOwnProperty.call(update.settings!, field.key),
-        );
+        if (typeof res?.restartRequired === "boolean") return { restartRequired: res.restartRequired };
       }
+      // API v1 hooks returning void previously meant no restart for fields without activation.
+      return defaultSettingsResult(entry.normalizedManifest.settingsSchema ?? [], update.settings, !!lifecycle?.onSettingsChanged);
     }
-    return { restartRequired };
+    return { restartRequired: false };
   }
 
   async canRestartAgent(rawId: string, runtimeEpoch: number): Promise<boolean> {

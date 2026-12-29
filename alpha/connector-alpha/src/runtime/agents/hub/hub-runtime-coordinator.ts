@@ -475,7 +475,7 @@ export class HubRuntimeCoordinator {
         if (rt.startGeneration !== gen) {
           throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
         }
-        rt.activation = new RuntimeActivation(plan.settings);
+        rt.activation = new RuntimeActivation(plan.settings, this.catalogRegistry.manifestOf(rt.id)?.settingsSchema);
         this.telemetry?.recordAgentLifecycle({ agentId: rt.id, op: "launch", outcome: "ok" });
       } catch (err) {
         if (!(err instanceof AapError && err.code === "cancelled")) {
@@ -924,8 +924,10 @@ export class HubRuntimeCoordinator {
         try {
           const result = await this.pluginBridgeAdapter.applyRuntimeSettings(agentId, delta, hints);
           if (rt.activation !== state || rt.process.status !== "running") return current();
+          if (hints) state.settings(["auto_title"], desired, { activation: "applied", restartRequired: false }, false);
           if (keys.length) state.settings(keys, desired, result, auto, manifest?.settingsSchema);
         } catch {
+          if (rt.activation === state && rt.process.status === "running") state.failed(hints ? [...keys, "auto_title"] : keys);
           throw new AapError("internal", "Settings were saved but the running agent could not apply them. Retry the update.", {
             retryable: true, details: { reason: "settings_activation_failed" },
           });

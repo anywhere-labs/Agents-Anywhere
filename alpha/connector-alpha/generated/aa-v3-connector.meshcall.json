@@ -8886,6 +8886,15 @@
                   },
                   "additionalProperties": {}
                 },
+                "settings_status": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/PluginSettingStatus"
+                  }
+                },
                 "configured_secret_keys": {
                   "type": "array",
                   "items": {
@@ -9002,6 +9011,15 @@
                     "restartRequired": {
                       "type": "boolean"
                     },
+                    "activation": {
+                      "type": "string",
+                      "enum": [
+                        "applied",
+                        "unchanged",
+                        "next-session",
+                        "restart"
+                      ]
+                    },
                     "platforms": {
                       "type": "array",
                       "items": {
@@ -9060,6 +9078,40 @@
                   "required": [
                     "value",
                     "label"
+                  ]
+                },
+                "PluginSettingStatus": {
+                  "type": "object",
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "not-running",
+                        "applied",
+                        "unchanged",
+                        "next-session",
+                        "restart",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "effective_value": {
+                      "type": [
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "retryable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "status"
                   ]
                 },
                 "PluginActionDescriptor": {
@@ -9489,6 +9541,15 @@
                       },
                       "additionalProperties": {}
                     },
+                    "settings_status": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "$ref": "#/$defs/PluginSettingStatus"
+                      }
+                    },
                     "configured_secret_keys": {
                       "type": "array",
                       "items": {
@@ -9605,6 +9666,15 @@
                     "restartRequired": {
                       "type": "boolean"
                     },
+                    "activation": {
+                      "type": "string",
+                      "enum": [
+                        "applied",
+                        "unchanged",
+                        "next-session",
+                        "restart"
+                      ]
+                    },
                     "platforms": {
                       "type": "array",
                       "items": {
@@ -9663,6 +9733,40 @@
                   "required": [
                     "value",
                     "label"
+                  ]
+                },
+                "PluginSettingStatus": {
+                  "type": "object",
+                  "properties": {
+                    "saved": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "not-running",
+                        "applied",
+                        "unchanged",
+                        "next-session",
+                        "restart",
+                        "failed",
+                        "unknown"
+                      ]
+                    },
+                    "effective_value": {
+                      "type": [
+                        "string",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "retryable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "saved",
+                    "status"
                   ]
                 },
                 "PluginActionDescriptor": {

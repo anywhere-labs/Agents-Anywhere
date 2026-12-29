@@ -195,6 +195,7 @@ export const PluginSettingFieldSchema = z
     options: z.array(PluginSettingOptionSchema).optional(),
     confirmPrompt: LocalizedStringSchema.optional(),
     restartRequired: z.boolean().optional(),
+    activation: z.enum(["applied", "unchanged", "next-session", "restart"]).optional(),
     platforms: z.array(z.enum(["macos", "linux", "windows"])).optional(),
   })
   .meta({ id: "PluginSettingField" });
@@ -287,6 +288,15 @@ export const ExitSafeModeResponseSchema = z
   })
   .meta({ id: "ExitSafeModeResponse" });
 
+export const PluginSettingStatusSchema = z
+  .object({
+    saved: z.boolean(),
+    status: z.enum(["not-running", "applied", "unchanged", "next-session", "restart", "failed", "unknown"]),
+    effective_value: z.union([z.string(), z.boolean()]).nullable().optional(),
+    retryable: z.boolean().optional(),
+  })
+  .meta({ id: "PluginSettingStatus" });
+
 export const AgentSettingsSchema = z
   .object({
     agent_id: z.string(),
@@ -308,6 +318,7 @@ export const AgentSettingsSchema = z
     proxy: ProxySettingsSchema.optional(),
     settings_schema: z.array(PluginSettingFieldSchema).optional(),
     settings_values: z.record(z.string(), z.unknown()).optional(),
+    settings_status: z.record(z.string(), PluginSettingStatusSchema).optional(),
     configured_secret_keys: z.array(z.string()).optional(),
     actions: z.array(PluginActionDescriptorSchema).optional(),
     addon_status: PluginAddonStatusSchema.nullable().optional(),

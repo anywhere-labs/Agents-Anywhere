@@ -87,7 +87,8 @@ async function localPlugin(t: test.TestContext) {
         manifest: {
           id: "local", name: "Local", protocol: "aap", platforms: ["macos", "linux", "windows"],
           settingsSchema: [
-            { key: "mode", type: "text", label: "Mode", defaultValue: "default" },
+            { key: "mode", type: "text", label: "Mode", defaultValue: "default", activation: "restart" },
+            { key: "secret", type: "secret", label: "Token", activation: "next-session" },
             { key: "flag", type: "boolean", label: "Flag", defaultValue: false },
           ],
           actions: [{ id: "change", label: "Change" }],
@@ -145,6 +146,8 @@ async function localPlugin(t: test.TestContext) {
         lifecycle: {
           async onSettingsChanged(handle, patch) {
             record("changes");
+            if (patch.secret === "private-failure") throw Error(patch.secret);
+            if ("secret" in patch) return;
             if (patch.mode === "retry" && !existsSync(base + "retried")) {
               record("retried");
               throw Error("sensitive-config-value");
@@ -248,6 +251,36 @@ test("auth, installation and update completion use real Worker results and safe 
   unlinkSync(file("hot"));
   assert.equal((await agents.sign_out("local")).restarted, true);
   assert.equal(count("closed"), 2);
+});
+
+test("real settings status honors schema, hook overrides, generations and secret failures", async (t) => {
+  const { host, agents } = await localPlugin(t);
+  const save = (patch: Record<string, unknown>) => agents.update_settings(
+    "local", undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, patch);
+  assert.deepEqual((await save({ mode: "initial" })).settings.settings_status?.mode, {
+    saved: true, status: "not-running",
+  });
+  await host.hub.enableAgent("local");
+  await host.hub.ensureStarted("local");
+  const hot = await save({ mode: "overridden" });
+  assert.deepEqual(hot.settings.settings_status?.mode, {
+    saved: true, status: "applied", effective_value: "overridden",
+  });
+  await assert.rejects(save({ secret: "private-failure" }), (error: Error) =>
+    !JSON.stringify(error).includes("private-failure") && !error.message.includes("private-failure"));
+  const failed = await agents.get_settings("local");
+  assert.deepEqual(failed.settings_status?.secret, { saved: true, status: "failed", retryable: true });
+  assert.equal(JSON.stringify(failed).includes("private-failure"), false);
+  const saved = await save({ secret: "second-private-value" });
+  assert.deepEqual(saved.settings.settings_status?.secret, { saved: true, status: "next-session" });
+  assert.deepEqual(saved.settings.settings_status?.mode, hot.settings.settings_status?.mode);
+  await save({ flag: true });
+  await host.hub.restartAgent("local");
+  const next = await agents.get_settings("local");
+  assert.deepEqual(next.settings_status?.secret, { saved: true, status: "applied" });
+  assert.deepEqual(next.settings_status?.flag, { saved: true, status: "applied", effective_value: true });
+  assert.equal(JSON.stringify(next).includes("second-private-value"), false);
 });
 
 test("a later launch edit can permit a safe restart without overriding other manual changes", async (t) => {
