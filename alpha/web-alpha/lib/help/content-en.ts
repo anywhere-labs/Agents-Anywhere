@@ -1397,7 +1397,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 id: "codebuddy",
                 name: "CodeBuddy",
-                summary: "Auto-detects `codebuddy` and `codebuddy-acp-server` with one-click npm installation, terminal sign-in, and updates.",
+                summary: "Auto-detects `codebuddy` (launched with `codebuddy --acp`) with one-click npm installation, terminal sign-in, and updates.",
               },
               {
                 id: "copilot",

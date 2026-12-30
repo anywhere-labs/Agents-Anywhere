@@ -45,7 +45,7 @@ export const AcpDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:acp",
         agentTitle: title,
         defaultCwd,
         preferredVersion: spec.acpPreferredVersion ?? "auto",
-        strictHardGate: true,
+        strictHardGate: spec.acpAllowNoSessionList !== true,
         ...(initialCatalog ? { initialCatalog } : {}),
       });
     } catch (err) {

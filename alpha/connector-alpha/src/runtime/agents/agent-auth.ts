@@ -24,6 +24,8 @@ import { agentCanSignOut, resolveCompanionExecutable, type CatalogAgent } from "
 import { readSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { readWorkBuddyAccountViaWbipc } from "./workbuddy/index.js";
 
+const CODEBUDDY_AUTH_PROBE_PROGRAMS = ["codebuddy-acp-server"] as const;
+
 export type AgentAuthState = "authenticated" | "unauthenticated" | "unknown";
 
 export interface AgentAuthStatus {
@@ -699,14 +701,15 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     if (nonEmptyString(env.CODEBUDDY_API_KEY)) {
       return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
     }
-    const serverCmd = catalogAgent?.serverPrograms?.length
-      ? resolveCompanionExecutable(catalogAgent.serverPrograms, {
-          program: prog,
-          folders: catalogAgent.folders ?? [],
-          env,
-        })
-      : undefined;
-    const probeTarget = serverCmd ?? (options.probeCodeBuddyAuthStatus ? catalogAgent?.serverPrograms?.[0] : undefined);
+    // Optional companion ACP server used only for the live `auth/status` probe: the official
+    // `codebuddy --acp` entry does not implement `auth/status`, while `codebuddy-acp-server` does.
+    const serverCmd = resolveCompanionExecutable(CODEBUDDY_AUTH_PROBE_PROGRAMS, {
+      program: prog,
+      folders: catalogAgent?.folders ?? [],
+      env,
+    });
+    const probeTarget =
+      serverCmd ?? (options.probeCodeBuddyAuthStatus ? CODEBUDDY_AUTH_PROBE_PROGRAMS[0] : undefined);
     // Prefer authoritative live ACP `auth/status` probe (or running runtimeAuth) so all CodeBuddy status
     // surfaces stay consistent instead of disagreeing between runtime descriptor and cold probe.
     if (probeTarget) {

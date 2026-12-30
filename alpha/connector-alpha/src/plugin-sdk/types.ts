@@ -150,6 +150,7 @@ export interface AgentPluginManifest {
   readonly adapter?: string;
   readonly programEnv?: string;
   readonly acpPreferredVersion?: 1 | 2;
+  readonly acpAllowNoSessionList?: boolean;
   readonly installUrl?: string;
   readonly installMethods?: readonly AgentInstallMethod[];
   readonly npmPackageSpec?: string;

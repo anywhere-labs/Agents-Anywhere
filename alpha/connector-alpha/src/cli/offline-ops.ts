@@ -711,6 +711,7 @@ function manifestToScanCatalogEntry(m: AgentPluginManifest): CatalogAgent {
     ...(m.adapter !== undefined ? { adapter: m.adapter } : {}),
     ...(m.programEnv !== undefined ? { programEnv: m.programEnv } : {}),
     ...(m.acpPreferredVersion !== undefined ? { acpPreferredVersion: m.acpPreferredVersion } : {}),
+    ...(m.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
     ...(m.capabilities?.supportsArgs !== undefined ? { supportsArgs: m.capabilities.supportsArgs } : {}),
     ...(m.loginArgs ? { login: m.loginArgs } : {}),
     ...(m.logoutArgs ? { logout: m.logoutArgs } : {}),

@@ -47,6 +47,8 @@ export interface AcpLaunchOptions {
   readonly programEnv?: string;
   readonly extraEnv?: Readonly<Record<string, string>>;
   readonly acpPreferredVersion?: 1 | 2;
+  /** Allow ACP v1 agents that omit `sessionCapabilities.list` while still supporting `loadSession`. */
+  readonly acpAllowNoSessionList?: boolean;
 }
 
 export class AcpRuntimePluginService extends Service {
@@ -153,7 +155,7 @@ export class AcpRuntimePluginService extends Service {
         agentTitle: launchCtx.title,
         defaultCwd: launchCtx.defaultCwd,
         preferredVersion: opts.acpPreferredVersion ?? "auto",
-        strictHardGate: true,
+        strictHardGate: opts.acpAllowNoSessionList !== true,
         ...(launchCtx.initialCatalog ? { initialCatalog: launchCtx.initialCatalog } : {}),
       });
     } catch (err) {

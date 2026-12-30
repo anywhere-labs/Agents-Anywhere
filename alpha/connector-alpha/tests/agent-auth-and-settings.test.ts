@@ -550,17 +550,19 @@ test("AgentsService subscription_usage runs detached past caller cancel, dedupli
   assert.equal(cacheDb.getSubscriptionUsage("claude"), null, "pre-logout in-flight fetch must not repopulate cache.db");
 });
 
-test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v1 pin and reports missing launcher", async (t) => {
+test("CodeBuddy catalog entry launches official CLI --acp (not the companion harness) with ACP v1 pin", async (t) => {
   const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy");
   assert.ok(codebuddy, "codebuddy must be registered in AGENT_CATALOG");
   assert.equal(codebuddy.protocol, "acp");
   assert.deepEqual(codebuddy.programs, ["codebuddy", "codebuddy-code", "cbc"]);
-  assert.deepEqual(codebuddy.serverPrograms, ["codebuddy-acp-server"]);
+  assert.deepEqual(codebuddy.args, ["--acp"]);
+  assert.equal(codebuddy.serverPrograms, undefined);
   assert.equal(codebuddy.acpPreferredVersion, 1);
+  assert.equal(codebuddy.acpAllowNoSessionList, true);
   assert.deepEqual(codebuddy.login, []);
   assert.deepEqual(codebuddy.scratchDirs, ["~/.codebuddy"]);
 
-  // Companion binary placed right next to `codebuddy` wins over PATH.
+  // Sibling companion binary must not replace the official `codebuddy --acp` entry.
   const binDir = makeTempDir(t, "aa-codebuddy-bin-");
   const cliPath = path.join(binDir, "codebuddy");
   const acpServerPath = path.join(binDir, "codebuddy-acp-server");
@@ -580,11 +582,12 @@ test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v
     env: { PATH: "" },
   });
   assert.equal(launch.ok, true);
-  assert.equal(launch.spec.command, acpServerPath);
-  assert.deepEqual(launch.spec.args, []);
+  assert.equal(launch.spec.command, cliPath);
+  assert.deepEqual(launch.spec.args, ["--acp"]);
   assert.equal(launch.spec.acpPreferredVersion, 1);
+  assert.equal(launch.spec.acpAllowNoSessionList, true);
 
-  // Explicit command override replaces the companion launcher directly.
+  // Explicit command override replaces the catalog launcher directly.
   const customLaunch = resolveAgentLaunchSpec({
     agentId: "codebuddy",
     catalog: AGENT_CATALOG,
@@ -610,27 +613,7 @@ test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v
   });
   assert.equal(customLaunch.ok, true);
   assert.equal(customLaunch.spec.command, "/custom/codebuddy-acp-server");
-  assert.deepEqual(customLaunch.spec.args, ["--acp-version", "v1"]);
-
-  // scanAgents flags `missing: "codebuddy-acp-server"` when only `codebuddy` is installed without companion binary.
-  const soloDir = makeTempDir(t, "aa-codebuddy-solo-");
-  const soloCli = path.join(soloDir, "codebuddy");
-  writeFileSync(soloCli, "#!/bin/sh\necho 2.191.1\n");
-  chmodSync(soloCli, 0o755);
-  const cacheDb = new CacheDb(makeTempDir(t, "aa-codebuddy-cache-"));
-  t.after(() => cacheDb.close());
-  const scanned = await scanAgents({
-    catalog: [codebuddy],
-    customAgents: [],
-    cacheDb,
-    forceRefresh: true,
-    platform: "macos",
-    env: { PATH: soloDir, HOME: soloDir },
-  });
-  assert.equal(scanned.length, 1);
-  assert.equal(scanned[0]?.installed, true);
-  assert.equal(scanned[0]?.version, "2.191.1");
-  assert.equal(scanned[0]?.missing, "codebuddy-acp-server");
+  assert.deepEqual(customLaunch.spec.args, ["--acp", "--acp-version", "v1"]);
 });
 
 test("readAgentAuthStatus inspects CodeBuddy env credentials and ACP auth/status", async () => {

@@ -636,7 +636,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "codebuddy",
                 name: "CodeBuddy",
                 summary:
-                  "Connects via `codebuddy-acp-server` with one-click npm (`@tencent-ai/codebuddy-code`) installation, terminal sign-in, and updates.",
+                  "Connects via the official CLI (`codebuddy --acp`) with one-click npm (`@tencent-ai/codebuddy-code`) installation, terminal sign-in, and updates.",
               },
               {
                 id: "copilot",

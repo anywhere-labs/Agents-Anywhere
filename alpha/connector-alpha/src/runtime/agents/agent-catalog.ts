@@ -63,6 +63,11 @@ export interface CatalogAgent {
   serverPrograms?: readonly string[];
   /** Optional ACP protocol version pin when a server closes on v2 probe (defaults to `"auto"`). */
   acpPreferredVersion?: 1 | 2;
+  /**
+   * Allow an ACP v1 agent that advertises `loadSession` without `sessionCapabilities.list`
+   * (e.g. CodeBuddy's official `--acp` entry). Sessions stay managed by AA and reopen via `session/load`.
+   */
+  acpAllowNoSessionList?: boolean;
   /** Folders its installers use that are none of the usual ones (`~`: home). */
   folders?: readonly string[];
   /**
@@ -409,7 +414,10 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     website: "https://www.codebuddy.ai/cli",
     protocol: "acp",
     programs: ["codebuddy", "codebuddy-code", "cbc"],
-    serverPrograms: ["codebuddy-acp-server"],
+    // The official CLI's ACP mode exposes the full cloud model catalog (including Qwen and Kimi K3.1/K3.2),
+    // while the bundled `codebuddy-acp-server` harness can serve a stale built-in model snapshot.
+    args: ["--acp"],
+    acpAllowNoSessionList: true,
     acpPreferredVersion: 1,
     folders: ["~/.local/bin"],
     login: [],
@@ -1122,6 +1130,8 @@ export interface AgentLaunchSpec {
   native: NativeAdapterId | null;
   /** Optional ACP protocol version pin when an agent only speaks v1 or v2 on stdio. */
   acpPreferredVersion?: 1 | 2;
+  /** Allow an ACP v1 agent that omits `sessionCapabilities.list` while keeping `loadSession`. */
+  acpAllowNoSessionList?: boolean;
   command: string;
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
@@ -1165,6 +1175,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   let protocol: AgentProtocol;
   let native: NativeAdapterId | null = null;
   let acpPreferredVersion: 1 | 2 | undefined;
+  let acpAllowNoSessionList: boolean | undefined;
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};
@@ -1180,6 +1191,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     protocol = catalogAgent.protocol;
     native = catalogAgent.native ?? null;
     acpPreferredVersion = catalogAgent.acpPreferredVersion;
+    acpAllowNoSessionList = catalogAgent.acpAllowNoSessionList;
     if (options.installed === false && !config?.command) {
       return { ok: false, error: `${name} is not installed on this device` };
     }
@@ -1255,6 +1267,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         proxy,
         protocol,
         ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
+        ...(acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
         ...(agyTransport ? { agyTransport } : {}),
         ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       }),
@@ -1268,6 +1281,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       protocol,
       native,
       ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
+      ...(acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
       command,
       args,
       env,
