@@ -1631,6 +1631,22 @@ export class StateDb {
     };
   }
 
+  /**
+   * Advance a session's `updated_at` (e.g. from a local transcript mtime) and move it to the
+   * chronological position within its pinned group so the list re-orders instead of staying frozen.
+   */
+  touchSessionUpdatedAt(id: string, updatedAt: string): WorkbenchSessionMeta | null {
+    const existing = this.getSessionMeta(id);
+    if (!existing) return null;
+    const trimmed = updatedAt.trim();
+    if (!trimmed || trimmed <= existing.updated_at) return existing;
+    const sortKey = computeChronologicalSessionSortKey(this.db, existing.pinned, existing.cwd, trimmed);
+    this.db
+      .prepare("UPDATE sessions_meta SET updated_at = ?, sort_key = ? WHERE id = ?")
+      .run(trimmed, sortKey, id);
+    return { ...existing, updated_at: trimmed, sort_key: sortKey };
+  }
+
   listSessionsMeta(opts?: {
     cwd?: string;
     agentId?: string;

@@ -137,6 +137,9 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
             ? { acpPreferredVersion: catalogEntry.acpPreferredVersion }
             : {}),
           ...(catalogEntry.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+          ...(catalogEntry.sessionTranscriptDirs?.length
+            ? { sessionTranscriptDirs: catalogEntry.sessionTranscriptDirs }
+            : {}),
           ...(catalogEntry.scratchDirs ? { scratchDirs: catalogEntry.scratchDirs } : {}),
           ...(SKILL_TARGETS_BY_AGENT[catalogEntry.id]
             ? {
@@ -178,6 +181,9 @@ function buildAcpAgentPlugin(catalogEntry: CatalogAgent): BuiltinPluginPackage {
               ? { acpPreferredVersion: catalogEntry.acpPreferredVersion }
               : {}),
             ...(catalogEntry.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+            ...(catalogEntry.sessionTranscriptDirs?.length
+              ? { sessionTranscriptDirs: catalogEntry.sessionTranscriptDirs }
+              : {}),
           }),
         ops,
         auth,

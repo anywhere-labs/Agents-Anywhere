@@ -151,6 +151,11 @@ export interface AgentPluginManifest {
   readonly programEnv?: string;
   readonly acpPreferredVersion?: 1 | 2;
   readonly acpAllowNoSessionList?: boolean;
+  /**
+   * Optional local directories (wildcards allowed per segment, e.g. `~/.codebuddy/projects/*`)
+   * containing `<sessionId>.jsonl` transcripts for ACP agents without `session/list`.
+   */
+  readonly sessionTranscriptDirs?: readonly string[];
   readonly installUrl?: string;
   readonly installMethods?: readonly AgentInstallMethod[];
   readonly npmPackageSpec?: string;

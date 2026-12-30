@@ -296,6 +296,16 @@ export class HubCatalogRegistry {
     return this.defaultScratchDirs(agentId);
   }
 
+  sessionTranscriptDirs(agentId: string): readonly string[] | undefined {
+    const dirs = this.manifestsById.get(agentId)?.sessionTranscriptDirs;
+    return dirs && dirs.length > 0 ? dirs : undefined;
+  }
+
+  /** False for ACP agents that do not advertise `session/list` (their list result cannot imply deletion). */
+  hasAuthoritativeSessionList(agentId: string): boolean {
+    return this.manifestsById.get(agentId)?.acpAllowNoSessionList !== true;
+  }
+
   effectiveAutoTitle(agentId: string): boolean | undefined {
     const manifest = this.manifestsById.get(agentId);
     if (!manifest || manifest.defaultAutoTitle === undefined) return undefined;
@@ -771,6 +781,9 @@ export class HubCatalogRegistry {
         ? { acpPreferredVersion: manifest.acpPreferredVersion }
         : {}),
       ...(manifest.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+      ...(manifest.sessionTranscriptDirs?.length
+        ? { sessionTranscriptDirs: manifest.sessionTranscriptDirs }
+        : {}),
       ...projectLegacyLaunchSpecFields(agentId, settings),
       fingerprint,
     };
@@ -805,6 +818,7 @@ export class HubCatalogRegistry {
       ...(m.programEnv !== undefined ? { programEnv: m.programEnv } : {}),
       ...(m.acpPreferredVersion !== undefined ? { acpPreferredVersion: m.acpPreferredVersion } : {}),
       ...(m.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+      ...(m.sessionTranscriptDirs?.length ? { sessionTranscriptDirs: m.sessionTranscriptDirs } : {}),
       ...(m.capabilities?.supportsArgs !== undefined ? { supportsArgs: m.capabilities.supportsArgs } : {}),
       ...(m.loginArgs ? { login: m.loginArgs } : {}),
       ...(m.logoutArgs ? { logout: m.logoutArgs } : {}),

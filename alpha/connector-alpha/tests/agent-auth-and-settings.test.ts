@@ -559,6 +559,7 @@ test("CodeBuddy catalog entry launches official CLI --acp (not the companion har
   assert.equal(codebuddy.serverPrograms, undefined);
   assert.equal(codebuddy.acpPreferredVersion, 1);
   assert.equal(codebuddy.acpAllowNoSessionList, true);
+  assert.deepEqual(codebuddy.sessionTranscriptDirs, ["~/.codebuddy/projects/*"]);
   assert.deepEqual(codebuddy.login, []);
   assert.deepEqual(codebuddy.scratchDirs, ["~/.codebuddy"]);
 

@@ -21,6 +21,7 @@ import {
   PiDriverPlugin,
   WorkBuddyDriverPlugin,
 } from "./native-drivers.js";
+import { withAcpSessionFreshness } from "../acp-session-freshness.js";
 import { aapClientToHandler, defineAgentDriverPlugin } from "./registry.js";
 import type { BuiltinAgentDriverDeps } from "./types.js";
 
@@ -58,8 +59,11 @@ export const AcpDriverPlugin = defineAgentDriverPlugin<void>("agent-driver:acp",
       await adapter.close().catch(() => undefined);
       throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
     }
+    const handler = withAcpSessionFreshness(adapter, {
+      ...(spec.sessionTranscriptDirs ? { transcriptDirs: spec.sessionTranscriptDirs } : {}),
+    });
     return {
-      handler: adapter,
+      handler,
       protocolVersion: adapter.negotiatedProtocolVersion,
       close: () => adapter.close(),
       onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),

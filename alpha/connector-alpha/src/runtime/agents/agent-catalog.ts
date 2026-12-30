@@ -68,6 +68,11 @@ export interface CatalogAgent {
    * (e.g. CodeBuddy's official `--acp` entry). Sessions stay managed by AA and reopen via `session/load`.
    */
   acpAllowNoSessionList?: boolean;
+  /**
+   * Local directories (wildcards allowed per segment) containing `<sessionId>.jsonl` transcripts,
+   * for ACP agents without `session/list` so AA can refresh audit timestamps and reload external edits.
+   */
+  sessionTranscriptDirs?: readonly string[];
   /** Folders its installers use that are none of the usual ones (`~`: home). */
   folders?: readonly string[];
   /**
@@ -418,6 +423,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     // while the bundled `codebuddy-acp-server` harness can serve a stale built-in model snapshot.
     args: ["--acp"],
     acpAllowNoSessionList: true,
+    sessionTranscriptDirs: ["~/.codebuddy/projects/*"],
     acpPreferredVersion: 1,
     folders: ["~/.local/bin"],
     login: [],
@@ -1132,6 +1138,8 @@ export interface AgentLaunchSpec {
   acpPreferredVersion?: 1 | 2;
   /** Allow an ACP v1 agent that omits `sessionCapabilities.list` while keeping `loadSession`. */
   acpAllowNoSessionList?: boolean;
+  /** Local transcript directories used to refresh timestamp / external edits without `session/list`. */
+  sessionTranscriptDirs?: readonly string[];
   command: string;
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
@@ -1176,6 +1184,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   let native: NativeAdapterId | null = null;
   let acpPreferredVersion: 1 | 2 | undefined;
   let acpAllowNoSessionList: boolean | undefined;
+  let sessionTranscriptDirs: readonly string[] | undefined;
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};
@@ -1192,6 +1201,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     native = catalogAgent.native ?? null;
     acpPreferredVersion = catalogAgent.acpPreferredVersion;
     acpAllowNoSessionList = catalogAgent.acpAllowNoSessionList;
+    sessionTranscriptDirs = catalogAgent.sessionTranscriptDirs;
     if (options.installed === false && !config?.command) {
       return { ok: false, error: `${name} is not installed on this device` };
     }
@@ -1268,6 +1278,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         protocol,
         ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
         ...(acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+        ...(sessionTranscriptDirs?.length ? { sessionTranscriptDirs } : {}),
         ...(agyTransport ? { agyTransport } : {}),
         ...(codexDesktopBridge ? { codexDesktopBridge: true } : {}),
       }),
@@ -1282,6 +1293,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       native,
       ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
       ...(acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+      ...(sessionTranscriptDirs?.length ? { sessionTranscriptDirs } : {}),
       command,
       args,
       env,
