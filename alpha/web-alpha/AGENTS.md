@@ -19,7 +19,7 @@
 
 - 用真实数据状态和已有组件看效果。右侧面板复用 [Dock](components/workbench/dock.tsx)，窄窗口检查覆盖、关闭、焦点和返回路径。手机优先沿用已有的底部面板。只要求预览时不要改正式导航。
 - 复用主题变量、两级圆角（`superellipse(1.35)` 与 `round`）和现有中西文字体（HarmonyOS Sans SC 仅覆盖中日韩字符），不在 TSX 里硬编码颜色（页面主题色配置除外）。提示用 `text-xs`，常规控件用 `text-sm`，对话正文用 `text-reading`，手机输入框用 `text-base` 避免 iOS 聚焦放大。次要信息用弱化色，保留可读字号。
-- [中英文资源](lib/locales/) 的键和占位符保持一致。权限和额度写成用户能理解的说明，不显示原始字段名。语言切换只放在「设置 › 通用」。侧栏品牌字不加悬停效果，移动端的侧栏按钮保留独立入口。界面改动检查深浅色、长文本、空状态和失败恢复。
+- [多语言资源](lib/locales/) 的键和占位符保持一致（当前为 `en`、`zh-CN`、`pt-BR`）。权限和额度写成用户能理解的说明，不显示原始字段名。语言切换只放在「设置 › 通用」。侧栏品牌字不加悬停效果，移动端的侧栏按钮保留独立入口。界面改动检查深浅色、长文本、空状态和失败恢复。
 - **WebView 专用修正**只放在 `components/mobile-embed/` 或 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域，禁止写入 `components/ui/`。涉及键盘、安全区、滚动和嵌套面板时，按同通道 Android 指南验证多版本 WebView，报告实测设备、内核版本和缺口，并回看桌面与浏览器。
 - Desktop 静态导出不能依赖服务端路由、中间件、Server Actions、`headers()` 或 `cookies()`。动态路由由布局的 `generateStaticParams` 返回 `exportPlaceholderParams`，配合 `PathKeyed` 和 `useRouteParams`。验证直接打开、刷新和切换会话。
 

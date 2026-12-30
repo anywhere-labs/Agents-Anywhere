@@ -13,6 +13,7 @@ import type { Context } from "cordis"
 import type { MeshCallRpc, RpcDuplex } from "meshcall/web"
 
 import type { ControlHttpResponse } from "@/lib/api/control-http"
+import { localeFromLanguageTag } from "@/lib/i18n"
 import {
   createDefaultHostMirrorSnapshot,
   mountHostCapabilities,
@@ -343,7 +344,7 @@ export function createMobileBridgeHostServices(
     if (mirrorRouteAndLocale) {
       cleanups.push(
         bridge.on("chrome.locale", (msg) => {
-          mirrorStore.patch({ locale: msg.locale.toLowerCase().startsWith("en") ? "en" : "zh-CN" })
+          mirrorStore.patch({ locale: localeFromLanguageTag(msg.locale) })
         }),
       )
       cleanups.push(

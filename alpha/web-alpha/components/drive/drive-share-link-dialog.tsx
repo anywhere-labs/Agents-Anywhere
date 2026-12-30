@@ -20,7 +20,7 @@ import {
 import { ControlApiError } from "@/lib/api/control-http"
 import { createHostDriveClient } from "@/lib/api/host-http-client"
 import type { DriveRow } from "@/lib/drive/entries"
-import { intlLocale } from "@/lib/i18n"
+import { intlLocale, type Locale } from "@/lib/i18n"
 import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import type { DriveShareLinkView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -52,7 +52,7 @@ export function availableShareLinkPresets(fileExpiresAt: string, nowMs = Date.no
   )
 }
 
-function formatExpiryDate(iso: string, locale: "en" | "zh-CN"): string {
+function formatExpiryDate(iso: string, locale: Locale): string {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return iso
   return new Intl.DateTimeFormat(intlLocale(locale), {

@@ -30,12 +30,12 @@ import {
   normalizeServerUrl,
   type PublicAnnouncement,
 } from "@/lib/api/control-http"
-import { intlLocale } from "@/lib/i18n"
+import { intlLocale, type Locale } from "@/lib/i18n"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 
 const RECHECK_INTERVAL_MS = 60_000
 
-function formatAnnouncementTime(iso: string, locale: "en" | "zh-CN"): string {
+function formatAnnouncementTime(iso: string, locale: Locale): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
   return new Intl.DateTimeFormat(intlLocale(locale), {

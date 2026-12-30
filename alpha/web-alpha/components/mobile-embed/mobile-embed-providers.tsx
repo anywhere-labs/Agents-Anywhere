@@ -26,6 +26,7 @@ import { toast, useSonner } from "sonner"
 import { HtmlLang, setLocale, useI18n } from "@/components/i18n-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
+import { localeFromLanguageTag } from "@/lib/i18n"
 import {
   normalizeWorkspaceProjectPatch,
   useKernelPlugin,
@@ -377,8 +378,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       })
     })
     const offLocale = bridge.on("chrome.locale", (msg) => {
-      const next = msg.locale.toLowerCase().startsWith("en") ? "en" : "zh-CN"
-      setLocale(next)
+      setLocale(localeFromLanguageTag(msg.locale))
     })
     const offPrefs = bridge.on("chrome.prefs", (msg) => {
       const patch: Partial<WorkbenchLocalPrefs> = {}
