@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.platform
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.Application
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.ClockService
@@ -161,12 +163,12 @@ class AndroidApkDownloader internal constructor(
                 val response = call.awaitResponse()
                 response.use { resp ->
                     if (!resp.isSuccessful) {
-                        throw AppUpdateException.Network("下载失败（HTTP ${resp.code}）")
+                        throw AppUpdateException.Network(l10n("下载失败（HTTP {0}）", resp.code))
                     }
                     val body = resp.body
                     val contentType = resp.header("Content-Type").orEmpty().lowercase()
                     if (contentType.contains("text/html")) {
-                        throw AppUpdateException.Network("下载链接返回了非安装包内容")
+                        throw AppUpdateException.Network(l10n("下载链接返回了非安装包内容"))
                     }
                     val totalBytes = body.contentLength().takeIf { it > 0L }
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -212,7 +214,7 @@ class AndroidApkDownloader internal constructor(
                         throw CancellationException("Download scope was disposed")
                     }
                     if (downloaded <= 0L) {
-                        throw AppUpdateException.Network("下载的安装包为空")
+                        throw AppUpdateException.Network(l10n("下载的安装包为空"))
                     }
 
                     val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
@@ -245,7 +247,7 @@ class AndroidApkDownloader internal constructor(
             ) {
                 throw CancellationException("Download cancelled", err)
             }
-            throw AppUpdateException.Network(err.message ?: "下载安装包时发生网络错误", err)
+            throw AppUpdateException.Network(err.message ?: l10n("下载安装包时发生网络错误"), err)
         } finally {
             detachAbort?.invoke()
             if (partFile.exists()) {

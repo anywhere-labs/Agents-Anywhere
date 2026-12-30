@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,7 +144,7 @@ fun AppUpdateSheet(
         val showPermissionBanner = update.supportsInAppApkUpdate &&
             (update.awaitingInstallPermission || (update.status == AppUpdateStatus.READY && !canInstallPackages))
 
-        SheetHeader(title = "软件更新", onLeading = onDismiss)
+        SheetHeader(title = l10n("软件更新"), onLeading = onDismiss)
 
         Column(
             Modifier
@@ -216,14 +218,14 @@ fun AppUpdateSheet(
                     ) {
                         if (isPrerelease) {
                             GlassBadgePill(
-                                text = "预览版",
+                                text = l10n("预览版"),
                                 textColor = c.label,
                                 backgroundColor = c.groupedFill,
                             )
                         }
                         if (isStoreChannel) {
                             GlassBadgePill(
-                                text = if (storeLabel != null) "商店渠道 · $storeLabel" else "商店渠道",
+                                text = if (storeLabel != null) l10n("商店渠道 · {0}", storeLabel) else l10n("商店渠道"),
                                 textColor = c.secondaryLabel,
                                 backgroundColor = c.groupedFill,
                             )
@@ -264,22 +266,22 @@ fun AppUpdateSheet(
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         UIKitText(
-                            text = "需要允许安装应用更新",
+                            text = l10n("需要允许安装应用更新"),
                             font = UIKitFonts.subheadline,
                             weight = 600,
                             color = c.label,
                         )
                         UIKitText(
                             text = if (update.awaitingInstallPermission) {
-                                "在系统设置中开启「允许来自此来源的应用」后，返回此处即可自动继续安装。"
+                                l10n("在系统设置中开启「允许来自此来源的应用」后，返回此处即可自动继续安装。")
                             } else {
-                                "首次应用内更新前，需在系统设置中允许此应用安装更新包。"
+                                l10n("首次应用内更新前，需在系统设置中允许此应用安装更新包。")
                             },
                             font = UIKitFonts.footnote,
                             color = c.secondaryLabel,
                         )
                         UIKitText(
-                            text = "打开系统安装权限设置",
+                            text = l10n("打开系统安装权限设置"),
                             font = UIKitFonts.footnote,
                             weight = 600,
                             color = c.orange,
@@ -332,7 +334,7 @@ fun AppUpdateSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         UIKitText(
-                            text = "更新内容",
+                            text = l10n("更新内容"),
                             font = UIKitFonts.subheadline,
                             weight = 500,
                             color = c.secondaryLabel,
@@ -343,13 +345,13 @@ fun AppUpdateSheet(
                                 Modifier.pressable(Press.Dim) {
                                     if (!SystemBrowserLauncher.open(context, releaseUrl)) {
                                         assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
-                                        navigation.showToast("已复制版本发布页链接")
+                                        navigation.showToast(l10n("已复制版本发布页链接"))
                                     }
                                 },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                UIKitText("发布页面", font = UIKitFonts.caption, color = c.secondaryLabel)
+                                UIKitText(l10n("发布页面"), font = UIKitFonts.caption, color = c.secondaryLabel)
                                 UIKitSymbol("ArrowUpRight", size = 12.dp, tint = c.tertiaryLabel)
                             }
                         }
@@ -396,7 +398,7 @@ fun AppUpdateSheet(
 
                 update.status == AppUpdateStatus.READY -> {
                     GlassButton(
-                        title = "立即安装更新",
+                        title = l10n("立即安装更新"),
                         symbol = "RotateCcw",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -409,7 +411,7 @@ fun AppUpdateSheet(
 
                 update.status == AppUpdateStatus.INSTALLING -> {
                     GlassButton(
-                        title = "正在打开安装程序…",
+                        title = l10n("正在打开安装程序…"),
                         prominent = true,
                         loading = true,
                         enabled = false,
@@ -420,7 +422,7 @@ fun AppUpdateSheet(
 
                 update.status == AppUpdateStatus.VERIFYING -> {
                     GlassButton(
-                        title = "正在校验安装包…",
+                        title = l10n("正在校验安装包…"),
                         prominent = true,
                         loading = true,
                         enabled = false,
@@ -431,7 +433,7 @@ fun AppUpdateSheet(
 
                 update.status == AppUpdateStatus.DOWNLOADING -> {
                     GlassButton(
-                        title = "停止下载",
+                        title = l10n("停止下载"),
                         symbol = "X",
                         prominent = false,
                         modifier = Modifier.fillMaxWidth(),
@@ -446,7 +448,7 @@ fun AppUpdateSheet(
                     val releaseUrl = update.releasePageUrl?.takeIf { it.isNotBlank() }
                         ?: GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
                     GlassButton(
-                        title = "前往发布页面",
+                        title = l10n("前往发布页面"),
                         symbol = "ArrowUpRight",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -454,7 +456,7 @@ fun AppUpdateSheet(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (!SystemBrowserLauncher.open(context, releaseUrl)) {
                                 assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
-                                navigation.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                navigation.showToast(l10n("未找到可用浏览器，已复制版本发布页链接"))
                             }
                         },
                     )
@@ -462,7 +464,7 @@ fun AppUpdateSheet(
 
                 !latestClean.isNullOrBlank() && update.hasVerifiedDirectApk -> {
                     GlassButton(
-                        title = "立即下载",
+                        title = l10n("立即下载"),
                         symbol = "ArrowDownToLine",
                         prominent = true,
                         enabled = !update.isBusy,
@@ -476,7 +478,7 @@ fun AppUpdateSheet(
 
                 else -> {
                     GlassButton(
-                        title = if (update.status == AppUpdateStatus.CHECKING) "正在检查更新…" else "检查更新",
+                        title = if (update.status == AppUpdateStatus.CHECKING) l10n("正在检查更新…") else l10n("检查更新"),
                         symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
                         prominent = true,
                         loading = update.status == AppUpdateStatus.CHECKING,
@@ -499,7 +501,7 @@ fun AppUpdateSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     GlassButton(
-                        title = "忽略此版本",
+                        title = l10n("忽略此版本"),
                         enabled = !update.isBusy,
                         height = 44.dp,
                         font = UIKitFonts.subheadline,
@@ -510,7 +512,7 @@ fun AppUpdateSheet(
                         },
                     )
                     GlassButton(
-                        title = "暂不更新",
+                        title = l10n("暂不更新"),
                         enabled = update.status != AppUpdateStatus.INSTALLING,
                         height = 44.dp,
                         font = UIKitFonts.subheadline,
@@ -524,7 +526,7 @@ fun AppUpdateSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     GlassButton(
-                        title = "重新检查",
+                        title = l10n("重新检查"),
                         symbol = "RefreshCw",
                         enabled = !update.isBusy,
                         height = 44.dp,
@@ -536,7 +538,7 @@ fun AppUpdateSheet(
                         },
                     )
                     GlassButton(
-                        title = "关闭",
+                        title = l10n("关闭"),
                         height = 44.dp,
                         font = UIKitFonts.subheadline,
                         modifier = Modifier.weight(1f),
@@ -553,7 +555,7 @@ fun AppUpdateSheet(
                         AppUpdateStatus.INSTALLING,
                     )
                 GlassButton(
-                    title = if (hasPendingUpdate) "暂不更新" else "关闭",
+                    title = if (hasPendingUpdate) l10n("暂不更新") else l10n("关闭"),
                     enabled = update.status != AppUpdateStatus.INSTALLING,
                     height = 44.dp,
                     font = UIKitFonts.subheadline,
@@ -608,16 +610,16 @@ internal fun UpdateDownloadProgressCard(
     )
 
     val leftSummary = when (update.status) {
-        AppUpdateStatus.VERIFYING -> "正在核对完整性与应用签名…"
-        AppUpdateStatus.INSTALLING -> "正在打开系统安装程序…"
+        AppUpdateStatus.VERIFYING -> l10n("正在核对完整性与应用签名…")
+        AppUpdateStatus.INSTALLING -> l10n("正在打开系统安装程序…")
         else -> {
             val total = update.totalBytes
             if (total != null && total > 0L) {
                 "${formatFileSize(update.downloadedBytes)} / ${formatFileSize(total)}"
             } else if (update.downloadedBytes > 0L) {
-                "已下载 ${formatFileSize(update.downloadedBytes)}"
+                l10n("已下载 {0}", formatFileSize(update.downloadedBytes))
             } else {
-                "正在连接下载服务…"
+                l10n("正在连接下载服务…")
             }
         }
     }
@@ -687,7 +689,7 @@ private fun FormattedReleaseNotes(rawNotes: String?) {
 
     if (blocks.isEmpty()) {
         UIKitText(
-            text = "包含稳定性改进与细节优化。",
+            text = l10n("包含稳定性改进与细节优化。"),
             font = UIKitFonts.subheadline,
             color = c.secondaryLabel,
         )
@@ -883,43 +885,43 @@ private fun formatReleaseDate(iso: String?): String? {
 }
 
 internal fun resolveSheetHeroTitle(update: AppUpdateState): String = when (update.status) {
-    AppUpdateStatus.READY -> "新版本已准备就绪"
-    AppUpdateStatus.VERIFYING -> "正在校验安装包"
-    AppUpdateStatus.INSTALLING -> "正在打开安装程序"
-    AppUpdateStatus.DOWNLOADING -> "正在下载新版本"
-    AppUpdateStatus.AVAILABLE -> "发现新版本"
-    AppUpdateStatus.PACKAGE_UNAVAILABLE -> "安装包暂不可用"
-    AppUpdateStatus.CHECKING -> "正在检查更新"
-    AppUpdateStatus.ERROR -> if (!update.latestVersion.isNullOrBlank()) "更新下载未完成" else "无法检查更新"
-    AppUpdateStatus.UP_TO_DATE, AppUpdateStatus.IDLE -> "当前已是最新版本"
+    AppUpdateStatus.READY -> l10n("新版本已准备就绪")
+    AppUpdateStatus.VERIFYING -> l10n("正在校验安装包")
+    AppUpdateStatus.INSTALLING -> l10n("正在打开安装程序")
+    AppUpdateStatus.DOWNLOADING -> l10n("正在下载新版本")
+    AppUpdateStatus.AVAILABLE -> l10n("发现新版本")
+    AppUpdateStatus.PACKAGE_UNAVAILABLE -> l10n("安装包暂不可用")
+    AppUpdateStatus.CHECKING -> l10n("正在检查更新")
+    AppUpdateStatus.ERROR -> if (!update.latestVersion.isNullOrBlank()) l10n("更新下载未完成") else l10n("无法检查更新")
+    AppUpdateStatus.UP_TO_DATE, AppUpdateStatus.IDLE -> l10n("当前已是最新版本")
 }
 
 internal fun resolveSheetHeroSubtitle(update: AppUpdateState): String = when (update.status) {
     AppUpdateStatus.READY ->
-        "安装包已通过完整性与签名校验，安装后不会影响已有账号与设置。"
+        l10n("安装包已通过完整性与签名校验，安装后不会影响已有账号与设置。")
     AppUpdateStatus.VERIFYING ->
-        "正在核对安装包完整性与应用签名，请稍候。"
+        l10n("正在核对安装包完整性与应用签名，请稍候。")
     AppUpdateStatus.INSTALLING ->
-        "请在系统安装界面确认覆盖安装。"
+        l10n("请在系统安装界面确认覆盖安装。")
     AppUpdateStatus.DOWNLOADING ->
-        "下载将在后台继续，你可以先返回继续使用工作台。"
+        l10n("下载将在后台继续，你可以先返回继续使用工作台。")
     AppUpdateStatus.AVAILABLE ->
         if (update.supportsInAppApkUpdate) {
-            "新版本已发布，下载完成后将自动核验安装包签名。"
+            l10n("新版本已发布，下载完成后将自动核验安装包签名。")
         } else {
-            val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "应用商店"
+            val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: l10n("应用商店")
             val lead = if (storeName.first().code < 128 && storeName.first().isLetterOrDigit()) " " else ""
             val trail = if (storeName.last().code < 128 && storeName.last().isLetterOrDigit()) " " else ""
-            "此应用通过${lead}${storeName}${trail}安装，请前往商店获取最新更新。"
+            l10n("此应用通过{0}{1}{2}安装，请前往商店获取最新更新。", lead, storeName, trail)
         }
     AppUpdateStatus.PACKAGE_UNAVAILABLE ->
-        "已发现新版本，但当前安装包仍在发布准备中。你可以前往发布页面查看，或稍后再试。"
+        l10n("已发现新版本，但当前安装包仍在发布准备中。你可以前往发布页面查看，或稍后再试。")
     AppUpdateStatus.CHECKING ->
-        "正在查询最新版本信息…"
+        l10n("正在查询最新版本信息…")
     AppUpdateStatus.ERROR ->
-        "请确认网络连接正常后重试。"
+        l10n("请确认网络连接正常后重试。")
     AppUpdateStatus.UP_TO_DATE, AppUpdateStatus.IDLE ->
-        "当前运行的是最新可用版本。"
+        l10n("当前运行的是最新可用版本。")
 }
 
 internal fun shouldShowIgnoreUpdateAction(update: AppUpdateState): Boolean {
@@ -930,8 +932,8 @@ internal fun shouldShowIgnoreUpdateAction(update: AppUpdateState): Boolean {
 }
 
 internal fun formatStoreUpdateActionLabel(storeDisplayName: String?): String {
-    val name = storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "应用商店"
+    val name = storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: l10n("应用商店")
     val leadSpace = if (name.first().code < 128 && name.first().isLetterOrDigit()) " " else ""
     val trailSpace = if (name.last().code < 128 && name.last().isLetterOrDigit()) " " else ""
-    return "前往${leadSpace}${name}${trailSpace}更新"
+    return l10n("前往{0}{1}{2}更新", leadSpace, name, trailSpace)
 }

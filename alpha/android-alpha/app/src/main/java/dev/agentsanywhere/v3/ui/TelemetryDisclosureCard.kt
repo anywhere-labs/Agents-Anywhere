@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,74 +89,74 @@ data class TelemetryStrings(
  */
 object TelemetryCopy {
     val zh: TelemetryStrings = TelemetryStrings(
-        sectionTitle = "用户体验改进计划",
-        appSwitchTitle = "用户体验改进计划",
-        appSwitchSubtitle = "帮助改进此应用的稳定性与常用功能，可随时关闭。",
-        deviceSwitchTitle = "用户体验改进计划",
-        deviceSwitchSubtitle = "帮助改进这台电脑的连接稳定性与 Agent 兼容性，可随时关闭。",
-        learnMore = "了解详情",
-        gotIt = "知道了",
-        dialogIntro = "开启后，应用会匿名告诉我们哪些功能常用、哪些地方容易卡顿或出错，帮助我们优先修问题、适配更多 Agent，并把常用体验做得更顺手。你可以随时关闭。",
-        statusEnabled = "已开启",
-        statusDisabled = "已关闭",
-        statusEnvDisabled = "环境变量已禁用",
-        envLockCaption = "这台电脑已通过环境变量关闭，无法在此修改。",
-        deviceOfflineCaption = "设备当前离线，连接后可修改此设置。",
-        collectedHeading = "会收集什么",
+        sectionTitle = l10n("用户体验改进计划"),
+        appSwitchTitle = l10n("用户体验改进计划"),
+        appSwitchSubtitle = l10n("帮助改进此应用的稳定性与常用功能，可随时关闭。"),
+        deviceSwitchTitle = l10n("用户体验改进计划"),
+        deviceSwitchSubtitle = l10n("帮助改进这台电脑的连接稳定性与 Agent 兼容性，可随时关闭。"),
+        learnMore = l10n("了解详情"),
+        gotIt = l10n("知道了"),
+        dialogIntro = l10n("开启后，应用会匿名告诉我们哪些功能常用、哪些地方容易卡顿或出错，帮助我们优先修问题、适配更多 Agent，并把常用体验做得更顺手。你可以随时关闭。"),
+        statusEnabled = l10n("已开启"),
+        statusDisabled = l10n("已关闭"),
+        statusEnvDisabled = l10n("环境变量已禁用"),
+        envLockCaption = l10n("这台电脑已通过环境变量关闭，无法在此修改。"),
+        deviceOfflineCaption = l10n("设备当前离线，连接后可修改此设置。"),
+        collectedHeading = l10n("会收集什么"),
         collectedItems = listOf(
             TelemetryDisclosureItem(
-                title = "版本与运行环境",
-                detail = "应用版本、系统版本、设备类型，以及 Android 系统内置浏览器的大版本（用于排查页面显示和滚动兼容问题）。",
+                title = l10n("版本与运行环境"),
+                detail = l10n("应用版本、系统版本、设备类型，以及 Android 系统内置浏览器的大版本（用于排查页面显示和滚动兼容问题）。"),
             ),
             TelemetryDisclosureItem(
-                title = "内置 Agent 使用情况",
-                detail = "安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。",
+                title = l10n("内置 Agent 使用情况"),
+                detail = l10n("安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。"),
             ),
             TelemetryDisclosureItem(
-                title = "常用功能频次",
-                detail = "终端、文件浏览、端口预览、推送通知等常用功能的打开次数。",
+                title = l10n("常用功能频次"),
+                detail = l10n("终端、文件浏览、端口预览、推送通知等常用功能的打开次数。"),
             ),
             TelemetryDisclosureItem(
-                title = "稳定性与出错类型",
-                detail = "连接大致耗时区间，以及连接或界面出错时的粗略分类。",
+                title = l10n("稳定性与出错类型"),
+                detail = l10n("连接大致耗时区间，以及连接或界面出错时的粗略分类。"),
             ),
         ),
         deviceCollectedItems = listOf(
             TelemetryDisclosureItem(
-                title = "版本与运行环境",
-                detail = "应用版本、操作系统类型和版本、设备类型以及所处发布通道。",
+                title = l10n("版本与运行环境"),
+                detail = l10n("应用版本、操作系统类型和版本、设备类型以及所处发布通道。"),
             ),
             TelemetryDisclosureItem(
-                title = "内置 Agent 使用情况",
-                detail = "这台电脑上安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。",
+                title = l10n("内置 Agent 使用情况"),
+                detail = l10n("这台电脑上安装了哪些内置 Agent、启动和使用的次数，以及当前使用的连接方式。"),
             ),
             TelemetryDisclosureItem(
-                title = "常用功能频次",
-                detail = "终端、文件浏览、端口预览、回退、推送通知等常用功能的打开次数。",
+                title = l10n("常用功能频次"),
+                detail = l10n("终端、文件浏览、端口预览、回退、推送通知等常用功能的打开次数。"),
             ),
             TelemetryDisclosureItem(
-                title = "稳定性与出错类型",
-                detail = "连接大致耗时区间，以及安装、更新、启动或界面出错时的粗略分类。",
+                title = l10n("稳定性与出错类型"),
+                detail = l10n("连接大致耗时区间，以及安装、更新、启动或界面出错时的粗略分类。"),
             ),
         ),
-        neverCollectedHeading = "不会收集什么",
+        neverCollectedHeading = l10n("不会收集什么"),
         neverCollectedItems = listOf(
             TelemetryDisclosureItem(
-                title = "对话与代码内容",
-                detail = "绝不读取或发送你的提问、回复、对话标题、源代码、文件内容或终端输出。",
+                title = l10n("对话与代码内容"),
+                detail = l10n("绝不读取或发送你的提问、回复、对话标题、源代码、文件内容或终端输出。"),
             ),
             TelemetryDisclosureItem(
-                title = "路径与个人身份",
-                detail = "不收集文件夹路径、仓库名、电脑名称、账号邮箱、登录状态或网络地址。",
+                title = l10n("路径与个人身份"),
+                detail = l10n("不收集文件夹路径、仓库名、电脑名称、账号邮箱、登录状态或网络地址。"),
             ),
             TelemetryDisclosureItem(
-                title = "密钥与自定义信息",
-                detail = "不收集模型密钥、令牌或命令行参数；自定义 Agent 统一只记为「自定义」。",
+                title = l10n("密钥与自定义信息"),
+                detail = l10n("不收集模型密钥、令牌或命令行参数；自定义 Agent 统一只记为「自定义」。"),
             ),
         ),
-        handlingHeading = "数据如何处理",
-        handlingBody = "所有信息都会先在本地去掉敏感内容，再通过每月自动更换的随机匿名编号发送，不带你的登录账号，无法关联到你本人，也无法跨月追踪设备。我们只汇总统计整体趋势；关闭开关后会立刻停止发送并清空本地未发出的缓存。",
-        saveFailedFallback = "保存用户体验改进计划设置失败，请稍后重试。",
+        handlingHeading = l10n("数据如何处理"),
+        handlingBody = l10n("所有信息都会先在本地去掉敏感内容，再通过每月自动更换的随机匿名编号发送，不带你的登录账号，无法关联到你本人，也无法跨月追踪设备。我们只汇总统计整体趋势；关闭开关后会立刻停止发送并清空本地未发出的缓存。"),
+        saveFailedFallback = l10n("保存用户体验改进计划设置失败，请稍后重试。"),
     )
 
     val en: TelemetryStrings = TelemetryStrings(

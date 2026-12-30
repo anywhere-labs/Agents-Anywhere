@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.push
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -42,24 +44,24 @@ object NotificationChannels {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val alerts = NotificationChannel(
             CHANNEL_ALERTS,
-            "审批与异常提醒",
+            l10n("审批与异常提醒"),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Agent 等待确认审批或任务出错时的高优先级提醒"
+            description = l10n("Agent 等待确认审批或任务出错时的高优先级提醒")
         }
         val activity = NotificationChannel(
             CHANNEL_ACTIVITY,
-            "任务动态",
+            l10n("任务动态"),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Agent 任务完成与一般活动通知"
+            description = l10n("Agent 任务完成与一般活动通知")
         }
         val quiet = NotificationChannel(
             CHANNEL_QUIET,
-            "静默提醒与提问",
+            l10n("静默提醒与提问"),
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Agent 非阻塞提问或关闭提示音时的静默横幅提醒"
+            description = l10n("Agent 非阻塞提问或关闭提示音时的静默横幅提醒")
             setSound(null, null)
             enableVibration(false)
         }

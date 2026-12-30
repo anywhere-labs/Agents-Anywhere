@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -37,7 +39,7 @@ fun SessionDetailsSheet(
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
         val haptics = LocalHapticFeedback.current
 
-        SheetHeader(title = "对话详情") { onDismiss() }
+        SheetHeader(title = l10n("对话详情")) { onDismiss() }
 
         InsetGroupedList(
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -47,39 +49,39 @@ fun SessionDetailsSheet(
                 val resolvedTitle = SessionTitles
                     .conversationTitle(session?.title, summaryTitle)
                     ?.takeIf { it.isNotBlank() }
-                    ?: "未命名对话"
-                GroupedValueRow("标题", resolvedTitle, maxValueLines = 2)
+                    ?: l10n("未命名对话")
+                GroupedValueRow(l10n("标题"), resolvedTitle, maxValueLines = 2)
                 GroupedDivider(indent = 18.dp)
                 GroupedValueRow(
-                    title = "对话 ID",
+                    title = l10n("对话 ID"),
                     value = sessionId,
                     mono = true,
                     trailingSymbol = "Copy",
                     maxValueLines = 2,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onCopy("对话 ID", sessionId)
+                        onCopy(l10n("对话 ID"), sessionId)
                     },
                 )
                 val nativeId = session?.nativeSessionId?.takeIf { it.isNotBlank() && it != sessionId }
                 if (nativeId != null) {
                     GroupedDivider(indent = 18.dp)
                     GroupedValueRow(
-                        title = "原生会话 ID",
+                        title = l10n("原生会话 ID"),
                         value = nativeId,
                         mono = true,
                         trailingSymbol = "Copy",
                         maxValueLines = 2,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopy("原生会话 ID", nativeId)
+                            onCopy(l10n("原生会话 ID"), nativeId)
                         },
                     )
                 }
             }
 
-            GroupedSection(header = "运行环境") {
-                GroupedValueRow("设备", deviceName)
+            GroupedSection(header = l10n("运行环境")) {
+                GroupedValueRow(l10n("设备"), deviceName)
                 session?.agent?.let { agent ->
                     GroupedDivider(indent = 18.dp)
                     GroupedValueRow("Agent", resolveAgentDisplayName(agent.id, agent.title))
@@ -87,28 +89,28 @@ fun SessionDetailsSheet(
                 session?.cwd?.takeIf { it.isNotBlank() }?.let { cwd ->
                     GroupedDivider(indent = 18.dp)
                     GroupedValueRow(
-                        title = "工作目录",
+                        title = l10n("工作目录"),
                         value = cwd,
                         mono = true,
                         trailingSymbol = "Copy",
                         maxValueLines = 2,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCopy("工作目录", cwd)
+                            onCopy(l10n("工作目录"), cwd)
                         },
                     )
                 }
                 session?.branch?.takeIf { it.isNotBlank() }?.let { branch ->
                     GroupedDivider(indent = 18.dp)
-                    GroupedValueRow("分支", branch, mono = true)
+                    GroupedValueRow(l10n("分支"), branch, mono = true)
                 }
             }
 
             if (session != null) {
-                GroupedSection(header = "统计") {
+                GroupedSection(header = l10n("统计")) {
                     var anyRow = false
                     session.turnCount?.let { turns ->
-                        GroupedValueRow("对话轮次", turns.toString())
+                        GroupedValueRow(l10n("对话轮次"), turns.toString())
                         anyRow = true
                     }
                     val used = session.usage?.contextUsedTokens
@@ -116,13 +118,13 @@ fun SessionDetailsSheet(
                     if (used != null && limit != null && limit > 0L) {
                         if (anyRow) GroupedDivider(indent = 18.dp)
                         val pct = ((used.toDouble() / limit.toDouble()) * 100.0).roundToInt()
-                        GroupedValueRow("上下文用量", "$pct%（${used / 1000}k / ${limit / 1000}k）")
+                        GroupedValueRow(l10n("上下文用量"), "$pct%（${used / 1000}k / ${limit / 1000}k）")
                         anyRow = true
                     }
                     if (anyRow) GroupedDivider(indent = 18.dp)
-                    GroupedValueRow("创建时间", formatIsoTime(session.createdAt))
+                    GroupedValueRow(l10n("创建时间"), formatIsoTime(session.createdAt))
                     GroupedDivider(indent = 18.dp)
-                    GroupedValueRow("最近更新", formatIsoTime(session.updatedAt))
+                    GroupedValueRow(l10n("最近更新"), formatIsoTime(session.updatedAt))
                 }
             }
         }

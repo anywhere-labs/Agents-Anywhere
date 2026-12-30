@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -247,13 +249,13 @@ fun LiquidGlassShowcaseStage(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             UIKitText(
-                                "通透与清晰之间",
+                                l10n("通透与清晰之间"),
                                 font = UIKitFonts.headline,
                                 weight = 600,
                                 color = c.label,
                             )
                             UIKitText(
-                                "当文字和图片从顶栏与输入框后方滑过时，液态玻璃会柔和地折射背景光影，同时保持前景按钮清晰易读。",
+                                l10n("当文字和图片从顶栏与输入框后方滑过时，液态玻璃会柔和地折射背景光影，同时保持前景按钮清晰易读。"),
                                 font = UIKitFonts.body,
                                 color = c.label,
                             )
@@ -270,7 +272,7 @@ fun LiquidGlassShowcaseStage(
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp,
-                                contentDescription = "暮色海岸光影预览图",
+                                contentDescription = l10n("暮色海岸光影预览图"),
                                 contentScale = ContentScale.Crop,
                                 modifier = frameMod,
                             )
@@ -291,12 +293,12 @@ fun LiquidGlassShowcaseStage(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             UIKitText(
-                                "日常使用保持默认 50% 即可兼顾通透与辨识度。调向「透明」更轻盈通透，调向「色调」则会在明亮或色彩丰富的画面上提供更高对比度。",
+                                l10n("日常使用保持默认 50% 即可兼顾通透与辨识度。调向「透明」更轻盈通透，调向「色调」则会在明亮或色彩丰富的画面上提供更高对比度。"),
                                 font = UIKitFonts.body,
                                 color = c.label,
                             )
                             UIKitText(
-                                "文字经过按钮区域时笔画会自然柔化，边缘仍保留细腻的折射光泽，深色与浅色外观下都保持一致的阅读体验。",
+                                l10n("文字经过按钮区域时笔画会自然柔化，边缘仍保留细腻的折射光泽，深色与浅色外观下都保持一致的阅读体验。"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
@@ -313,7 +315,7 @@ fun LiquidGlassShowcaseStage(
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp,
-                                contentDescription = "晨雾海湾光影预览图",
+                                contentDescription = l10n("晨雾海湾光影预览图"),
                                 contentScale = ContentScale.Crop,
                                 modifier = frameMod,
                             )
@@ -330,7 +332,7 @@ fun LiquidGlassShowcaseStage(
 
                     item(key = "closing_text") {
                         UIKitText(
-                            "上下滑动这一页，或在顶部与底部轻拉松手体验回弹；拖动下方滑块可实时对比不同强度的视觉效果。",
+                            l10n("上下滑动这一页，或在顶部与底部轻拉松手体验回弹；拖动下方滑块可实时对比不同强度的视觉效果。"),
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
@@ -351,7 +353,7 @@ private fun LiquidGlassComposerRow(modifier: Modifier = Modifier) {
     ) {
         GlassCircleButton(
             symbol = "Plus",
-            label = "添加附件",
+            label = l10n("添加附件"),
             size = 46.dp,
             iconSize = 19.dp,
             onClick = {},
@@ -366,7 +368,7 @@ private fun LiquidGlassComposerRow(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             UIKitText(
-                "询问 Agents",
+                l10n("询问 Agents"),
                 font = UIKitFonts.subheadline,
                 color = c.secondaryLabel,
                 maxLines = 1,
@@ -409,7 +411,7 @@ fun LiquidGlassIntensitySlider(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                UIKitText("强度", font = UIKitFonts.subheadline, weight = 500, color = c.label)
+                UIKitText(l10n("强度"), font = UIKitFonts.subheadline, weight = 500, color = c.label)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -422,7 +424,7 @@ fun LiquidGlassIntensitySlider(
                     )
                     if (!glass.isDefaultFrost) {
                         UIKitText(
-                            "恢复默认",
+                            l10n("恢复默认"),
                             font = UIKitFonts.caption,
                             weight = 500,
                             color = c.label,
@@ -447,18 +449,18 @@ fun LiquidGlassIntensitySlider(
         )
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            UIKitText("透明", font = UIKitFonts.caption2, color = c.secondaryLabel)
+            UIKitText(l10n("透明"), font = UIKitFonts.caption2, color = c.secondaryLabel)
             UIKitText(
-                "默认",
+                l10n("默认"),
                 font = UIKitFonts.caption2,
                 color = if (glass.isDefaultFrost) c.label else c.secondaryLabel,
             )
-            UIKitText("色调", font = UIKitFonts.caption2, color = c.secondaryLabel)
+            UIKitText(l10n("色调"), font = UIKitFonts.caption2, color = c.secondaryLabel)
         }
 
         if (showFootnote) {
             UIKitText(
-                "偏「透明」更通透，偏「色调」更易读。",
+                l10n("偏「透明」更通透，偏「色调」更易读。"),
                 font = UIKitFonts.caption,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(top = 4.dp),

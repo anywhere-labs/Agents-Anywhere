@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.platform
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -174,7 +176,7 @@ internal class AppUpdateCoordinator(
                 controller.updateState {
                     it.copy(
                         awaitingInstallPermission = false,
-                        errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
+                        errorMessage = l10n("无法打开系统设置，请在系统设置中允许本应用安装未知应用。"),
                     )
                 }
             }
@@ -189,7 +191,7 @@ internal class AppUpdateCoordinator(
                 it.copy(
                     status = AppUpdateStatus.ERROR,
                     awaitingInstallPermission = false,
-                    errorMessage = "找不到已下载的安装包，请重新下载。",
+                    errorMessage = l10n("找不到已下载的安装包，请重新下载。"),
                 )
             }
             return
@@ -215,7 +217,7 @@ internal class AppUpdateCoordinator(
                     }.getOrDefault(false)
                     if (!hashOk) {
                         runCatching { targetFile.delete() }
-                        return@withContext ApkVerificationResult.Invalid("安装包完整性校验失败，请重新下载。")
+                        return@withContext ApkVerificationResult.Invalid(l10n("安装包完整性校验失败，请重新下载。"))
                     }
                 }
                 AppUpdateManager.verifyApkPackageAndSignature(app, targetFile)
@@ -232,7 +234,7 @@ internal class AppUpdateCoordinator(
                             },
                             downloadedApkPath = null,
                             downloadedBytes = 0L,
-                            errorMessage = "安装包缓存已被系统清理，请重新下载。",
+                            errorMessage = l10n("安装包缓存已被系统清理，请重新下载。"),
                         )
                     }
                 }
@@ -264,7 +266,7 @@ internal class AppUpdateCoordinator(
                         controller.updateState {
                             it.copy(
                                 status = AppUpdateStatus.ERROR,
-                                errorMessage = "无法唤起系统安装程序，请稍后重试。",
+                                errorMessage = l10n("无法唤起系统安装程序，请稍后重试。"),
                             )
                         }
                     }
@@ -284,7 +286,7 @@ internal class AppUpdateCoordinator(
         val fallbackUrl = cur.releasePageUrl ?: GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
         if (!AppUpdateManager.openStoreUpdatePage(activityContext, classification, fallbackUrl)) {
             onCopyToClipboard(fallbackUrl)
-            onShowToast("未找到可用应用商店或浏览器，已复制更新页面链接", "default", null, null)
+            onShowToast(l10n("未找到可用应用商店或浏览器，已复制更新页面链接"), "default", null, null)
         }
     }
 

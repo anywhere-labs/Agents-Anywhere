@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -120,7 +122,7 @@ fun ConversationFloatingPillRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     UIKitSymbol("FileText", size = 15.dp, tint = c.controlSecondaryLabel)
-                    UIKitText("待办事项", font = UIKitFonts.subheadline, weight = 600, color = c.label, maxLines = 1)
+                    UIKitText(l10n("待办事项"), font = UIKitFonts.subheadline, weight = 600, color = c.label, maxLines = 1)
                     if (prog.total > 0) {
                         Box(
                             Modifier
@@ -135,7 +137,7 @@ fun ConversationFloatingPillRow(
                     Box(
                         Modifier
                             .size(28.dp)
-                            .pressable(Press.Scale, label = "收起待办事项", onClick = onToggleTodoExpanded)
+                            .pressable(Press.Scale, label = l10n("收起待办事项"), onClick = onToggleTodoExpanded)
                             .clip(CircleShape)
                             .background(softFill),
                         contentAlignment = Alignment.Center,
@@ -202,7 +204,7 @@ fun ConversationFloatingPillRow(
                         ) {
                             UIKitSymbol("CircleAlert", size = 15.dp, tint = c.red)
                             UIKitText(
-                                todoError.ifBlank { "无法加载待办事项" },
+                                todoError.ifBlank { l10n("无法加载待办事项") },
                                 font = UIKitFonts.footnote,
                                 color = c.controlSecondaryLabel,
                                 maxLines = 2,
@@ -215,7 +217,7 @@ fun ConversationFloatingPillRow(
                                     .pressable(Press.Dim, onClick = onRetryTodo)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                UIKitText("重试", font = UIKitFonts.footnote, weight = 600, color = c.label)
+                                UIKitText(l10n("重试"), font = UIKitFonts.footnote, weight = 600, color = c.label)
                             }
                         }
                     }
@@ -228,7 +230,7 @@ fun ConversationFloatingPillRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             UIKitSpinner(14.dp)
-                            UIKitText("正在加载待办事项…", font = UIKitFonts.footnote, color = c.controlSecondaryLabel)
+                            UIKitText(l10n("正在加载待办事项…"), font = UIKitFonts.footnote, color = c.controlSecondaryLabel)
                         }
                     }
                 }
@@ -257,7 +259,7 @@ fun ConversationFloatingPillRow(
                     GlassCapsule(
                         minHeight = 36.dp,
                         horizontal = 13.dp,
-                        modifier = Modifier.pressable(Press.Scale, label = "待办事项") {
+                        modifier = Modifier.pressable(Press.Scale, label = l10n("待办事项")) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onToggleTodoExpanded()
                         },
@@ -272,7 +274,7 @@ fun ConversationFloatingPillRow(
                                 else -> UIKitSymbol("FileText", size = 14.dp, tint = c.controlSecondaryLabel)
                             }
                             UIKitText(
-                                if (prog.total > 0) "待办 ${prog.done}/${prog.total}" else "待办事项",
+                                if (prog.total > 0) l10n("待办 {0}/{1}", prog.done, prog.total) else l10n("待办事项"),
                                 font = UIKitFonts.footnote,
                                 weight = 500,
                                 color = c.label,
@@ -300,7 +302,7 @@ fun ConversationFloatingPillRow(
                         Box(
                             Modifier
                                 .size(36.dp)
-                                .pressable(Press.Scale, label = "滚动到底部") {
+                                .pressable(Press.Scale, label = l10n("滚动到底部")) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onScrollToBottom()
                                 }
@@ -313,7 +315,7 @@ fun ConversationFloatingPillRow(
                         GlassCapsule(
                             minHeight = 36.dp,
                             horizontal = 14.dp,
-                            modifier = Modifier.pressable(Press.Scale, label = "滚动到底部") {
+                            modifier = Modifier.pressable(Press.Scale, label = l10n("滚动到底部")) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onScrollToBottom()
                             },
@@ -323,7 +325,7 @@ fun ConversationFloatingPillRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 UIKitSymbol("ArrowDown", size = 14.dp, tint = c.label)
-                                UIKitText("到底部", font = UIKitFonts.footnote, weight = 500, color = c.label, maxLines = 1)
+                                UIKitText(l10n("到底部"), font = UIKitFonts.footnote, weight = 500, color = c.label, maxLines = 1)
                             }
                         }
                     }

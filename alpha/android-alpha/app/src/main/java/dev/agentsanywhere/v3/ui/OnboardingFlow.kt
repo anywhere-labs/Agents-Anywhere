@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,7 +80,7 @@ internal fun OnboardingWelcomePage(
             Spacer(Modifier.weight(0.85f))
 
             UIKitText(
-                "欢迎来到",
+                l10n("欢迎来到"),
                 font = UIKitFont(34f, 42f, 600),
                 weight = 600,
                 color = c.label,
@@ -87,7 +89,7 @@ internal fun OnboardingWelcomePage(
             AAWordmark(fontSize = 40f)
             Spacer(Modifier.height(20.dp))
             UIKitText(
-                "与 Agent 共事，更简单的方式。\n随时在手机上连接你的电脑。",
+                l10n("与 Agent 共事，更简单的方式。\n随时在手机上连接你的电脑。"),
                 font = UIKitFonts.body,
                 color = c.secondaryLabel,
             )
@@ -96,7 +98,7 @@ internal fun OnboardingWelcomePage(
         }
 
         GlassButton(
-            title = "开始使用",
+            title = l10n("开始使用"),
             prominent = true,
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
             onClick = onContinue,
@@ -144,13 +146,13 @@ internal fun OnboardingLiquidGlassPage(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     UIKitText(
-                        "液态玻璃",
+                        l10n("液态玻璃"),
                         font = UIKitFont(28f, 34f, 600),
                         weight = 600,
                         color = c.label,
                     )
                     UIKitText(
-                        "滑动下方内容，调到你觉得舒服的强度。",
+                        l10n("滑动下方内容，调到你觉得舒服的强度。"),
                         font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                     )
@@ -174,7 +176,7 @@ internal fun OnboardingLiquidGlassPage(
                     showFootnote = false,
                 )
                 GlassButton(
-                    title = "继续",
+                    title = l10n("继续"),
                     prominent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onContinue,
@@ -219,14 +221,14 @@ internal fun OnboardingCompletePage(
             Spacer(Modifier.weight(0.7f))
 
             UIKitText(
-                "马上就好",
+                l10n("马上就好"),
                 font = UIKitFont(34f, 42f, 600),
                 weight = 600,
                 color = c.label,
             )
             Spacer(Modifier.height(10.dp))
             UIKitText(
-                "接下来连接你的电脑，即可开始使用。",
+                l10n("接下来连接你的电脑，即可开始使用。"),
                 font = UIKitFonts.body,
                 color = c.secondaryLabel,
             )
@@ -236,20 +238,20 @@ internal fun OnboardingCompletePage(
             Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 OnboardingFeatureRow(
                     symbol = "Cloud",
-                    title = "登录账号",
-                    detail = "随时控制所有已登录的电脑，自动同步对话与通知。",
+                    title = l10n("登录账号"),
+                    detail = l10n("随时控制所有已登录的电脑，自动同步对话与通知。"),
                 )
                 OnboardingFeatureRow(
                     symbol = "Wifi",
-                    title = "在局域网内使用",
-                    detail = "无需账号，在同一网络下扫码即可直接连接电脑。",
+                    title = l10n("在局域网内使用"),
+                    detail = l10n("无需账号，在同一网络下扫码即可直接连接电脑。"),
                 )
             }
 
             if (supportsLiquidGlass) {
                 Spacer(Modifier.height(24.dp))
                 UIKitText(
-                    "之后随时可在「设置」中调整液态玻璃效果。",
+                    l10n("之后随时可在「设置」中调整液态玻璃效果。"),
                     font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                 )
@@ -259,7 +261,7 @@ internal fun OnboardingCompletePage(
         }
 
         GlassButton(
-            title = "连接你的电脑",
+            title = l10n("连接你的电脑"),
             prominent = true,
             modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth(),
             onClick = onConnect,
@@ -285,7 +287,7 @@ private fun OnboardingTopBar(
         if (canGoBack) {
             GlassCircleButton(
                 symbol = "BackChevron",
-                label = "返回上一步",
+                label = l10n("返回上一步"),
                 size = 40.dp,
                 iconSize = 18.dp,
                 onClick = onBack,
@@ -302,7 +304,7 @@ private fun OnboardingTopBar(
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                UIKitText("跳过", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                UIKitText(l10n("跳过"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
             }
         }
     }

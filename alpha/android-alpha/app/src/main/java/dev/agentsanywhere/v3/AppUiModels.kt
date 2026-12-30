@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.core.bridge.BridgeAnchorRect
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
@@ -41,13 +43,13 @@ data class ComplexWebSheetState(
 )
 
 enum class DeviceSettingsSection(val wire: String, val title: String, val symbol: String) {
-    GENERAL("general", "通用", "SlidersHorizontal"),
-    LAN_CONNECTION("lan", "本地直连", "Wifi"),
-    ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
-    PERMISSIONS("permissions", "外部控制", "Zap"),
-    SHARING("sharing", "分享", "Users"),
-    TELEMETRY("telemetry", "用户体验改进计划", "ShieldCheck"),
-    HIDDEN("hidden", "已隐藏", "EyeOff");
+    GENERAL("general", l10n("通用"), "SlidersHorizontal"),
+    LAN_CONNECTION("lan", l10n("本地直连"), "Wifi"),
+    ENCRYPTION("encryption", l10n("远程与加密"), "ShieldCheck"),
+    PERMISSIONS("permissions", l10n("外部控制"), "Zap"),
+    SHARING("sharing", l10n("分享"), "Users"),
+    TELEMETRY("telemetry", l10n("用户体验改进计划"), "ShieldCheck"),
+    HIDDEN("hidden", l10n("已隐藏"), "EyeOff");
 
     companion object {
         fun fromWire(raw: String?): DeviceSettingsSection? {

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.sync
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.util.Base64
 import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.LocalDraftAttachment
@@ -24,7 +26,7 @@ internal class DeviceRpcActions(
         if (files.isEmpty()) return
         val boundAccount = assembly.kernel.accountScope
         if (boundAccount.isDisposed) return
-        assembly.navigation.showToast("正在上传 ${files.size} 个文件…")
+        assembly.navigation.showToast(l10n("正在上传 {0} 个文件…", files.size))
         try {
             boundAccount.launch {
                 var succeeded = 0
@@ -50,11 +52,11 @@ internal class DeviceRpcActions(
                 if (succeeded > 0) {
                     assembly.webPool.main.triggerAction("drive.refresh")
                     assembly.navigation.showToast(
-                        if (succeeded == files.size) "已上传 $succeeded 个文件" else "已上传 $succeeded/${files.size} 个文件",
+                        if (succeeded == files.size) l10n("已上传 {0} 个文件", succeeded) else l10n("已上传 {0}/{1} 个文件", succeeded, files.size),
                         "success",
                     )
                 } else {
-                    assembly.navigation.showToast(lastError ?: "上传失败", "danger")
+                    assembly.navigation.showToast(lastError ?: l10n("上传失败"), "danger")
                 }
             }
         } catch (_: ScopeDisposedException) {

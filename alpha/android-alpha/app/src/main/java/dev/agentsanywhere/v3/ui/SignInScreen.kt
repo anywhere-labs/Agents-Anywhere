@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
@@ -233,7 +235,7 @@ fun SignInScreen(
                     ) {
                         AAWordmark(fontSize = 42f)
                         UIKitText(
-                            "将这台设备连接到你的工作区。",
+                            l10n("将这台设备连接到你的工作区。"),
                             font = UIKitFonts.body,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
@@ -245,20 +247,20 @@ fun SignInScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         GlassButton(
-                            title = "扫码登录",
+                            title = l10n("扫码登录"),
                             symbol = "ScanQrCode",
                             prominent = true,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { activeSheet = ActiveSignInSheet.Qr() },
                         )
                         GlassButton(
-                            title = "手动登录",
+                            title = l10n("手动登录"),
                             symbol = "Link",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { activeSheet = ActiveSignInSheet.Manual },
                         )
                         GlassButton(
-                            title = "在局域网内使用",
+                            title = l10n("在局域网内使用"),
                             symbol = "Wifi",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { assembly.lanUiActions.openAddLanDeviceSheet(fromSignIn = true) },
@@ -281,7 +283,7 @@ fun SignInScreen(
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        UIKitText("新手指引", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                        UIKitText(l10n("新手指引"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                     }
                     Box(
                         Modifier
@@ -290,7 +292,7 @@ fun SignInScreen(
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        UIKitText("隐私政策", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                        UIKitText(l10n("隐私政策"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                     }
                 }
             }
@@ -385,7 +387,7 @@ private fun ManualLoginSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                error = err.message ?: "无法连接到该服务器，请检查地址和网络连接后重试。"
+                error = err.message ?: l10n("无法连接到该服务器，请检查地址和网络连接后重试。")
             } finally {
                 busy = false
             }
@@ -420,12 +422,12 @@ private fun ManualLoginSheet(
                         }
                         DeviceFlowPollOutcome.Denied -> {
                             browserSheetUrl = null
-                            error = "浏览器端取消或拒绝了授权请求。"
+                            error = l10n("浏览器端取消或拒绝了授权请求。")
                             return@LaunchedEffect
                         }
                         DeviceFlowPollOutcome.Expired -> {
                             browserSheetUrl = null
-                            error = "授权码已过期，请返回重试。"
+                            error = l10n("授权码已过期，请返回重试。")
                             return@LaunchedEffect
                         }
                     }
@@ -444,10 +446,10 @@ private fun ManualLoginSheet(
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { cur ->
             val title = when (cur) {
-                ManualStep.Chooser -> "手动登录"
-                ManualStep.SelfHosted -> "自托管服务器"
-                is ManualStep.Credentials -> "登录账号"
-                is ManualStep.DeviceFlowBrowser -> "在浏览器中确认"
+                ManualStep.Chooser -> l10n("手动登录")
+                ManualStep.SelfHosted -> l10n("自托管服务器")
+                is ManualStep.Credentials -> l10n("登录账号")
+                is ManualStep.DeviceFlowBrowser -> l10n("在浏览器中确认")
                 ManualStep.Success -> ""
             }
             if (cur == ManualStep.Chooser) {
@@ -475,12 +477,12 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             UIKitText(
-                                "选择官方服务，或输入你的自托管服务器地址。",
+                                l10n("选择官方服务，或输入你的自托管服务器地址。"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
                             GlassButton(
-                                title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
+                                title = if (busy) l10n("正在连接 Anywhere Cloud…") else l10n("连接 Anywhere Cloud"),
                                 symbol = "Cloud",
                                 prominent = true,
                                 enabled = !busy,
@@ -488,7 +490,7 @@ private fun ManualLoginSheet(
                                 onClick = { scope.launch { probeAndRoute(anywhereCloudUrl) } },
                             )
                             GlassButton(
-                                title = "连接自托管服务器",
+                                title = l10n("连接自托管服务器"),
                                 symbol = "Server",
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
@@ -509,12 +511,12 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             UIKitText(
-                                "输入自托管服务的访问地址，支持直接填写主域名。",
+                                l10n("输入自托管服务的访问地址，支持直接填写主域名。"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
                             GlassTextField(
-                                label = "服务器地址",
+                                label = l10n("服务器地址"),
                                 value = serverInput,
                                 onValueChange = { serverInput = it; error = null },
                                 placeholder = "https://aa.example.com",
@@ -523,7 +525,7 @@ private fun ManualLoginSheet(
                             )
                             error?.let { UIKitText(it, font = UIKitFonts.footnote, color = c.red) }
                             GlassButton(
-                                title = if (busy) "正在检测服务器…" else "继续",
+                                title = if (busy) l10n("正在检测服务器…") else l10n("继续"),
                                 symbol = "ArrowRight",
                                 prominent = true,
                                 enabled = !busy && serverInput.isNotBlank(),
@@ -542,7 +544,7 @@ private fun ManualLoginSheet(
 
                             if (cur.config.oauthEnabled) {
                                 GlassButton(
-                                    title = cur.config.oauthProviderLabel?.let { "使用 $it 浏览器登录" } ?: "使用浏览器单点登录",
+                                    title = cur.config.oauthProviderLabel?.let { l10n("使用 {0} 浏览器登录", it) } ?: l10n("使用浏览器单点登录"),
                                     symbol = "Globe",
                                     enabled = !busy,
                                     modifier = Modifier.fillMaxWidth(),
@@ -561,7 +563,7 @@ private fun ManualLoginSheet(
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (oidcErr: Throwable) {
-                                                    error = oidcErr.message ?: err.message ?: "启动浏览器登录失败"
+                                                    error = oidcErr.message ?: err.message ?: l10n("启动浏览器登录失败")
                                                 }
                                             } finally {
                                                 busy = false
@@ -572,7 +574,7 @@ private fun ManualLoginSheet(
                             }
 
                             GlassTextField(
-                                label = "邮箱",
+                                label = l10n("邮箱"),
                                 value = email,
                                 onValueChange = { email = it; error = null },
                                 placeholder = "you@example.com",
@@ -580,17 +582,17 @@ private fun ManualLoginSheet(
                                 borderColor = Color.Transparent,
                             )
                             GlassTextField(
-                                label = "密码",
+                                label = l10n("密码"),
                                 value = password,
                                 onValueChange = { password = it; error = null },
-                                placeholder = "输入密码",
+                                placeholder = l10n("输入密码"),
                                 containerColor = c.fillTertiary,
                                 borderColor = Color.Transparent,
                                 visualTransformation = PasswordVisualTransformation(),
                             )
                             error?.let { UIKitText(it, font = UIKitFonts.footnote, color = c.red) }
                             GlassButton(
-                                title = if (busy) "正在登录…" else "登录",
+                                title = if (busy) l10n("正在登录…") else l10n("登录"),
                                 prominent = true,
                                 enabled = !busy && email.isNotBlank() && password.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -604,7 +606,7 @@ private fun ManualLoginSheet(
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (err: Throwable) {
-                                            error = err.message ?: "登录失败，请检查邮箱或密码。"
+                                            error = err.message ?: l10n("登录失败，请检查邮箱或密码。")
                                         } finally {
                                             busy = false
                                         }
@@ -622,7 +624,7 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             UIKitText(
-                                "核对下方确认码并在应用内浏览器中批准登录，换到凭据后将自动关闭浏览器并返回。",
+                                l10n("核对下方确认码并在应用内浏览器中批准登录，换到凭据后将自动关闭浏览器并返回。"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
@@ -633,7 +635,7 @@ private fun ManualLoginSheet(
                                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    UIKitText("确认码", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                                    UIKitText(l10n("确认码"), font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
                                     UIKitText(
                                         cur.started.userCode,
                                         font = UIKitFont(32f, 38f, 700),
@@ -644,7 +646,7 @@ private fun ManualLoginSheet(
                             }
 
                             GlassButton(
-                                title = "打开浏览器继续登录",
+                                title = l10n("打开浏览器继续登录"),
                                 symbol = "Globe",
                                 prominent = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -660,12 +662,12 @@ private fun ManualLoginSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     UIKitSpinner(14.dp)
-                                    UIKitText("正在等待浏览器完成授权…", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                                    UIKitText(l10n("正在等待浏览器完成授权…"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                                 }
                             } else {
                                 UIKitText(error!!, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center)
                                 GlassButton(
-                                    title = "重试",
+                                    title = l10n("重试"),
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = { scope.launch { probeAndRoute(cur.serverUrl) } },
                                 )
@@ -675,9 +677,9 @@ private fun ManualLoginSheet(
 
                     ManualStep.Success -> {
                         AuthResultCard(
-                            title = "登录成功",
-                            message = "这台设备已完成登录，进入工作台即可开始使用。",
-                            buttonTitle = "进入工作台",
+                            title = l10n("登录成功"),
+                            message = l10n("这台设备已完成登录，进入工作台即可开始使用。"),
+                            buttonTitle = l10n("进入工作台"),
                             symbol = "CircleCheck",
                             symbolTint = c.green,
                             loading = busy,
@@ -746,7 +748,7 @@ private fun InAppAuthBrowserSheet(
         var webViewRef by remember(initialUrl) { mutableStateOf<WebView?>(null) }
 
         val hostLabel = remember(currentUrl) {
-            runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "浏览器授权"
+            runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: l10n("浏览器授权")
         }
         val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
         val sheetCorners = LocalSheetCornerMetrics.current
@@ -767,7 +769,7 @@ private fun InAppAuthBrowserSheet(
             ) {
                 GlassCircleButton(
                     symbol = "X",
-                    label = "关闭浏览器",
+                    label = l10n("关闭浏览器"),
                     iconSize = UIKitMetrics.sheetCloseIcon,
                     onClick = {
                         notifyDismissing?.invoke()
@@ -785,10 +787,10 @@ private fun InAppAuthBrowserSheet(
                     UIKitText(hostLabel, font = UIKitFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
                 }
                 GlassToolbarGroup { interaction ->
-                    GlassToolbarAction("RefreshCw", "刷新页面", interaction, iconSize = 18.dp) {
+                    GlassToolbarAction("RefreshCw", l10n("刷新页面"), interaction, iconSize = 18.dp) {
                         webViewRef?.reload()
                     }
-                    GlassToolbarAction("ExternalLink", "在外部浏览器打开", interaction, iconSize = 18.dp) {
+                    GlassToolbarAction("ExternalLink", l10n("在外部浏览器打开"), interaction, iconSize = 18.dp) {
                         CustomTabsLauncher.open(context, currentUrl, darkTheme = dark)
                     }
                 }
@@ -876,19 +878,19 @@ fun PrivacyPolicySheet(
     onDismiss: () -> Unit,
 ) {
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
-        SheetHeader(title = "隐私政策") { onDismiss() }
+        SheetHeader(title = l10n("隐私政策")) { onDismiss() }
         InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 14.dp) {
             PrivacySection(
-                "本地凭证与加密隔离",
-                "登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。",
+                l10n("本地凭证与加密隔离"),
+                l10n("登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。"),
             )
             PrivacySection(
-                "端到端加密设备",
-                "开启端到端加密并完成 8 位安全码配对后，对话正文、命令与文件内容仅在你的手机和工作电脑之间加密传输，中转服务器与推送通道均无法读取正文。",
+                l10n("端到端加密设备"),
+                l10n("开启端到端加密并完成 8 位安全码配对后，对话正文、命令与文件内容仅在你的手机和工作电脑之间加密传输，中转服务器与推送通道均无法读取正文。"),
             )
             PrivacySection(
-                "推送通知与权限",
-                "仅在你明确授权开启推送通知且服务器支持时才初始化推送服务；相机权限仅在你主动点击「扫码登录」或拍照附件时申请，不进行后台采集。",
+                l10n("推送通知与权限"),
+                l10n("仅在你明确授权开启推送通知且服务器支持时才初始化推送服务；相机权限仅在你主动点击「扫码登录」或拍照附件时申请，不进行后台采集。"),
             )
         }
     }

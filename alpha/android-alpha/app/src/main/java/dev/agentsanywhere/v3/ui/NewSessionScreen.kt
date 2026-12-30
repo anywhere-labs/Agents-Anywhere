@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -243,7 +245,7 @@ fun NewSessionScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                inventoryErrors = inventoryErrors + (devId to UiErrorFormatter.formatUserMessage(err, "无法加载设备 Agent 列表"))
+                inventoryErrors = inventoryErrors + (devId to UiErrorFormatter.formatUserMessage(err, l10n("无法加载设备 Agent 列表")))
             } finally {
                 loadingDevices = loadingDevices - devId
             }
@@ -340,8 +342,8 @@ fun NewSessionScreen(
     }
 
     val directoryDisplayName = when (val choice = directoryChoice) {
-        NewSessionDirectoryChoice.NoProject -> "不选择项目"
-        NewSessionDirectoryChoice.Home -> "主目录"
+        NewSessionDirectoryChoice.NoProject -> l10n("不选择项目")
+        NewSessionDirectoryChoice.Home -> l10n("主目录")
         is NewSessionDirectoryChoice.Path -> {
             availableProjects.firstOrNull { it.cwd == choice.cwd }?.name
                 ?: choice.cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { choice.cwd }
@@ -389,7 +391,7 @@ fun NewSessionScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                errorMessage = err.message ?: "创建对话失败，请稍后重试。"
+                errorMessage = err.message ?: l10n("创建对话失败，请稍后重试。")
             } finally {
                 isCreating = false
             }
@@ -397,16 +399,16 @@ fun NewSessionScreen(
     }
 
     val composerDisabledPlaceholder = when {
-        isCreating -> "正在开始对话…"
-        noDevices -> "请先连接工作设备"
-        isDevicesBootstrapping -> "正在加载设备…"
-        selectedDevice != null && !isDeviceOnline -> "设备离线"
-        selectedDevice != null && isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
-        selectedDevice != null && assembly.deviceTopology.isDeviceDowngraded(selectedDevice) -> "请确认更新信任后再连接"
-        selectedDevice != null && !isDevicePaired -> "请先完成设备配对"
-        isLoadingAgents -> "正在加载 Agent…"
-        selectedAgentId.isEmpty() -> "请选择可用的 Agent"
-        else -> "正在准备…"
+        isCreating -> l10n("正在开始对话…")
+        noDevices -> l10n("请先连接工作设备")
+        isDevicesBootstrapping -> l10n("正在加载设备…")
+        selectedDevice != null && !isDeviceOnline -> l10n("设备离线")
+        selectedDevice != null && isDeviceNormalDowngraded -> l10n("设备已切回标准保护，请先更新信任")
+        selectedDevice != null && assembly.deviceTopology.isDeviceDowngraded(selectedDevice) -> l10n("请确认更新信任后再连接")
+        selectedDevice != null && !isDevicePaired -> l10n("请先完成设备配对")
+        isLoadingAgents -> l10n("正在加载 Agent…")
+        selectedAgentId.isEmpty() -> l10n("请选择可用的 Agent")
+        else -> l10n("正在准备…")
     }
     val composerPlaceholderCandidates = remember(selectedAgentLabel) {
         ComposerPlaceholderPolicy.readyCandidates(selectedAgentLabel)
@@ -495,14 +497,14 @@ fun NewSessionScreen(
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
                     UIKitText(
-                        "新对话",
+                        l10n("新对话"),
                         font = UIKitFont(28f, 34f, 600),
                         color = c.label,
                         letterSpacing = (-0.4).sp,
                         align = TextAlign.Center,
                     )
                     UIKitText(
-                        "选好设备、Agent 和工作目录，然后写下第一条消息。",
+                        l10n("选好设备、Agent 和工作目录，然后写下第一条消息。"),
                         font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -517,7 +519,7 @@ fun NewSessionScreen(
                 ) {
                     // 1. Device Capsule
                     WebCapsuleChip(
-                        title = selectedDeviceName ?: "选择设备",
+                        title = selectedDeviceName ?: l10n("选择设备"),
                         disabled = sortedDevices.isEmpty(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -541,7 +543,7 @@ fun NewSessionScreen(
                     // 2. Agent Capsule
                     val agentDisabled = sortedDevices.isEmpty() || (currentAgents.isEmpty() && !isLoadingAgents)
                     WebCapsuleChip(
-                        title = selectedAgentLabel ?: "选择 Agent",
+                        title = selectedAgentLabel ?: l10n("选择 Agent"),
                         disabled = agentDisabled,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -563,7 +565,7 @@ fun NewSessionScreen(
                     // 3. Directory Capsule
                     val dirDisabled = noDevices || !isDeviceOnline
                     WebCapsuleChip(
-                        title = if (noDevices) "选择目录" else directoryDisplayName,
+                        title = if (noDevices) l10n("选择目录") else directoryDisplayName,
                         disabled = dirDisabled,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -603,12 +605,12 @@ fun NewSessionScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
-                                UIKitText("没有已连接的设备", font = UIKitFonts.subheadline, weight = 500, color = c.label)
+                                UIKitText(l10n("没有已连接的设备"), font = UIKitFonts.subheadline, weight = 500, color = c.label)
                                 UIKitText(
                                     workspace.devicesError ?: if (workspace.isSignedInCloud) {
-                                        "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
+                                        l10n("在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。")
                                     } else {
-                                        "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
+                                        l10n("离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。")
                                     },
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
@@ -621,7 +623,7 @@ fun NewSessionScreen(
                                 ) {
                                     if (!workspace.isSignedInCloud) {
                                         GlassButton(
-                                            title = "连接局域网电脑",
+                                            title = l10n("连接局域网电脑"),
                                             symbol = "Wifi",
                                             prominent = true,
                                             height = 38.dp,
@@ -630,7 +632,7 @@ fun NewSessionScreen(
                                         )
                                     }
                                     GlassButton(
-                                        title = "刷新设备",
+                                        title = l10n("刷新设备"),
                                         height = 38.dp,
                                         font = UIKitFonts.footnote,
                                         onClick = { workspace.refreshNow() },
@@ -643,7 +645,7 @@ fun NewSessionScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
                                 UIKitText(
-                                    "「${selectedDeviceName ?: selectedDevice.id}」目前使用标准保护，但本机仍要求端到端加密连接。",
+                                    l10n("「{0}」目前使用标准保护，但本机仍要求端到端加密连接。", selectedDeviceName ?: selectedDevice.id),
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
@@ -660,7 +662,7 @@ fun NewSessionScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     UIKitSymbol("ShieldAlert", size = 14.dp, tint = c.orange)
-                                    UIKitText("以标准保护重新连接", font = UIKitFonts.footnote, weight = 600, color = c.orange)
+                                    UIKitText(l10n("以标准保护重新连接"), font = UIKitFonts.footnote, weight = 600, color = c.orange)
                                 }
                             }
                             needsPairNotice -> Column(
@@ -669,13 +671,13 @@ fun NewSessionScreen(
                             ) {
                                 val dev = selectedDevice
                                 UIKitText(
-                                    "这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。",
+                                    l10n("这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。"),
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
                                 GlassButton(
-                                    title = "配对 ${selectedDeviceName ?: dev.id}",
+                                    title = l10n("配对 {0}", selectedDeviceName ?: dev.id),
                                     symbol = "ShieldCheck",
                                     prominent = true,
                                     height = 38.dp,
@@ -686,7 +688,7 @@ fun NewSessionScreen(
                                 )
                             }
                             offlineNotice -> {
-                                UIKitText("这台设备离线，需要在线才能开始对话。", font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                                UIKitText(l10n("这台设备离线，需要在线才能开始对话。"), font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                             }
                             inventoryErrorNotice -> Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -695,7 +697,7 @@ fun NewSessionScreen(
                                 val dev = selectedDevice
                                 UIKitText(inventoryErrors[dev.id]!!, font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                                 UIKitText(
-                                    "重试",
+                                    l10n("重试"),
                                     font = UIKitFonts.footnote,
                                     weight = 500,
                                     color = c.label,
@@ -708,7 +710,7 @@ fun NewSessionScreen(
                             ) {
                                 val dev = selectedDevice
                                 UIKitText(
-                                    "这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。",
+                                    l10n("这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。"),
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
@@ -720,7 +722,7 @@ fun NewSessionScreen(
                                         .pressable(Press.Dim) { navigation.openDevice(dev.id) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                 ) {
-                                    UIKitText("前往 ${selectedDeviceName ?: dev.id} 管理 Agent", font = UIKitFonts.footnote, weight = 500, color = c.label)
+                                    UIKitText(l10n("前往 {0} 管理 Agent", selectedDeviceName ?: dev.id), font = UIKitFonts.footnote, weight = 500, color = c.label)
                                 }
                             }
                         }
@@ -862,10 +864,10 @@ fun NewSessionScreen(
 
         if (activePicker == NewSessionPicker.CUSTOM_PATH) {
             NativeRenameDialog(
-                title = "输入工作目录",
+                title = l10n("输入工作目录"),
                 initialValue = directoryChoice.rpcCwd.orEmpty(),
                 placeholder = "~/code/project",
-                confirmLabel = "使用此目录",
+                confirmLabel = l10n("使用此目录"),
                 onConfirm = { entered ->
                     directoryChoice = NewSessionDirectoryChoice.fromPreset(entered)
                     activePicker = null
@@ -892,7 +894,7 @@ private fun NewSessionTopBar(
     ) {
         GlassCircleButton(
             symbol = "TextAlignStart",
-            label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+            label = if (isSplitLayout) l10n("切换侧栏") else l10n("打开侧栏"),
             onClick = onOpenDrawer,
         )
         if (showHomeIdentity) {
@@ -939,7 +941,7 @@ private fun HomeAccountToolbarButton() {
     Box(
         Modifier
             .size(UIKitMetrics.toolbarButtonDiameter)
-            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
+            .pressable(Press.Scale, label = if (signedInUser != null) l10n("账号与设置") else l10n("设置")) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 navigation.settingsOpen = true
             }
@@ -992,7 +994,7 @@ private fun NewSessionDeviceSheet(
         val online = devices.filter { it.presence == "online" }
         val offline = devices.filter { it.presence != "online" }
 
-        SheetHeader(title = "选择设备") { onDismiss() }
+        SheetHeader(title = l10n("选择设备")) { onDismiss() }
 
         Column(
             Modifier
@@ -1003,7 +1005,7 @@ private fun NewSessionDeviceSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (online.isNotEmpty()) {
-                GroupedSection(header = if (offline.isNotEmpty()) "在线设备" else null, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                GroupedSection(header = if (offline.isNotEmpty()) l10n("在线设备") else null, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     online.forEachIndexed { idx, dev ->
                         if (idx > 0) GroupedDivider(indent = 30.dp)
                         DevicePickerRow(dev, dev.id == selectedDeviceId) { onSelect(dev.id) }
@@ -1011,7 +1013,7 @@ private fun NewSessionDeviceSheet(
                 }
             }
             if (offline.isNotEmpty()) {
-                GroupedSection(header = if (online.isEmpty()) "设备" else "离线设备", contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                GroupedSection(header = if (online.isEmpty()) l10n("设备") else l10n("离线设备"), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     offline.forEachIndexed { idx, dev ->
                         if (idx > 0) GroupedDivider(indent = 30.dp)
                         DevicePickerRow(dev, dev.id == selectedDeviceId) { onSelect(dev.id) }
@@ -1019,7 +1021,7 @@ private fun NewSessionDeviceSheet(
                 }
             }
             if (devices.isEmpty()) {
-                UIKitText("暂无已连接设备", font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(12.dp))
+                UIKitText(l10n("暂无已连接设备"), font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(12.dp))
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -1043,12 +1045,12 @@ private fun DevicePickerRow(
     val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
     val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
     val (statusText, isWarning) = when {
-        !online -> "离线" to false
-        lanMeta is LanDeviceMeta.Relayed -> (if (isCloudRelayed) "账号中转" else "中转") to false
-        lanMeta is LanDeviceMeta.Direct -> "本地直连" to false
-        device.modeHint == "encrypted" && !paired -> "待配对" to true
-        device.modeHint == "encrypted" -> "已加密" to false
-        else -> "在线" to false
+        !online -> l10n("离线") to false
+        lanMeta is LanDeviceMeta.Relayed -> (if (isCloudRelayed) l10n("账号中转") else l10n("中转")) to false
+        lanMeta is LanDeviceMeta.Direct -> l10n("本地直连") to false
+        device.modeHint == "encrypted" && !paired -> l10n("待配对") to true
+        device.modeHint == "encrypted" -> l10n("已加密") to false
+        else -> l10n("在线") to false
     }
 
     Row(
@@ -1079,19 +1081,19 @@ private fun DevicePickerRow(
             when {
                 lanMeta is LanDeviceMeta.Relayed -> {
                     UIKitText(
-                        "经由「${lanMeta.entry.relayHostName}」中转连接",
+                        l10n("经由「{0}」中转连接", lanMeta.entry.relayHostName),
                         font = UIKitFonts.caption,
                         color = c.secondaryLabel,
                         maxLines = 1,
                     )
                 }
                 lanMeta is LanDeviceMeta.Direct -> {
-                    val ep = lanMeta.runtime.activeEndpoint?.displayBadgeLabel() ?: "内网直连"
+                    val ep = lanMeta.runtime.activeEndpoint?.displayBadgeLabel() ?: l10n("内网直连")
                     UIKitText(ep, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                 }
                 shared -> {
                     UIKitText(
-                        if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
+                        if (ownerHint != null) l10n("由 {0} 共享", ownerHint) else l10n("共享设备"),
                         font = UIKitFonts.caption,
                         color = c.secondaryLabel,
                         maxLines = 1,
@@ -1117,7 +1119,7 @@ private fun NewSessionAgentSheet(
 ) {
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
         val c = UIKit.colors
-        SheetHeader(title = "选择 Agent") { onDismiss() }
+        SheetHeader(title = l10n("选择 Agent")) { onDismiss() }
 
         Column(
             Modifier
@@ -1134,9 +1136,9 @@ private fun NewSessionAgentSheet(
                     val (meta, warning) = when {
                         !agent.errorMessage.isNullOrBlank() -> agent.errorMessage!! to true
                         agent.status == "ready" -> agent.version?.takeIf { it.isNotBlank() }?.let { "v${it.trimStart('v', 'V')}" to false }
-                        agent.status == "auth_required" -> "需要登录" to true
-                        agent.status == "disabled" -> "已停用" to false
-                        agent.status == "unavailable" || agent.status == "not_installed" -> "未安装" to true
+                        agent.status == "auth_required" -> l10n("需要登录") to true
+                        agent.status == "disabled" -> l10n("已停用") to false
+                        agent.status == "unavailable" || agent.status == "not_installed" -> l10n("未安装") to true
                         else -> agent.status.takeIf { it.isNotBlank() }?.let { it to false }
                     } ?: (null to false)
 
@@ -1184,7 +1186,7 @@ private fun NewSessionDirectorySheet(
 ) {
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
         val c = UIKit.colors
-        SheetHeader(title = "选择工作目录") { onDismiss() }
+        SheetHeader(title = l10n("选择工作目录")) { onDismiss() }
 
         Column(
             Modifier
@@ -1197,15 +1199,15 @@ private fun NewSessionDirectorySheet(
             GroupedSection(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                 DirectoryChoiceRow(
                     symbol = "MessageSquareText",
-                    title = "不选择项目",
-                    trailing = "临时对话",
+                    title = l10n("不选择项目"),
+                    trailing = l10n("临时对话"),
                     monoTrailing = false,
                     selected = currentChoice == NewSessionDirectoryChoice.NoProject,
                 ) { onSelect(NewSessionDirectoryChoice.NoProject) }
                 GroupedDivider(indent = 30.dp)
                 DirectoryChoiceRow(
                     symbol = "House",
-                    title = "主目录",
+                    title = l10n("主目录"),
                     trailing = "~",
                     monoTrailing = true,
                     selected = currentChoice == NewSessionDirectoryChoice.Home,
@@ -1213,7 +1215,7 @@ private fun NewSessionDirectorySheet(
             }
 
             if (recentProjects.isNotEmpty()) {
-                GroupedSection(header = "最近项目", contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                GroupedSection(header = l10n("最近项目"), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     recentProjects.forEachIndexed { idx, proj ->
                         if (idx > 0) GroupedDivider(indent = 30.dp)
                         val selected = currentChoice == NewSessionDirectoryChoice.Path(proj.cwd)
@@ -1247,7 +1249,7 @@ private fun NewSessionDirectorySheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     UIKitSymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
-                    UIKitText("浏览文件夹…", font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    UIKitText(l10n("浏览文件夹…"), font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                     UIKitSymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
                 }
                 GroupedDivider(indent = 30.dp)
@@ -1260,7 +1262,7 @@ private fun NewSessionDirectorySheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     UIKitSymbol("SquareTerminal", size = 18.dp, tint = c.secondaryLabel)
-                    UIKitText("输入路径…", font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    UIKitText(l10n("输入路径…"), font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                     UIKitSymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
                 }
             }
@@ -1339,7 +1341,7 @@ private fun DeviceDirectoryBrowserSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                loadError = UiErrorFormatter.formatUserMessage(err, "无法读取目录")
+                loadError = UiErrorFormatter.formatUserMessage(err, l10n("无法读取目录"))
             } finally {
                 loading = false
             }
@@ -1349,7 +1351,7 @@ private fun DeviceDirectoryBrowserSheet(
             val trimmed = newFolderName.trim()
             if (trimmed.isEmpty() || creatingFolder || atDrivesRoot) return
             if (trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\')) {
-                createError = "文件夹名称不能包含斜杠，也不能是 . 或 .."
+                createError = l10n("文件夹名称不能包含斜杠，也不能是 . 或 ..")
                 return
             }
             val targetPath = joinChildDirPath(resolvedPath, trimmed)
@@ -1366,20 +1368,20 @@ private fun DeviceDirectoryBrowserSheet(
                     throw e
                 } catch (err: Throwable) {
                     creatingFolder = false
-                    val msg = err.message ?: "无法创建文件夹"
+                    val msg = err.message ?: l10n("无法创建文件夹")
                     val lower = msg.lowercase()
                     createError = when {
                         lower.contains("method_not_found") || lower.contains("unimplemented") ->
-                            "这台电脑上的客户端版本较旧，更新后即可新建文件夹。"
+                            l10n("这台电脑上的客户端版本较旧，更新后即可新建文件夹。")
                         lower.contains("already_exists") ->
-                            "当前位置已存在同名文件或文件夹"
-                        else -> UiErrorFormatter.formatUserMessage(err, "无法创建文件夹")
+                            l10n("当前位置已存在同名文件或文件夹")
+                        else -> UiErrorFormatter.formatUserMessage(err, l10n("无法创建文件夹"))
                     }
                 }
             }
         }
 
-        SheetHeader(title = deviceName.ifBlank { "浏览文件夹" }) { onDismiss() }
+        SheetHeader(title = deviceName.ifBlank { l10n("浏览文件夹") }) { onDismiss() }
 
         Column(
             Modifier
@@ -1404,7 +1406,7 @@ private fun DeviceDirectoryBrowserSheet(
                     Box(
                         Modifier
                             .size(28.dp)
-                            .pressable(Press.Scale, label = "上级目录") { currentPath = upTarget }
+                            .pressable(Press.Scale, label = l10n("上级目录")) { currentPath = upTarget }
                             .clip(CircleShape)
                             .background(c.groupedFill),
                         contentAlignment = Alignment.Center,
@@ -1417,7 +1419,7 @@ private fun DeviceDirectoryBrowserSheet(
                     Box(
                         Modifier
                             .size(28.dp)
-                            .pressable(Press.Scale, label = "新建文件夹") {
+                            .pressable(Press.Scale, label = l10n("新建文件夹")) {
                                 showCreateFolder = !showCreateFolder
                                 createError = null
                                 if (!showCreateFolder) newFolderName = ""
@@ -1447,7 +1449,7 @@ private fun DeviceDirectoryBrowserSheet(
                             UIKitSymbol("FolderPlus", size = 18.dp, tint = c.secondaryLabel)
                             Box(Modifier.weight(1f)) {
                                 if (newFolderName.isEmpty()) {
-                                    UIKitText("输入文件夹名称", font = UIKitFonts.body, color = c.tertiaryLabel)
+                                    UIKitText(l10n("输入文件夹名称"), font = UIKitFonts.body, color = c.tertiaryLabel)
                                 }
                                 BasicTextField(
                                     value = newFolderName,
@@ -1468,7 +1470,7 @@ private fun DeviceDirectoryBrowserSheet(
                                 UIKitSpinner(16.dp)
                             } else {
                                 GlassButton(
-                                    title = "创建",
+                                    title = l10n("创建"),
                                     prominent = true,
                                     enabled = newFolderName.isNotBlank(),
                                     height = 34.dp,
@@ -1495,7 +1497,7 @@ private fun DeviceDirectoryBrowserSheet(
                         ) {
                             UIKitText(loadError!!, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center)
                             GlassButton(
-                                title = "重试",
+                                title = l10n("重试"),
                                 symbol = "RefreshCw",
                                 height = 40.dp,
                                 font = UIKitFonts.footnote,
@@ -1504,7 +1506,7 @@ private fun DeviceDirectoryBrowserSheet(
                         }
                     }
                     entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        UIKitText("此目录下没有子文件夹", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                        UIKitText(l10n("此目录下没有子文件夹"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     }
                     else -> Column(
                         Modifier
@@ -1535,7 +1537,7 @@ private fun DeviceDirectoryBrowserSheet(
             }
 
             GlassButton(
-                title = "选择此目录",
+                title = l10n("选择此目录"),
                 symbol = "Check",
                 prominent = true,
                 enabled = !loading && !creatingFolder && !atDrivesRoot,

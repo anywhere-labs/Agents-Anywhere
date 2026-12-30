@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -141,7 +143,7 @@ fun QrCodeLoginSheet(
         val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             cameraGranted = granted
             if (!granted) {
-                parseError = "未获得相机权限，你可以在系统设置中开启，或直接点击下方「从剪贴板粘贴」。"
+                parseError = l10n("未获得相机权限，你可以在系统设置中开启，或直接点击下方「从剪贴板粘贴」。")
             }
         }
 
@@ -172,9 +174,9 @@ fun QrCodeLoginSheet(
         }
 
         val headerTitle = when (step) {
-            QrLoginStep.Scan -> "扫码登录"
-            is QrLoginStep.Confirm -> "确认登录"
-            is QrLoginStep.Waiting -> "等待确认"
+            QrLoginStep.Scan -> l10n("扫码登录")
+            is QrLoginStep.Confirm -> l10n("确认登录")
+            is QrLoginStep.Waiting -> l10n("等待确认")
             QrLoginStep.Success -> ""
         }
 
@@ -198,7 +200,7 @@ fun QrCodeLoginSheet(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         UIKitText(
-                            "在已登录的网页或桌面端打开「手机扫码登录」，扫描屏幕上的二维码。",
+                            l10n("在已登录的网页或桌面端打开「手机扫码登录」，扫描屏幕上的二维码。"),
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                         )
@@ -234,7 +236,7 @@ fun QrCodeLoginSheet(
                                             horizontal = 14.dp,
                                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                                         ) {
-                                            UIKitText("将取景框对准屏幕上的二维码", font = UIKitFonts.footnote, color = UIKit.colors.label)
+                                            UIKitText(l10n("将取景框对准屏幕上的二维码"), font = UIKitFonts.footnote, color = UIKit.colors.label)
                                         }
                                     }
                                 }
@@ -246,20 +248,20 @@ fun QrCodeLoginSheet(
                                 ) {
                                     UIKitSymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
                                     UIKitText(
-                                        "开启相机以扫描登录二维码",
+                                        l10n("开启相机以扫描登录二维码"),
                                         font = UIKitFonts.subheadline,
                                         color = c.label,
                                         align = TextAlign.Center,
                                     )
                                     UIKitText(
-                                        "仅用于识别登录二维码，不会保存拍摄画面。",
+                                        l10n("仅用于识别登录二维码，不会保存拍摄画面。"),
                                         font = UIKitFonts.caption,
                                         color = c.secondaryLabel,
                                         align = TextAlign.Center,
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     GlassButton(
-                                        title = "授权使用相机",
+                                        title = l10n("授权使用相机"),
                                         prominent = true,
                                         height = UIKitMetrics.glassButtonHeight,
                                         onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
@@ -270,7 +272,7 @@ fun QrCodeLoginSheet(
 
                         // Paste fallback for copy-pasted QR payloads / emulator testing
                         GlassButton(
-                            title = "从剪贴板粘贴登录码",
+                            title = l10n("从剪贴板粘贴登录码"),
                             symbol = "Copy",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -293,17 +295,17 @@ fun QrCodeLoginSheet(
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         UIKitText(
-                            "要以「${payload.resolvedUserLabel}」的身份登录这台设备吗？",
+                            l10n("要以「{0}」的身份登录这台设备吗？", payload.resolvedUserLabel),
                             font = UIKitFonts.title3,
                             color = c.secondaryLabel,
                         )
 
                         GroupedSection {
-                            GroupedValueRow("账号", payload.resolvedUserLabel)
+                            GroupedValueRow(l10n("账号"), payload.resolvedUserLabel)
                             GroupedDivider(indent = 18.dp)
-                            GroupedValueRow("服务器", payload.resolvedServerUrl, mono = true)
+                            GroupedValueRow(l10n("服务器"), payload.resolvedServerUrl, mono = true)
                             GroupedDivider(indent = 18.dp)
-                            GroupedValueRow("本机名称", DeviceTopologyCoordinator.deviceLabel())
+                            GroupedValueRow(l10n("本机名称"), DeviceTopologyCoordinator.deviceLabel())
                         }
 
                         stepError?.let {
@@ -311,7 +313,7 @@ fun QrCodeLoginSheet(
                         }
 
                         GlassButton(
-                            title = if (busy) "正在发送请求…" else "请求登录",
+                            title = if (busy) l10n("正在发送请求…") else l10n("请求登录"),
                             symbol = "ArrowRight",
                             prominent = true,
                             enabled = !busy,
@@ -326,7 +328,7 @@ fun QrCodeLoginSheet(
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (err: Throwable) {
-                                        stepError = err.message ?: "请求登录失败，请检查网络连接后重试。"
+                                        stepError = err.message ?: l10n("请求登录失败，请检查网络连接后重试。")
                                     } finally {
                                         busy = false
                                     }
@@ -335,7 +337,7 @@ fun QrCodeLoginSheet(
                         )
 
                         GlassButton(
-                            title = "重新扫码",
+                            title = l10n("重新扫码"),
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -369,18 +371,18 @@ fun QrCodeLoginSheet(
                                         return@LaunchedEffect
                                     }
                                     "rejected", "denied" -> {
-                                        stepError = "网页端拒绝了本次登录请求。"
+                                        stepError = l10n("网页端拒绝了本次登录请求。")
                                         return@LaunchedEffect
                                     }
                                     "expired" -> {
-                                        stepError = "登录二维码已过期，请在网页端刷新后重新扫描。"
+                                        stepError = l10n("登录二维码已过期，请在网页端刷新后重新扫描。")
                                         return@LaunchedEffect
                                     }
                                 }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (err: Throwable) {
-                                stepError = err.message ?: "查询登录状态失败"
+                                stepError = err.message ?: l10n("查询登录状态失败")
                             }
                         }
                     }
@@ -392,19 +394,19 @@ fun QrCodeLoginSheet(
                     ) {
                         if (stepError == null) {
                             UIKitSpinner(28.dp, color = c.label)
-                            UIKitText("请在网页上确认", font = UIKitFonts.headline, align = TextAlign.Center)
+                            UIKitText(l10n("请在网页上确认"), font = UIKitFonts.headline, align = TextAlign.Center)
                             UIKitText(
-                                "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「批准登录」即可完成。",
+                                l10n("已在「{0}」的网页或桌面端弹出确认提示，点击「批准登录」即可完成。", payload.resolvedUserLabel),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
                         } else {
                             UIKitSymbol("TriangleAlert", size = 34.dp, tint = c.orange)
-                            UIKitText("登录未完成", font = UIKitFonts.headline)
+                            UIKitText(l10n("登录未完成"), font = UIKitFonts.headline)
                             UIKitText(stepError!!, font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                             GlassButton(
-                                title = "重新扫码",
+                                title = l10n("重新扫码"),
                                 prominent = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
@@ -418,9 +420,9 @@ fun QrCodeLoginSheet(
 
                 QrLoginStep.Success -> {
                     AuthResultCard(
-                        title = "登录成功",
-                        message = "这台设备已完成登录，进入工作台即可开始使用。",
-                        buttonTitle = "进入工作台",
+                        title = l10n("登录成功"),
+                        message = l10n("这台设备已完成登录，进入工作台即可开始使用。"),
+                        buttonTitle = l10n("进入工作台"),
                         symbol = "CircleCheck",
                         symbolTint = c.green,
                         loading = busy,
@@ -461,7 +463,7 @@ internal fun AuthResultCard(
             .padding(top = 36.dp, bottom = 12.dp),
         actions = {
             GlassButton(
-                title = if (loading) "正在进入…" else buttonTitle,
+                title = if (loading) l10n("正在进入…") else buttonTitle,
                 symbol = "ArrowRight",
                 prominent = true,
                 enabled = !loading,
@@ -552,7 +554,7 @@ internal fun QrCameraPreview(
                             analysis,
                         )
                     }.onFailure { err ->
-                        previewView.post { onCameraError(err.message ?: "无法启动相机预览") }
+                        previewView.post { onCameraError(err.message ?: l10n("无法启动相机预览")) }
                     }
                 },
                 ContextCompat.getMainExecutor(ctx),

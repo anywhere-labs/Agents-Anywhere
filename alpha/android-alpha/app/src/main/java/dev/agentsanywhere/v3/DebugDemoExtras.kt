@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -38,15 +40,15 @@ internal fun buildDebugDemoExtraPatch(screen: String): DebugDemoExtraPatch? {
                     id = "int-oauth-demo",
                     role = "auth",
                     blocking = true,
-                    title = "连接 GitHub 账号以继续",
-                    summary = "将在浏览器中打开授权页面，完成后返回此页面确认即可继续执行。",
+                    title = l10n("连接 GitHub 账号以继续"),
+                    summary = l10n("将在浏览器中打开授权页面，完成后返回此页面确认即可继续执行。"),
                     actions = listOf(
                         AapInteractionAction(
                             id = "oauth_open",
                             kind = "open_url",
-                            label = "打开 GitHub 授权页面",
+                            label = l10n("打开 GitHub 授权页面"),
                             url = "https://github.com/login/oauth/authorize?client_id=demo",
-                            confirmLabel = "我已完成授权",
+                            confirmLabel = l10n("我已完成授权"),
                         ),
                         AapInteractionAction(
                             id = "cancel",
@@ -65,22 +67,22 @@ internal fun buildDebugDemoExtraPatch(screen: String): DebugDemoExtraPatch? {
                     id = "int-secret-demo",
                     role = "question",
                     blocking = true,
-                    title = "提供构建凭据",
-                    summary = "请填写部署所需的密钥，输入内容将自动隐藏保护。",
+                    title = l10n("提供构建凭据"),
+                    summary = l10n("请填写部署所需的密钥，输入内容将自动隐藏保护。"),
                     actions = listOf(
                         AapInteractionAction(
                             id = "submit_secret",
                             kind = "form",
-                            label = "提交凭据",
-                            submitLabel = "发送回答",
+                            label = l10n("提交凭据"),
+                            submitLabel = l10n("发送回答"),
                             fields = listOf(
                                 AapFormField(
                                     id = "deploy_token",
-                                    label = "访问密钥",
+                                    label = l10n("访问密钥"),
                                     required = true,
                                     input = AapFormFieldInput(
                                         type = "text",
-                                        placeholder = "输入访问密钥…",
+                                        placeholder = l10n("输入访问密钥…"),
                                         secret = true,
                                     ),
                                 ),

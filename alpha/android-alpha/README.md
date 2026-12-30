@@ -41,6 +41,14 @@ Android 客户端不是网页套壳，也刻意没有照搬千篇一律的默认
 - **Sibling `meshcall-jvm` 0.5.1**：`settings.gradle.kts` 查找顺序为 `MESHCALL_JVM_DIR` 环境变量 → `-Paa.meshcallJvmDir` → `local.properties` `meshcall.jvm.dir` → `../../meshcall/meshcall-jvm` → `mavenLocal()`。
 - **网络与镜像**：`settings.gradle.kts` 已内置 Google Maven Central 镜像，`gradle.properties` 已固定 TLS 1.2，不提交 lockfile。
 
+## 原生界面语言（中文 / 巴西葡萄牙语）
+
+原生 Android 界面默认使用中文。系统语言偏好中首个受支持语言为葡萄牙语（`pt`、`pt-BR`、`pt-PT` 等）时，应用自动显示巴西葡萄牙语（`pt-BR`）文案，无需在应用内手动切换；中文和其他未支持的语言继续回退中文。`App` 与 `MainActivity` 在启动及 `onConfigurationChanged` 时把 `resources.configuration.locales` 同步到 `NativeLocale`，Compose 文本读取该快照状态后自动刷新；WebView 仍由 `Root` 把系统语言标签传给嵌入页。
+
+- 文案入口：`app/src/main/java/dev/agentsanywhere/v3/i18n/NativeLocale.kt` 的 `l10n("中文原文", 参数…)`。中文原文作为目录键，`{0}`、`{1}` 等是位置占位符；巴西葡萄牙语译文位于 `PtBrCatalogGenerated.kt`，缺少条目时回退中文原文。
+- 原生模块中所有包含中文的字符串字面量（界面、通知、错误、无障碍文本和调试文案）都通过 `l10n` 输出，因此测试版在 `pt-BR` 下不会夹杂中文原文。注释和仅开发者可见的标识不参与翻译。
+- 单测 `app/src/test/java/dev/agentsanywhere/v3/i18n/NativeLocaleTest.kt` 覆盖语言解析、目录完整性（1.193 条）、占位符一致性和中葡切换。新增或修改源文案时，请同步更新目录条目和测试中的数量。
+
 ## 常用开发命令
 
 ```bash

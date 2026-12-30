@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -123,27 +125,27 @@ import kotlin.math.roundToInt
 internal sealed interface SettingsPage {
     val title: String
 
-    data object Root : SettingsPage { override val title = "设置" }
-    data object Account : SettingsPage { override val title = "账号" }
-    data object Providers : SettingsPage { override val title = "模型网关" }
-    data object ProviderNewCustom : SettingsPage { override val title = "新建自定义配置" }
+    data object Root : SettingsPage { override val title = l10n("设置") }
+    data object Account : SettingsPage { override val title = l10n("账号") }
+    data object Providers : SettingsPage { override val title = l10n("模型网关") }
+    data object ProviderNewCustom : SettingsPage { override val title = l10n("新建自定义配置") }
     data class ProviderEdit(val profileId: String, override val title: String) : SettingsPage
-    data object SyncPin : SettingsPage { override val title = "同步加密（PIN）" }
-    data object Drive : SettingsPage { override val title = "云端服务" }
-    data object Apps : SettingsPage { override val title = "授权应用" }
-    data object General : SettingsPage { override val title = "通用" }
-    data object Appearance : SettingsPage { override val title = "显示与亮度" }
-    data object LiquidGlass : SettingsPage { override val title = "液态玻璃" }
-    data object LiquidGlassMore : SettingsPage { override val title = "更多选项" }
-    data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
-    data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
-    data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
-    data object SubagentDetail : SettingsPage { override val title = "侧栏子代理展开程度" }
-    data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
-    data object Notifications : SettingsPage { override val title = "通知与后台" }
-    data object Encryption : SettingsPage { override val title = "高级" }
-    data object Telemetry : SettingsPage { override val title = "用户体验改进计划" }
-    data object About : SettingsPage { override val title = "关于" }
+    data object SyncPin : SettingsPage { override val title = l10n("同步加密（PIN）") }
+    data object Drive : SettingsPage { override val title = l10n("云端服务") }
+    data object Apps : SettingsPage { override val title = l10n("授权应用") }
+    data object General : SettingsPage { override val title = l10n("通用") }
+    data object Appearance : SettingsPage { override val title = l10n("显示与亮度") }
+    data object LiquidGlass : SettingsPage { override val title = l10n("液态玻璃") }
+    data object LiquidGlassMore : SettingsPage { override val title = l10n("更多选项") }
+    data object ChatFontSize : SettingsPage { override val title = l10n("聊天字体大小") }
+    data object NewSessionComposer : SettingsPage { override val title = l10n("新对话输入框位置") }
+    data object ChatDetail : SettingsPage { override val title = l10n("步骤展开程度") }
+    data object SubagentDetail : SettingsPage { override val title = l10n("侧栏子代理展开程度") }
+    data object SendWhileRunning : SettingsPage { override val title = l10n("运行中发送方式") }
+    data object Notifications : SettingsPage { override val title = l10n("通知与后台") }
+    data object Encryption : SettingsPage { override val title = l10n("高级") }
+    data object Telemetry : SettingsPage { override val title = l10n("用户体验改进计划") }
+    data object About : SettingsPage { override val title = l10n("关于") }
 }
 
 internal fun resolveSettingsNavPage(rawSection: String?, isSignedIn: Boolean): SettingsPage? =
@@ -280,7 +282,7 @@ fun SettingsSheet(glass: GlassSettings, visible: Boolean) {
                                 stack.push(
                                     SettingsPage.ProviderEdit(
                                         profileId = routePath,
-                                        title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
+                                        title = slotId?.takeIf { it.isNotBlank() } ?: l10n("编辑配置"),
                                     ),
                                 )
                             }
@@ -290,7 +292,7 @@ fun SettingsSheet(glass: GlassSettings, visible: Boolean) {
                             if (!routePath.isNullOrBlank()) {
                                 val target = SettingsPage.ProviderEdit(
                                     profileId = routePath,
-                                    title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
+                                    title = slotId?.takeIf { it.isNotBlank() } ?: l10n("编辑配置"),
                                 )
                                 if (stack.current == SettingsPage.ProviderNewCustom) {
                                     stack.replaceTop(target)
@@ -487,9 +489,9 @@ fun SettingsSheet(glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.NewSessionComposer -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("auto", "自动", "手机窄屏停靠底部，平板或折叠屏展开时居中显示。"),
-                        Triple("center", "居中", "输入框始终居中显示在「新对话」标题下方。"),
-                        Triple("bottom", "底部", "输入框始终停靠在屏幕底部，便于单手拇指操作。"),
+                        Triple("auto", l10n("自动"), l10n("手机窄屏停靠底部，平板或折叠屏展开时居中显示。")),
+                        Triple("center", l10n("居中"), l10n("输入框始终居中显示在「新对话」标题下方。")),
+                        Triple("bottom", l10n("底部"), l10n("输入框始终停靠在屏幕底部，便于单手拇指操作。")),
                     ),
                     selected = settings.composerPlacement,
                     onSelect = { settings.updateComposerPlacement(it) },
@@ -497,32 +499,32 @@ fun SettingsSheet(glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.ChatDetail -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("minimal", "极简", "仅保留最终回复，折叠全部工具与思考步骤。"),
-                        Triple("compact", "紧凑", "已完成轮次单行紧凑展示，点按展开工具详情。"),
-                        Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
-                        Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
+                        Triple("minimal", l10n("极简"), l10n("仅保留最终回复，折叠全部工具与思考步骤。")),
+                        Triple("compact", l10n("紧凑"), l10n("已完成轮次单行紧凑展示，点按展开工具详情。")),
+                        Triple("normal", l10n("标准"), l10n("运行中展开实时步骤，完成后折叠为摘要。")),
+                        Triple("verbose", l10n("详细"), l10n("始终完整展开思考过程、差异对比和工具输出。")),
                     ),
                     selected = settings.chatDetail,
-                    footer = "控制主对话步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。",
+                    footer = l10n("控制主对话步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。"),
                     onSelect = { settings.updateChatDetail(it) },
                 )
 
                 SettingsPage.SubagentDetail -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("minimal", "极简", "仅保留子代理最终回复，折叠全部工具与思考步骤。"),
-                        Triple("compact", "紧凑", "已完成轮次单行紧凑展示，点按展开工具详情。"),
-                        Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
-                        Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
+                        Triple("minimal", l10n("极简"), l10n("仅保留子代理最终回复，折叠全部工具与思考步骤。")),
+                        Triple("compact", l10n("紧凑"), l10n("已完成轮次单行紧凑展示，点按展开工具详情。")),
+                        Triple("normal", l10n("标准"), l10n("运行中展开实时步骤，完成后折叠为摘要。")),
+                        Triple("verbose", l10n("详细"), l10n("始终完整展开思考过程、差异对比和工具输出。")),
                     ),
                     selected = settings.subagentDetail,
-                    footer = "在工作区面板查看子代理时，步骤默认展开多少（默认「详细」，与主对话独立）；手动展开或收起过的步骤会保留你的选择。",
+                    footer = l10n("在工作区面板查看子代理时，步骤默认展开多少（默认「详细」，与主对话独立）；手动展开或收起过的步骤会保留你的选择。"),
                     onSelect = { settings.updateSubagentDetail(it) },
                 )
 
                 SettingsPage.SendWhileRunning -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("queue", "排队发送", "Agent 正在回复时发送的消息先进入队列，按顺序执行。"),
-                        Triple("steer", "插话引导", "若 Agent 支持插话，发送后立即引导当前轮次调整方向。"),
+                        Triple("queue", l10n("排队发送"), l10n("Agent 正在回复时发送的消息先进入队列，按顺序执行。")),
+                        Triple("steer", l10n("插话引导"), l10n("若 Agent 支持插话，发送后立即引导当前轮次调整方向。")),
                     ),
                     selected = settings.sendWhileRunning,
                     onSelect = { settings.updateSendWhileRunning(it) },
@@ -588,7 +590,7 @@ private fun SettingsRootPage(
                 runCatching { URI(signedIn.serverUrl).host }.getOrNull().orEmpty()
             }
             val heroSubtitle = listOfNotNull(
-                host.takeIf { it.isNotBlank() } ?: if (signedIn.user.isAdmin == true) "管理员" else "成员",
+                host.takeIf { it.isNotBlank() } ?: if (signedIn.user.isAdmin == true) l10n("管理员") else l10n("成员"),
                 signedIn.user.plan?.takeIf { it.isNotBlank() }?.uppercase(),
             ).joinToString(" · ")
 
@@ -620,20 +622,20 @@ private fun SettingsRootPage(
             }
 
             // Group 1: 账号与云端
-            GroupedSection(header = "账号与云端") {
-                GroupedNavigationRow("模型网关", "Layers", onClick = { onNavigate(SettingsPage.Providers) })
+            GroupedSection(header = l10n("账号与云端")) {
+                GroupedNavigationRow(l10n("模型网关"), "Layers", onClick = { onNavigate(SettingsPage.Providers) })
                 GroupedDivider()
-                GroupedNavigationRow("云端服务", "Cloud", value = driveQuotaSummary, onClick = { onNavigate(SettingsPage.Drive) })
+                GroupedNavigationRow(l10n("云端服务"), "Cloud", value = driveQuotaSummary, onClick = { onNavigate(SettingsPage.Drive) })
                 GroupedDivider()
-                GroupedNavigationRow("授权应用", "KeyRound", onClick = { onNavigate(SettingsPage.Apps) })
+                GroupedNavigationRow(l10n("授权应用"), "KeyRound", onClick = { onNavigate(SettingsPage.Apps) })
                 GroupedDivider()
-                GroupedNavigationRow("同步加密（PIN）", "Lock", onClick = { onNavigate(SettingsPage.SyncPin) })
+                GroupedNavigationRow(l10n("同步加密（PIN）"), "Lock", onClick = { onNavigate(SettingsPage.SyncPin) })
             }
         } else {
             // Single-host LAN-only top hero card (1:1 `docs/v3/lan-mode-spec.md` §7.3):
             // Primary host name -> stacked Prominent「设备设置」+ Secondary「断开连接」G2 Liquid Glass buttons -> helper note.
             val primaryHost = workspace.primaryLanHost
-            val primaryHostName = primaryHost?.let { assembly.deviceTopology.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
+            val primaryHostName = primaryHost?.let { assembly.deviceTopology.resolveDeviceName(it.peerDeviceId) } ?: l10n("局域网设备")
             var confirmLanDisconnect by remember { mutableStateOf(false) }
             val hostOnline = primaryHost?.let {
                 workspace.devices.firstOrNull { d -> d.id == it.peerDeviceId }?.presence == "online"
@@ -692,7 +694,7 @@ private fun SettingsRootPage(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         GlassButton(
-                            title = "设备设置",
+                            title = l10n("设备设置"),
                             symbol = "Settings2",
                             prominent = true,
                             enabled = primaryHost != null,
@@ -705,7 +707,7 @@ private fun SettingsRootPage(
                             },
                         )
                         GlassButton(
-                            title = "断开连接",
+                            title = l10n("断开连接"),
                             symbol = "WifiOff",
                             prominent = false,
                             destructive = true,
@@ -717,9 +719,9 @@ private fun SettingsRootPage(
                 }
                 if (confirmLanDisconnect) {
                     GlassConfirmDialog(
-                        title = "断开与「$primaryHostName」的连接？",
-                        message = "将断开与这台电脑的局域网加密连接并返回登录页。不会删除电脑上的项目和对话。",
-                        confirmLabel = "断开连接",
+                        title = l10n("断开与「{0}」的连接？", primaryHostName),
+                        message = l10n("将断开与这台电脑的局域网加密连接并返回登录页。不会删除电脑上的项目和对话。"),
+                        confirmLabel = l10n("断开连接"),
                         destructive = true,
                         onDismiss = { confirmLanDisconnect = false },
                         onConfirm = {
@@ -729,7 +731,7 @@ private fun SettingsRootPage(
                     )
                 }
                 UIKitText(
-                    "若要登录账号或连接其他设备使用，请先断开此设备的连接。",
+                    l10n("若要登录账号或连接其他设备使用，请先断开此设备的连接。"),
                     font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -738,27 +740,27 @@ private fun SettingsRootPage(
         }
 
         // Group 2: 此应用
-        GroupedSection(header = "此应用") {
-            GroupedNavigationRow("通用", "SlidersHorizontal", onClick = { onNavigate(SettingsPage.General) })
+        GroupedSection(header = l10n("此应用")) {
+            GroupedNavigationRow(l10n("通用"), "SlidersHorizontal", onClick = { onNavigate(SettingsPage.General) })
             GroupedDivider()
-            GroupedNavigationRow("通知与后台", "Bell", value = pushShort, onClick = { onNavigate(SettingsPage.Notifications) })
+            GroupedNavigationRow(l10n("通知与后台"), "Bell", value = pushShort, onClick = { onNavigate(SettingsPage.Notifications) })
             GroupedDivider()
             GroupedNavigationRow(
-                "高级",
+                l10n("高级"),
                 "Wrench",
-                value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
+                value = if (trustedCount > 0) l10n("{0} 台已批准", trustedCount) else null,
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
             GroupedDivider()
             GroupedNavigationRow(
-                "帮助中心",
+                l10n("帮助中心"),
                 "CircleHelp",
                 trailingSymbol = "ArrowUpRight",
                 onClick = {
                     val helpUrl = workspace.resolveHelpCenterUrl()
                     if (!SystemBrowserLauncher.open(context, helpUrl)) {
                         assembly.bridgeCoordinator.copyToClipboard(helpUrl)
-                        navigation.showToast("未找到可用浏览器，已复制帮助中心链接")
+                        navigation.showToast(l10n("未找到可用浏览器，已复制帮助中心链接"))
                     }
                 },
             )
@@ -766,19 +768,19 @@ private fun SettingsRootPage(
             val update = assembly.appUpdateCoordinator.appUpdateState
             val (aboutValue, aboutValueColor) = when {
                 !update.latestVersion.isNullOrBlank() && update.status == AppUpdateStatus.READY ->
-                    "可安装更新" to c.green
+                    l10n("可安装更新") to c.green
                 !update.latestVersion.isNullOrBlank() && (
                     update.status == AppUpdateStatus.DOWNLOADING ||
                         update.status == AppUpdateStatus.VERIFYING ||
                         update.status == AppUpdateStatus.INSTALLING ||
                         (update.status == AppUpdateStatus.AVAILABLE && !update.isIgnored)
                 ) ->
-                    "有新版本" to c.orange
+                    l10n("有新版本") to c.orange
                 else ->
                     BuildConfig.VERSION_NAME to c.secondaryLabel
             }
             GroupedNavigationRow(
-                title = "关于",
+                title = l10n("关于"),
                 symbol = "Info",
                 value = aboutValue,
                 valueColor = aboutValueColor,
@@ -854,13 +856,13 @@ private fun SettingsAccountPage(
                 }
             }
 
-            GroupedSection(header = "账号信息") {
-                GroupedValueRow("服务器", signedIn.serverUrl, mono = true)
+            GroupedSection(header = l10n("账号信息")) {
+                GroupedValueRow(l10n("服务器"), signedIn.serverUrl, mono = true)
                 GroupedDivider(indent = 16.dp)
-                GroupedValueRow("角色", if (signedIn.user.isAdmin == true) "管理员" else "成员")
+                GroupedValueRow(l10n("角色"), if (signedIn.user.isAdmin == true) l10n("管理员") else l10n("成员"))
                 signedIn.user.plan?.takeIf { it.isNotBlank() }?.let { plan ->
                     GroupedDivider(indent = 16.dp)
-                    GroupedValueRow("订阅套餐", plan.uppercase())
+                    GroupedValueRow(l10n("订阅套餐"), plan.uppercase())
                 }
             }
 
@@ -878,10 +880,10 @@ private fun SettingsAccountPage(
                             scope.launch {
                                 dev.agentsanywhere.v3.design.AvatarImageCache.clearFailureCooldown()
                                 runCatching { kernel.auth.refreshProfile(force = true) }
-                                    .onSuccess { navigation.showToast("已刷新账号信息", "success") }
+                                    .onSuccess { navigation.showToast(l10n("已刷新账号信息"), "success") }
                                     .onFailure {
                                         if (it is CancellationException) throw it
-                                        navigation.showToast(it.message ?: "刷新失败", "danger")
+                                        navigation.showToast(it.message ?: l10n("刷新失败"), "danger")
                                     }
                                 refreshing = false
                             }
@@ -893,7 +895,7 @@ private fun SettingsAccountPage(
                     Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
                         if (refreshing) UIKitSpinner(16.dp) else UIKitSymbol("RefreshCw", size = 18.dp, tint = c.secondaryLabel)
                     }
-                    UIKitText("刷新账号信息", font = UIKitFonts.body, color = c.label)
+                    UIKitText(l10n("刷新账号信息"), font = UIKitFonts.body, color = c.label)
                 }
                 GroupedDivider()
                 Row(
@@ -907,7 +909,7 @@ private fun SettingsAccountPage(
                     Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
                         UIKitSymbol("LogOut", size = 18.dp, tint = c.red)
                     }
-                    UIKitText("退出登录", font = UIKitFonts.body, color = c.red)
+                    UIKitText(l10n("退出登录"), font = UIKitFonts.body, color = c.red)
                 }
             }
         }
@@ -916,9 +918,9 @@ private fun SettingsAccountPage(
 
     if (confirmSignOut) {
         GlassConfirmDialog(
-            title = "退出当前账号？",
-            message = "退出后将清除本机登录状态。你的电脑代码和历史对话不会受影响，随时可以重新登录。",
-            confirmLabel = "退出登录",
+            title = l10n("退出当前账号？"),
+            message = l10n("退出后将清除本机登录状态。你的电脑代码和历史对话不会受影响，随时可以重新登录。"),
+            confirmLabel = l10n("退出登录"),
             destructive = true,
             onDismiss = { confirmSignOut = false },
             onConfirm = {
@@ -1008,7 +1010,7 @@ private fun SettingsDrivePage(
             surfaceState.awaitActive()
             res
                 .onSuccess { quota = it; error = null }
-                .onFailure { error = it.message ?: "无法获取云盘配额" }
+                .onFailure { error = it.message ?: l10n("无法获取云盘配额") }
             loading = false
         }
     }
@@ -1020,20 +1022,20 @@ private fun SettingsDrivePage(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        GroupedSection(header = "云盘存储") {
+        GroupedSection(header = l10n("云盘存储")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
                     loading -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         UIKitSpinner(16.dp)
-                        UIKitText("正在获取云盘用量…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                        UIKitText(l10n("正在获取云盘用量…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     }
                     error != null -> UIKitText(error.orEmpty(), font = UIKitFonts.subheadline, color = c.red)
-                    quota != null && !quota!!.enabled -> UIKitText("当前服务器未启用云盘服务。", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                    quota != null && !quota!!.enabled -> UIKitText(l10n("当前服务器未启用云盘服务。"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     quota != null -> {
                         val q = quota!!
                         val frac = if (q.quotaBytes > 0L) (q.usedBytes.toDouble() / q.quotaBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            UIKitText("已使用空间", font = UIKitFonts.body, color = c.label)
+                            UIKitText(l10n("已使用空间"), font = UIKitFonts.body, color = c.label)
                             UIKitText(
                                 if (q.quotaBytes > 0L) "${formatFileSize(q.usedBytes)} / ${formatFileSize(q.quotaBytes)}" else formatFileSize(q.usedBytes),
                                 font = UIKitFonts.subheadline,
@@ -1053,7 +1055,7 @@ private fun SettingsDrivePage(
         }
 
         GlassButton(
-            title = "打开云盘",
+            title = l10n("打开云盘"),
             symbol = "Cloud",
             prominent = true,
             modifier = Modifier.fillMaxWidth(),
@@ -1082,7 +1084,7 @@ private fun SettingsAuthorizedAppsPage() {
         surfaceState.awaitActive()
         res
             .onSuccess { grants = it; error = null }
-            .onFailure { error = it.message ?: "无法读取授权应用" }
+            .onFailure { error = it.message ?: l10n("无法读取授权应用") }
         loading = false
     }
 
@@ -1093,14 +1095,14 @@ private fun SettingsAuthorizedAppsPage() {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        GroupedSection(header = "已授权的外部应用") {
+        GroupedSection(header = l10n("已授权的外部应用")) {
             when {
                 loading -> Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     UIKitSpinner(16.dp)
-                    UIKitText("正在加载授权列表…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                    UIKitText(l10n("正在加载授权列表…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                 }
                 error != null -> UIKitText(error.orEmpty(), font = UIKitFonts.subheadline, color = c.red, modifier = Modifier.padding(16.dp))
-                grants.isEmpty() -> UIKitText("暂无已授权的外部应用。", font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
+                grants.isEmpty() -> UIKitText(l10n("暂无已授权的外部应用。"), font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
                 else -> grants.forEachIndexed { idx, g ->
                     if (idx > 0) GroupedDivider(indent = 16.dp)
                     Row(
@@ -1120,7 +1122,7 @@ private fun SettingsAuthorizedAppsPage() {
                         var confirmingRevoke by remember(g.id) { mutableStateOf(false) }
                         var revoking by remember(g.id) { mutableStateOf(false) }
                         UIKitText(
-                            "撤销",
+                            l10n("撤销"),
                             font = UIKitFonts.subheadline,
                             color = c.red,
                             modifier = Modifier
@@ -1128,11 +1130,11 @@ private fun SettingsAuthorizedAppsPage() {
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         )
                         if (confirmingRevoke) {
-                            val appLabel = g.clientName.ifBlank { "此应用" }
+                            val appLabel = g.clientName.ifBlank { l10n("此应用") }
                             GlassConfirmDialog(
-                                title = "撤销「$appLabel」的授权？",
-                                message = "撤销后，该应用将无法继续访问你的账号与设备。你的电脑代码和历史对话不会受影响。",
-                                confirmLabel = "撤销授权",
+                                title = l10n("撤销「{0}」的授权？", appLabel),
+                                message = l10n("撤销后，该应用将无法继续访问你的账号与设备。你的电脑代码和历史对话不会受影响。"),
+                                confirmLabel = l10n("撤销授权"),
                                 destructive = true,
                                 busy = revoking,
                                 onDismiss = { if (!revoking) confirmingRevoke = false },
@@ -1144,11 +1146,11 @@ private fun SettingsAuthorizedAppsPage() {
                                             .onSuccess {
                                                 confirmingRevoke = false
                                                 grants = grants.filterNot { it.id == g.id }
-                                                navigation.showToast("已撤销授权", "success")
+                                                navigation.showToast(l10n("已撤销授权"), "success")
                                             }
                                             .onFailure {
                                                 if (it is CancellationException) throw it
-                                                navigation.showToast("撤销授权失败，请稍后重试", "danger")
+                                                navigation.showToast(l10n("撤销授权失败，请稍后重试"), "danger")
                                             }
                                         revoking = false
                                     }
@@ -1171,44 +1173,44 @@ private fun SettingsGeneralPage(
 ) {
     val settings = LocalSettingsStore.current
     val appearanceLabel = when (settings.appearance) {
-        "light" -> "浅色"
-        "dark" -> "深色"
-        else -> "自动"
+        "light" -> l10n("浅色")
+        "dark" -> l10n("深色")
+        else -> l10n("自动")
     }
     val glassSummary = when {
-        !glass.supported -> "仅实色"
-        !glass.enabled -> "已关闭"
-        glass.powerSave && !glass.ignorePowerSaver -> "省电暂停"
-        glass.isDefaultFrost -> "已开启 · 默认"
-        else -> "已开启 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)"
+        !glass.supported -> l10n("仅实色")
+        !glass.enabled -> l10n("已关闭")
+        glass.powerSave && !glass.ignorePowerSaver -> l10n("省电暂停")
+        glass.isDefaultFrost -> l10n("已开启 · 默认")
+        else -> l10n("已开启 · {0} ({1}%)", glass.localizedFrostDescription(), (glass.frost * 100).roundToInt())
     }
     val fontSizeLabel = when (settings.chatFontSize) {
-        "small" -> "偏小 · 88%"
-        "large" -> "偏大 · 112%"
-        "extraLarge", "xl" -> "较大 · 124%"
-        "huge" -> "特大 · 138%"
-        else -> "标准 · 100%"
+        "small" -> l10n("偏小 · 88%")
+        "large" -> l10n("偏大 · 112%")
+        "extraLarge", "xl" -> l10n("较大 · 124%")
+        "huge" -> l10n("特大 · 138%")
+        else -> l10n("标准 · 100%")
     }
     val placementLabel = when (settings.composerPlacement) {
-        "center" -> "居中"
-        "bottom" -> "底部"
-        else -> "自动"
+        "center" -> l10n("居中")
+        "bottom" -> l10n("底部")
+        else -> l10n("自动")
     }
     val detailLabel = when (settings.chatDetail) {
-        "minimal" -> "极简"
-        "compact" -> "紧凑"
-        "verbose" -> "详细"
-        else -> "标准"
+        "minimal" -> l10n("极简")
+        "compact" -> l10n("紧凑")
+        "verbose" -> l10n("详细")
+        else -> l10n("标准")
     }
     val subagentDetailLabel = when (settings.subagentDetail) {
-        "minimal" -> "极简"
-        "compact" -> "紧凑"
-        "normal" -> "标准"
-        else -> "详细"
+        "minimal" -> l10n("极简")
+        "compact" -> l10n("紧凑")
+        "normal" -> l10n("标准")
+        else -> l10n("详细")
     }
     val haptics = LocalHapticFeedback.current
     val surfaceState = LocalSurfaceState.current
-    val sendRunningLabel = if (settings.sendWhileRunning == "steer") "插话引导" else "排队发送"
+    val sendRunningLabel = if (settings.sendWhileRunning == "steer") l10n("插话引导") else l10n("排队发送")
 
     // Pre-warm the Liquid Glass showcase backdrops off the UI thread once `通用` settles so the
     // first tap into `液态玻璃` enters with both bitmaps ready in RAM.
@@ -1224,19 +1226,19 @@ private fun SettingsGeneralPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        GroupedSection(header = "显示与外观") {
-            GroupedNavigationRow("显示与亮度", "SunMoon", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
+        GroupedSection(header = l10n("显示与外观")) {
+            GroupedNavigationRow(l10n("显示与亮度"), "SunMoon", value = appearanceLabel, onClick = { onNavigate(SettingsPage.Appearance) })
             GroupedDivider()
-            GroupedNavigationRow("液态玻璃", "Sparkles", value = glassSummary, onClick = { onNavigate(SettingsPage.LiquidGlass) })
+            GroupedNavigationRow(l10n("液态玻璃"), "Sparkles", value = glassSummary, onClick = { onNavigate(SettingsPage.LiquidGlass) })
             GroupedDivider()
-            GroupedNavigationRow("聊天字体大小", "ALargeSmall", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
+            GroupedNavigationRow(l10n("聊天字体大小"), "ALargeSmall", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
-                title = "列表弹性回弹",
+                title = l10n("列表弹性回弹"),
                 subtitle = if (glass.overscrollBounce) {
-                    "列表滑到边缘时提供弹性阻力与回弹"
+                    l10n("列表滑到边缘时提供弹性阻力与回弹")
                 } else {
-                    "已关闭，列表到达边界时直接停住"
+                    l10n("已关闭，列表到达边界时直接停住")
                 },
                 checked = glass.overscrollBounce,
                 onCheckedChange = {
@@ -1246,14 +1248,14 @@ private fun SettingsGeneralPage(
             )
         }
 
-        GroupedSection(header = "对话与工作台") {
-            GroupedNavigationRow("新对话输入框位置", "MessageSquareText", value = placementLabel, onClick = { onNavigate(SettingsPage.NewSessionComposer) })
+        GroupedSection(header = l10n("对话与工作台")) {
+            GroupedNavigationRow(l10n("新对话输入框位置"), "MessageSquareText", value = placementLabel, onClick = { onNavigate(SettingsPage.NewSessionComposer) })
             GroupedDivider()
-            GroupedNavigationRow("步骤展开程度", "SlidersHorizontal", value = detailLabel, onClick = { onNavigate(SettingsPage.ChatDetail) })
+            GroupedNavigationRow(l10n("步骤展开程度"), "SlidersHorizontal", value = detailLabel, onClick = { onNavigate(SettingsPage.ChatDetail) })
             GroupedDivider()
-            GroupedNavigationRow("侧栏子代理展开程度", "GitBranch", value = subagentDetailLabel, onClick = { onNavigate(SettingsPage.SubagentDetail) })
+            GroupedNavigationRow(l10n("侧栏子代理展开程度"), "GitBranch", value = subagentDetailLabel, onClick = { onNavigate(SettingsPage.SubagentDetail) })
             GroupedDivider()
-            GroupedNavigationRow("运行中发送方式", "Zap", value = sendRunningLabel, onClick = { onNavigate(SettingsPage.SendWhileRunning) })
+            GroupedNavigationRow(l10n("运行中发送方式"), "Zap", value = sendRunningLabel, onClick = { onNavigate(SettingsPage.SendWhileRunning) })
         }
     }
 }
@@ -1279,7 +1281,7 @@ private fun SettingsAppearancePage() {
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        GroupedSection(header = "外观") {
+        GroupedSection(header = l10n("外观")) {
             // Side-by-side miniature device preview tiles matching `AppearanceDevicePreviewTile`
             Row(
                 Modifier
@@ -1288,7 +1290,7 @@ private fun SettingsAppearancePage() {
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 AppearancePreviewTile(
-                    title = "浅色",
+                    title = l10n("浅色"),
                     isDarkPreview = false,
                     selected = !effectiveDark,
                     onClick = {
@@ -1297,7 +1299,7 @@ private fun SettingsAppearancePage() {
                     },
                 )
                 AppearancePreviewTile(
-                    title = "深色",
+                    title = l10n("深色"),
                     isDarkPreview = true,
                     selected = effectiveDark,
                     onClick = {
@@ -1308,8 +1310,8 @@ private fun SettingsAppearancePage() {
             }
             GroupedDivider(indent = 16.dp)
             GroupedToggleRow(
-                title = "自动跟随系统",
-                subtitle = if (isAutomatic) "随系统浅色/深色外观自动切换" else "已锁定为${if (effectiveDark) "深色" else "浅色"}外观",
+                title = l10n("自动跟随系统"),
+                subtitle = if (isAutomatic) l10n("随系统浅色/深色外观自动切换") else l10n("已锁定为{0}外观", if (effectiveDark) l10n("深色") else l10n("浅色")),
                 checked = isAutomatic,
                 enabled = true,
                 onCheckedChange = { auto ->
@@ -1340,7 +1342,7 @@ private fun SettingsLiquidGlassPage(
         bottomEdgeSafeInset = navBottom + 24.dp,
         topChrome = {
             SheetSubpageHeader(
-                title = "液态玻璃",
+                title = l10n("液态玻璃"),
                 onBack = onBack,
             )
         },
@@ -1355,9 +1357,9 @@ private fun SettingsLiquidGlassPage(
             ) {
                 GroupedSection(
                     footer = when {
-                        !glass.supported -> "当前系统版本不支持液态玻璃，已使用实色表面。"
-                        glass.enabled -> "偏「透明」更通透，偏「色调」更易读。"
-                        else -> "关闭后界面改用高对比实色表面。"
+                        !glass.supported -> l10n("当前系统版本不支持液态玻璃，已使用实色表面。")
+                        glass.enabled -> l10n("偏「透明」更通透，偏「色调」更易读。")
+                        else -> l10n("关闭后界面改用高对比实色表面。")
                     },
                 ) {
                     if (glass.supported && glass.enabled) {
@@ -1370,7 +1372,7 @@ private fun SettingsLiquidGlassPage(
                         GroupedDivider(indent = 18.dp)
                     }
                     GroupedToggleRow(
-                        title = "液态玻璃",
+                        title = l10n("液态玻璃"),
                         checked = glass.enabled && glass.supported,
                         enabled = glass.supported,
                         onCheckedChange = {
@@ -1381,7 +1383,7 @@ private fun SettingsLiquidGlassPage(
                     if (glass.supported) {
                         GroupedDivider(indent = 18.dp)
                         GroupedNavigationRow(
-                            title = "更多选项",
+                            title = l10n("更多选项"),
                             onClick = onOpenMore,
                         )
                     }
@@ -1404,11 +1406,11 @@ private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         GroupedSection(
-            footer = "在系统无障碍中开启「减少透明度」或关闭动画时，此应用会自动切换为高对比实色表面。",
+            footer = l10n("在系统无障碍中开启「减少透明度」或关闭动画时，此应用会自动切换为高对比实色表面。"),
         ) {
             GroupedToggleRow(
-                title = "柔和边缘效果",
-                subtitle = "顶栏与侧栏边缘柔和过渡，文字不生硬截断",
+                title = l10n("柔和边缘效果"),
+                subtitle = l10n("顶栏与侧栏边缘柔和过渡，文字不生硬截断"),
                 checked = glass.softEdge,
                 enabled = true,
                 onCheckedChange = {
@@ -1419,8 +1421,8 @@ private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
             if (glass.enabled) {
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
-                    title = "弹窗与菜单使用玻璃",
-                    subtitle = "开启后实时模糊弹窗与菜单背景，关闭更流畅省电",
+                    title = l10n("弹窗与菜单使用玻璃"),
+                    subtitle = l10n("开启后实时模糊弹窗与菜单背景，关闭更流畅省电"),
                     checked = glass.sheetGlass,
                     enabled = true,
                     onCheckedChange = {
@@ -1430,8 +1432,8 @@ private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
                 )
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
-                    title = "省电模式下保持开启",
-                    subtitle = "系统省电模式下默认暂停玻璃效果以省电",
+                    title = l10n("省电模式下保持开启"),
+                    subtitle = l10n("系统省电模式下默认暂停玻璃效果以省电"),
                     checked = glass.ignorePowerSaver,
                     enabled = true,
                     onCheckedChange = {
@@ -1540,11 +1542,11 @@ private fun SettingsChatFontSizePage() {
     val codeSize = 14f * mult
 
     val options = listOf(
-        Triple("small", "偏小", "88%"),
-        Triple("standard", "标准", "100%"),
-        Triple("large", "偏大", "112%"),
-        Triple("extraLarge", "较大", "124%"),
-        Triple("huge", "特大", "138%"),
+        Triple("small", l10n("偏小"), "88%"),
+        Triple("standard", l10n("标准"), "100%"),
+        Triple("large", l10n("偏大"), "112%"),
+        Triple("extraLarge", l10n("较大"), "124%"),
+        Triple("huge", l10n("特大"), "138%"),
     )
     val normalizedSize = if (settings.chatFontSize == "xl") "extraLarge" else settings.chatFontSize
     val currentMeta = options.firstOrNull { it.first == normalizedSize } ?: options[1]
@@ -1556,7 +1558,7 @@ private fun SettingsChatFontSizePage() {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        GroupedSection(header = "效果预览") {
+        GroupedSection(header = l10n("效果预览")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Box(
@@ -1567,15 +1569,15 @@ private fun SettingsChatFontSizePage() {
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         UIKitText(
-                            "帮我检查今天的代码改动，并运行单元测试。",
+                            l10n("帮我检查今天的代码改动，并运行单元测试。"),
                             font = UIKitFont(bodySize, bodySize * 1.4f, 400),
                             color = c.label,
                         )
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UIKitText("已完成检查，主要变化如下：", font = UIKitFont(bodySize, bodySize * 1.4f, 500), color = c.label)
-                    UIKitText("1. 所有测试全部通过，可以安全合并到主分支。", font = UIKitFont(bodySize, bodySize * 1.4f, 400), color = c.label.copy(alpha = 0.92f))
+                    UIKitText(l10n("已完成检查，主要变化如下："), font = UIKitFont(bodySize, bodySize * 1.4f, 500), color = c.label)
+                    UIKitText(l10n("1. 所有测试全部通过，可以安全合并到主分支。"), font = UIKitFont(bodySize, bodySize * 1.4f, 400), color = c.label.copy(alpha = 0.92f))
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -1590,10 +1592,10 @@ private fun SettingsChatFontSizePage() {
             }
         }
 
-        GroupedSection(header = "聊天字号") {
+        GroupedSection(header = l10n("聊天字号")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    UIKitText("当前大小", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                    UIKitText(l10n("当前大小"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     UIKitText("${currentMeta.second}（${currentMeta.third}）", font = UIKitFonts.subheadline, weight = 600, color = c.label)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1622,7 +1624,7 @@ private fun SettingsChatFontSizePage() {
                 }
                 if (settings.chatFontSize != "standard") {
                     UIKitText(
-                        "恢复标准大小（100%）",
+                        l10n("恢复标准大小（100%）"),
                         font = UIKitFonts.subheadline,
                         weight = 500,
                         color = c.label,
@@ -1637,7 +1639,7 @@ private fun SettingsChatFontSizePage() {
         }
 
         UIKitText(
-            "仅调节聊天对话内容的字号比例，并与系统「字体大小」动态叠加生效。",
+            l10n("仅调节聊天对话内容的字号比例，并与系统「字体大小」动态叠加生效。"),
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 12.dp),
@@ -1694,9 +1696,9 @@ private fun SettingsEncryptionPage() {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        GroupedSection(header = "已配对加密设备（${trusted.size}）") {
+        GroupedSection(header = l10n("已配对加密设备（{0}）", trusted.size)) {
             if (trusted.isEmpty()) {
-                UIKitText("还没有已配对的端到端加密设备。", font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
+                UIKitText(l10n("还没有已配对的端到端加密设备。"), font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
             } else {
                 trusted.forEachIndexed { idx, rec ->
                     if (idx > 0) GroupedDivider()
@@ -1719,7 +1721,7 @@ private fun SettingsEncryptionPage() {
                             UIKitText(displayLabel, font = UIKitFonts.body, color = c.label, maxLines = 1)
                             if (isNormalDowngraded) {
                                 UIKitText(
-                                    "已切回标准保护 · 已拦截",
+                                    l10n("已切回标准保护 · 已拦截"),
                                     font = UIKitFonts.caption,
                                     color = c.orange,
                                     maxLines = 1,
@@ -1736,7 +1738,7 @@ private fun SettingsEncryptionPage() {
                         }
                         if (isNormalDowngraded) {
                             UIKitText(
-                                "更新信任",
+                                l10n("更新信任"),
                                 font = UIKitFonts.subheadline,
                                 weight = 500,
                                 color = c.orange,
@@ -1744,7 +1746,7 @@ private fun SettingsEncryptionPage() {
                             )
                         }
                         UIKitText(
-                            "取消配对",
+                            l10n("取消配对"),
                             font = UIKitFonts.subheadline,
                             color = c.red,
                             modifier = Modifier.pressable(Press.Dim) { assembly.deviceTrust.requestUnpairDeviceConfirm(rec.deviceId) },
@@ -1754,13 +1756,13 @@ private fun SettingsEncryptionPage() {
             }
         }
 
-        GroupedSection(header = "本地存储") {
+        GroupedSection(header = l10n("本地存储")) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .pressable(Press.Dim) {
                         settings.clearOfflineCache(workspace.cache) {
-                            navigation.showToast("离线缓存已清空")
+                            navigation.showToast(l10n("离线缓存已清空"))
                         }
                     }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1770,7 +1772,7 @@ private fun SettingsEncryptionPage() {
                 Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
                     UIKitSymbol("Trash2", size = 18.dp, tint = c.secondaryLabel)
                 }
-                UIKitText("清空本地列表缓存", font = UIKitFonts.body, color = c.label)
+                UIKitText(l10n("清空本地列表缓存"), font = UIKitFonts.body, color = c.label)
             }
         }
     }
@@ -1803,12 +1805,12 @@ private fun SettingsAboutPage(
     }
 
     val autoDownloadSubtitle = if (update.supportsInAppApkUpdate) {
-        "发现新版本时在后台自动下载，就绪后提醒安装"
+        l10n("发现新版本时在后台自动下载，就绪后提醒安装")
     } else {
-        val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "应用商店"
+        val storeName = update.storeDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: l10n("应用商店")
         val lead = if (storeName.first().code < 128 && storeName.first().isLetterOrDigit()) " " else ""
         val trail = if (storeName.last().code < 128 && storeName.last().isLetterOrDigit()) " " else ""
-        "通过${lead}${storeName}${trail}安装，更新由商店统一管理"
+        l10n("通过{0}{1}{2}安装，更新由商店统一管理", lead, storeName, trail)
     }
 
     Column(
@@ -1830,9 +1832,9 @@ private fun SettingsAboutPage(
             AAWordmark(fontSize = 30f)
             UIKitText(
                 if (AppChannelConfig.current.isAlpha) {
-                    "版本 ${BuildConfig.VERSION_NAME} · Android v3 · Alpha"
+                    l10n("版本 {0} · Android v3 · Alpha", BuildConfig.VERSION_NAME)
                 } else {
-                    "版本 ${BuildConfig.VERSION_NAME} · Android v3"
+                    l10n("版本 {0} · Android v3", BuildConfig.VERSION_NAME)
                 },
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
@@ -1840,7 +1842,7 @@ private fun SettingsAboutPage(
             )
         }
 
-        GroupedSection(header = "软件更新") {
+        GroupedSection(header = l10n("软件更新")) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -1854,7 +1856,7 @@ private fun SettingsAboutPage(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         UIKitText(
-                            text = "当前版本 · v$currentClean",
+                            text = l10n("当前版本 · v{0}", currentClean),
                             font = UIKitFonts.body,
                             color = c.label,
                             tabularNums = true,
@@ -1911,7 +1913,7 @@ private fun SettingsAboutPage(
                     when {
                         !update.supportsInAppApkUpdate && !latestClean.isNullOrBlank() -> {
                             SettingsUpdatePill(
-                                title = "前往商店更新",
+                                title = l10n("前往商店更新"),
                                 symbol = "ArrowUpRight",
                                 prominent = true,
                                 onClick = {
@@ -1923,7 +1925,7 @@ private fun SettingsAboutPage(
 
                         update.status == AppUpdateStatus.READY -> {
                             SettingsUpdatePill(
-                                title = "立即安装",
+                                title = l10n("立即安装"),
                                 symbol = "RotateCcw",
                                 prominent = true,
                                 onClick = {
@@ -1935,7 +1937,7 @@ private fun SettingsAboutPage(
 
                         update.status == AppUpdateStatus.DOWNLOADING -> {
                             SettingsUpdatePill(
-                                title = "停止下载",
+                                title = l10n("停止下载"),
                                 symbol = "X",
                                 prominent = false,
                                 outlined = true,
@@ -1950,14 +1952,14 @@ private fun SettingsAboutPage(
                             val releaseUrl = update.releasePageUrl?.takeIf { it.isNotBlank() }
                                 ?: dev.agentsanywhere.v3.core.update.GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
                             SettingsUpdatePill(
-                                title = "前往发布页面",
+                                title = l10n("前往发布页面"),
                                 symbol = "ArrowUpRight",
                                 prominent = true,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (!SystemBrowserLauncher.open(context, releaseUrl)) {
                                         assembly.bridgeCoordinator.copyToClipboard(releaseUrl)
-                                        navigation.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                        navigation.showToast(l10n("未找到可用浏览器，已复制版本发布页链接"))
                                     }
                                 },
                             )
@@ -1968,7 +1970,7 @@ private fun SettingsAboutPage(
                                 update.status == AppUpdateStatus.ERROR
                         ) -> {
                             SettingsUpdatePill(
-                                title = "立即下载",
+                                title = l10n("立即下载"),
                                 symbol = "ArrowDownToLine",
                                 prominent = true,
                                 enabled = !update.isBusy,
@@ -1981,7 +1983,7 @@ private fun SettingsAboutPage(
 
                         else -> {
                             SettingsUpdatePill(
-                                title = if (update.status == AppUpdateStatus.CHECKING) "正在检查…" else "检查更新",
+                                title = if (update.status == AppUpdateStatus.CHECKING) l10n("正在检查…") else l10n("检查更新"),
                                 symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
                                 prominent = false,
                                 enabled = !update.isBusy,
@@ -1995,7 +1997,7 @@ private fun SettingsAboutPage(
 
                     if (!latestClean.isNullOrBlank()) {
                         SettingsUpdatePill(
-                            title = "查看更新详情",
+                            title = l10n("查看更新详情"),
                             prominent = false,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2004,7 +2006,7 @@ private fun SettingsAboutPage(
                         )
                         if (!update.isBusy) {
                             SettingsUpdatePill(
-                                title = "检查更新",
+                                title = l10n("检查更新"),
                                 symbol = "RefreshCw",
                                 prominent = false,
                                 onClick = {
@@ -2020,7 +2022,7 @@ private fun SettingsAboutPage(
             GroupedDivider(indent = 16.dp)
 
             GroupedToggleRow(
-                title = "自动下载更新",
+                title = l10n("自动下载更新"),
                 subtitle = autoDownloadSubtitle,
                 checked = update.supportsInAppApkUpdate && update.autoDownload,
                 enabled = update.supportsInAppApkUpdate && !update.isBusy,
@@ -2031,8 +2033,8 @@ private fun SettingsAboutPage(
                 GroupedDivider(indent = 16.dp)
 
                 GroupedToggleRow(
-                    title = "接收预览版更新",
-                    subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
+                    title = l10n("接收预览版更新"),
+                    subtitle = l10n("抢先体验测试版新功能，稳定性可能不如正式版"),
                     checked = update.allowPrerelease,
                     enabled = update.status != AppUpdateStatus.VERIFYING &&
                         update.status != AppUpdateStatus.INSTALLING,
@@ -2042,11 +2044,11 @@ private fun SettingsAboutPage(
         }
 
         GroupedSection(
-            footer = "本应用界面与正文使用小米科技有限责任公司（Xiaomi Inc.）的 MiSans 字体，遵循《MiSans 字体知识产权许可协议》。",
+            footer = l10n("本应用界面与正文使用小米科技有限责任公司（Xiaomi Inc.）的 MiSans 字体，遵循《MiSans 字体知识产权许可协议》。"),
         ) {
-            GroupedNavigationRow("隐私政策与加密说明", "ShieldCheck", onClick = onOpenPrivacy)
+            GroupedNavigationRow(l10n("隐私政策与加密说明"), "ShieldCheck", onClick = onOpenPrivacy)
             GroupedDivider(indent = 18.dp)
-            GroupedValueRow("界面字体", "MiSans")
+            GroupedValueRow(l10n("界面字体"), "MiSans")
         }
     }
 }
@@ -2077,9 +2079,9 @@ private fun formatLastCheckedAgo(epochMs: Long?): String? {
     val ts = epochMs?.takeIf { it > 0L } ?: return null
     val seconds = Duration.between(Instant.ofEpochMilli(ts), Instant.now()).seconds.coerceAtLeast(0L)
     return when {
-        seconds < 60L -> "刚刚"
-        seconds < 3600L -> "${(seconds + 30L) / 60L} 分钟前"
-        seconds < 86_400L -> "${(seconds + 1800L) / 3600L} 小时前"
+        seconds < 60L -> l10n("刚刚")
+        seconds < 3600L -> l10n("{0} 分钟前", (seconds + 30L) / 60L)
+        seconds < 86_400L -> l10n("{0} 小时前", (seconds + 1800L) / 3600L)
         else -> Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).format(ABOUT_CHECK_TIME_FMT)
     }
 }
@@ -2087,24 +2089,24 @@ private fun formatLastCheckedAgo(epochMs: Long?): String? {
 internal fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
     val lastChecked = formatLastCheckedAgo(update.lastCheckedAtMs)
     return when (update.status) {
-        AppUpdateStatus.CHECKING -> "正在检查更新…"
-        AppUpdateStatus.READY -> if (!latestClean.isNullOrBlank()) "新版本 v$latestClean 已准备就绪" else "更新已准备就绪"
-        AppUpdateStatus.VERIFYING -> "正在校验安装包…"
-        AppUpdateStatus.INSTALLING -> "正在打开系统安装程序…"
+        AppUpdateStatus.CHECKING -> l10n("正在检查更新…")
+        AppUpdateStatus.READY -> if (!latestClean.isNullOrBlank()) l10n("新版本 v{0} 已准备就绪", latestClean) else l10n("更新已准备就绪")
+        AppUpdateStatus.VERIFYING -> l10n("正在校验安装包…")
+        AppUpdateStatus.INSTALLING -> l10n("正在打开系统安装程序…")
         AppUpdateStatus.DOWNLOADING -> {
             val ver = latestClean?.let { " v$it" }.orEmpty()
             val pct = update.progressPercent
-            if (pct != null) "正在下载$ver（$pct%）" else "正在下载$ver…"
+            if (pct != null) l10n("正在下载{0}（{1}%）", ver, pct) else l10n("正在下载{0}…", ver)
         }
         AppUpdateStatus.AVAILABLE -> {
-            val base = if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean" else "发现新版本"
-            if (update.isIgnored) "$base（已忽略提醒）" else base
+            val base = if (!latestClean.isNullOrBlank()) l10n("发现新版本 v{0}", latestClean) else l10n("发现新版本")
+            if (update.isIgnored) l10n("{0}（已忽略提醒）", base) else base
         }
         AppUpdateStatus.PACKAGE_UNAVAILABLE ->
-            if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean，安装包暂不可用"
-            else "发现新版本，安装包暂不可用"
-        AppUpdateStatus.ERROR -> "检查或下载未完成"
-        AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) "已是最新版本 · 上次检查：$lastChecked" else "已是最新版本"
-        AppUpdateStatus.IDLE -> if (lastChecked != null) "上次检查：$lastChecked" else "自动检查新版本更新"
+            if (!latestClean.isNullOrBlank()) l10n("发现新版本 v{0}，安装包暂不可用", latestClean)
+            else l10n("发现新版本，安装包暂不可用")
+        AppUpdateStatus.ERROR -> l10n("检查或下载未完成")
+        AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) l10n("已是最新版本 · 上次检查：{0}", lastChecked) else l10n("已是最新版本")
+        AppUpdateStatus.IDLE -> if (lastChecked != null) l10n("上次检查：{0}", lastChecked) else l10n("自动检查新版本更新")
     }
 }

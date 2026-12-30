@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
@@ -179,7 +181,7 @@ fun Composer(
     cwd: String? = null,
     draftKey: String? = null,
     placeholderCandidates: List<String> = ComposerPlaceholderPolicy.readyCandidates(agentLabel),
-    disabledPlaceholder: String = "设备离线",
+    disabledPlaceholder: String = l10n("设备离线"),
     onFloatingPopoverHeightDp: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -257,7 +259,7 @@ fun Composer(
         }
         val restoredAtts = recalled.attachmentParts.map { part ->
             LocalDraftAttachment(
-                filename = part.name ?: part.label ?: part.path?.substringAfterLast('/') ?: "附件",
+                filename = part.name ?: part.label ?: part.path?.substringAfterLast('/') ?: l10n("附件"),
                 mimeType = part.mediaType,
                 workspacePath = part.path,
                 sizeBytes = part.sizeBytes ?: 0L,
@@ -443,24 +445,24 @@ fun Composer(
     fun openInsertMenu(anchor: Rect) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val items = mutableListOf(
-            MenuItem("照片图库", "Images") {
+            MenuItem(l10n("照片图库"), "Images") {
                 focusManager.clearFocus()
                 onPickPhotos()
             },
-            MenuItem("本地文件", "File") {
+            MenuItem(l10n("本地文件"), "File") {
                 focusManager.clearFocus()
                 onPickFiles()
             },
         )
         items.add(
-            MenuItem("引用资源", "AtSign") {
+            MenuItem(l10n("引用资源"), "AtSign") {
                 focusManager.clearFocus()
                 mentionSheetOpen = true
             },
         )
         if (canReferenceDeviceFile) {
             items.add(
-                MenuItem("引用设备文件", "Folder") {
+                MenuItem(l10n("引用设备文件"), "Folder") {
                     focusManager.clearFocus()
                     deviceFilePickerOpen = true
                 },
@@ -468,7 +470,7 @@ fun Composer(
         }
         if (commands.any { it.disabled != true }) {
             items.add(
-                MenuItem("斜杠命令", "Terminal", divider = true) {
+                MenuItem(l10n("斜杠命令"), "Terminal", divider = true) {
                     val trimmed = textValue.text.trim()
                     if (trimmed.isEmpty() && mentions.isEmpty()) {
                         slashMenuForced = false
@@ -489,7 +491,7 @@ fun Composer(
         val limitK = (usage?.contextLimitTokens ?: 0L) / 1000L
         val items = mutableListOf(
             MenuItem(
-                title = "上下文已用 $pct% · ${usedK}k / ${limitK}k",
+                title = l10n("上下文已用 {0}% · {1}k / {2}k", pct, usedK, limitK),
                 symbol = "Info",
                 enabled = false,
                 action = {},
@@ -497,7 +499,7 @@ fun Composer(
         )
         if (canCompact) {
             items.add(
-                MenuItem("压缩上下文", "Shrink", divider = true) {
+                MenuItem(l10n("压缩上下文"), "Shrink", divider = true) {
                     onCompactContext()
                 },
             )
@@ -509,13 +511,13 @@ fun Composer(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val items = mutableListOf<MenuItem>()
         if (canQueue) {
-            items.add(MenuItem("排队发送", "Clock") { submit("queue") })
+            items.add(MenuItem(l10n("排队发送"), "Clock") { submit("queue") })
         }
         if (canSteer) {
-            items.add(MenuItem("插话引导", "Zap") { submit("steer") })
+            items.add(MenuItem(l10n("插话引导"), "Zap") { submit("steer") })
         }
         items.add(
-            MenuItem("停止运行", "CircleStop", destructive = true, divider = items.isNotEmpty()) {
+            MenuItem(l10n("停止运行"), "CircleStop", destructive = true, divider = items.isNotEmpty()) {
                 onInterrupt()
             },
         )
@@ -613,7 +615,7 @@ fun Composer(
                         Modifier
                             .size(48.dp)
                             .onGloballyPositioned { standalonePlusAnchor = it.boundsInRoot() }
-                            .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
+                            .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = l10n("插入附件或命令")) {
                                 openInsertMenu(standalonePlusAnchor)
                             }
                             .glass(CircleShape, GlassStyle.Regular),
@@ -973,7 +975,7 @@ private fun ComposerExpandedToolbarRow(
                 .onGloballyPositioned { onExpandedPlusPositioned(it.boundsInRoot()) }
                 .clip(CircleShape)
                 .background(softChipFill)
-                .pressable(Press.Scale, enabled = insertEnabled, label = "插入附件或命令") {
+                .pressable(Press.Scale, enabled = insertEnabled, label = l10n("插入附件或命令")) {
                     onOpenInsertMenu()
                 },
             contentAlignment = Alignment.Center,
@@ -1198,7 +1200,7 @@ private fun ComposerTrailingCluster(
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(c.primaryControlBackground)
-                        .pressable(Press.Scale, label = "停止生成", onClick = onInterrupt),
+                        .pressable(Press.Scale, label = l10n("停止生成"), onClick = onInterrupt),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -1280,7 +1282,7 @@ private fun DraftAttachmentChip(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Row(
-            Modifier.pressable(Press.Dim, label = "预览附件 ${attachment.filename}", onClick = onPreview),
+            Modifier.pressable(Press.Dim, label = l10n("预览附件 {0}", attachment.filename), onClick = onPreview),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -1323,7 +1325,7 @@ private fun DraftAttachmentChip(
                         UIKitSymbol("Cloud", size = 10.dp, tint = c.controlSecondaryLabel)
                     }
                     UIKitText(
-                        if (attachment.sizeBytes > 0L) formatFileSize(attachment.sizeBytes) else if (isWorkspaceRef) "工作区引用" else "附件",
+                        if (attachment.sizeBytes > 0L) formatFileSize(attachment.sizeBytes) else if (isWorkspaceRef) l10n("工作区引用") else l10n("附件"),
                         font = UIKitFonts.caption2,
                         color = c.controlSecondaryLabel,
                         maxLines = 1,
@@ -1336,7 +1338,7 @@ private fun DraftAttachmentChip(
             Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .pressable(Press.Dim, label = "移除附件 ${attachment.filename}", onClick = onRemove),
+                .pressable(Press.Dim, label = l10n("移除附件 {0}", attachment.filename), onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
             UIKitSymbol("X", size = 12.dp, tint = c.controlSecondaryLabel)
@@ -1357,7 +1359,7 @@ private fun ContextRingButton(
         modifier
             .size(width = 30.dp, height = 34.dp)
             .clip(CircleShape)
-            .pressable(Press.Scale, label = "上下文用量", onClick = onClick),
+            .pressable(Press.Scale, label = l10n("上下文用量"), onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(16.dp)) {
@@ -1409,7 +1411,7 @@ private class MentionTokenVisualTransformation(
                 origToTrans[i] = length
                 val ch = src[i]
                 if (ch == ComposerMentions.MENTION_TOKEN) {
-                    val label = mentions.getOrNull(mIdx)?.label ?: "引用"
+                    val label = mentions.getOrNull(mIdx)?.label ?: l10n("引用")
                     val pillText = "@$label"
                     mIdx++
                     val startPos = length

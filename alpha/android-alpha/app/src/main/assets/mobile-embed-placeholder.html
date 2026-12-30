@@ -51,6 +51,28 @@
   </main>
   <script>
     (function () {
+      var locale = "zh-CN";
+      var languages = navigator.languages || [navigator.language || ""];
+      for (var i = 0; i < languages.length; i++) {
+        var tag = String(languages[i] || "").toLowerCase().replace("_", "-");
+        if (tag === "pt" || tag.indexOf("pt-") === 0) { locale = "pt-BR"; break; }
+        if (tag === "zh" || tag.indexOf("zh-") === 0) { locale = "zh-CN"; break; }
+      }
+      document.documentElement.lang = locale;
+      var copy = locale === "pt-BR"
+        ? {
+            waiting: "Aguardando o pacote estático móvel do Next.js (AA_MOBILE_EMBED=1)…",
+            view: "Tela: ",
+            offline: "[cache off-line] ",
+          }
+        : {
+            waiting: "等待 Next.js 移动端静态导出包（AA_MOBILE_EMBED=1）接入…",
+            view: "视图：",
+            offline: "[离线缓存] ",
+          };
+      var initialStatus = document.getElementById("status");
+      if (initialStatus) initialStatus.textContent = copy.waiting;
+
       function post(obj) {
         var payload = JSON.stringify(obj);
         if (window.AndroidAAWebMsg && typeof window.AndroidAAWebMsg.postMessage === "function") {
@@ -74,11 +96,11 @@
           }
         } else if (msg.type === "chrome.route") {
           var el = document.getElementById("status");
-          if (el) el.textContent = "视图：" + msg.kind + (msg.device_id ? " · " + msg.device_id : "") + (msg.session_id ? " / " + msg.session_id : "");
+          if (el) el.textContent = copy.view + msg.kind + (msg.device_id ? " · " + msg.device_id : "") + (msg.session_id ? " / " + msg.session_id : "");
         } else if (msg.type === "aap.snapshot" || msg.type === "aap.cached") {
           var el2 = document.getElementById("status");
           var title = msg.snapshot && msg.snapshot.session && msg.snapshot.session.title;
-          if (el2 && title) el2.textContent = (msg.stale ? "[离线缓存] " : "") + title;
+          if (el2 && title) el2.textContent = (msg.stale ? copy.offline : "") + title;
         } else if (msg.type === "scroll" && msg.to === "bottom") {
           window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
         }

@@ -4,6 +4,7 @@ import android.app.Application
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.design.initUiFonts
+import dev.agentsanywhere.v3.i18n.NativeLocale
 import dev.agentsanywhere.v3.platform.AAGlassConfigStore
 import dev.agentsanywhere.v3.platform.AndroidAppRuntimeService
 import dev.agentsanywhere.v3.platform.AndroidLanDiscoveryService
@@ -28,6 +29,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         configureChannelIdentity()
+        NativeLocale.applyAndroidLocales(resources.configuration.locales)
         // Pre-bind single-copy MiSans VF font family from assets/fonts/ before frame 1.
         initUiFonts(this)
         // Warm AGSL SkSL compiler paths asynchronously before the first glass surface draws.

@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import dev.agentsanywhere.v3.i18n.NativeLocale
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
 import dev.agentsanywhere.v3.push.PushRuntimeBridge
 import dev.agentsanywhere.v3.ui.Root
@@ -30,6 +32,7 @@ class MainActivity : ComponentActivity() {
         App.configureChannelIdentity()
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        NativeLocale.applyAndroidLocales(resources.configuration.locales)
 
         // Hold native SplashScreen until stored auth state resolves — zero SignInScreen flash on cold start.
         splash.setKeepOnScreenCondition { !appInstance.assembly.workspace.authResolved }
@@ -106,6 +109,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        NativeLocale.applyAndroidLocales(newConfig.locales)
     }
 
     override fun onDestroy() {

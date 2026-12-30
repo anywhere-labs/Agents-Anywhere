@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.debug
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.Application
 import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.core.aap.AapAgentRef
@@ -66,7 +68,7 @@ internal object DebugDemoFixtures {
         ),
         ListDevicesResponseDeviceRecord(
             id = "dev-studio",
-            name = "Mac Studio · 加密",
+            name = l10n("Mac Studio · 加密"),
             color = "violet",
             platform = "macos",
             connectorVersion = "3.0.0",
@@ -102,7 +104,7 @@ internal object DebugDemoFixtures {
     fun baseSessions(): List<MergedSessionSummary> = listOf(
         MergedSessionSummary(
             id = "antigravity:s0",
-            title = "Android v3 全量图标与液态玻璃对齐",
+            title = l10n("Android v3 全量图标与液态玻璃对齐"),
             agent = "antigravity",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/code/Agents-Anywhere",
@@ -112,7 +114,7 @@ internal object DebugDemoFixtures {
         ),
         MergedSessionSummary(
             id = "claude:s1",
-            title = "对齐 iOS 液态玻璃输入框与排队条",
+            title = l10n("对齐 iOS 液态玻璃输入框与排队条"),
             agent = "claude",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/code/Agents-Anywhere",
@@ -122,7 +124,7 @@ internal object DebugDemoFixtures {
         ),
         MergedSessionSummary(
             id = "codex:s2",
-            title = "排查 Gradle 与 WebViewAssetLoader CSP",
+            title = l10n("排查 Gradle 与 WebViewAssetLoader CSP"),
             agent = "codex",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/code/Agents-Anywhere",
@@ -132,7 +134,7 @@ internal object DebugDemoFixtures {
         ),
         MergedSessionSummary(
             id = "dsh:s3",
-            title = "临时分析 HarmonyOS Sans CJK 字体回退",
+            title = l10n("临时分析 HarmonyOS Sans CJK 字体回退"),
             agent = "dsh",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/Documents/Claude",
@@ -141,7 +143,7 @@ internal object DebugDemoFixtures {
         ),
         MergedSessionSummary(
             id = "pi:s4",
-            title = "核对端到端加密 SAS 向量与隧道重试",
+            title = l10n("核对端到端加密 SAS 向量与隧道重试"),
             agent = "pi",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/Documents/Claude",
@@ -150,7 +152,7 @@ internal object DebugDemoFixtures {
         ),
         MergedSessionSummary(
             id = "codex:s-hidden",
-            title = "旧版原型日志分析（已隐藏）",
+            title = l10n("旧版原型日志分析（已隐藏）"),
             agent = "codex",
             deviceId = "dev-mac",
             cwd = "/Users/t4wefan/code/legacy-poc",
@@ -163,7 +165,7 @@ internal object DebugDemoFixtures {
     fun activeSession(): AapSession = AapSession(
         id = "claude:s1",
         agent = AapAgentRef("claude", "Claude Code"),
-        title = "对齐 iOS 液态玻璃输入框与排队条",
+        title = l10n("对齐 iOS 液态玻璃输入框与排队条"),
         cwd = "/Users/t4wefan/code/Agents-Anywhere",
         status = "running",
         createdAt = "2026-12-12T14:00:00Z",
@@ -180,7 +182,7 @@ internal object DebugDemoFixtures {
                 id = "model",
                 kind = "single",
                 role = "model",
-                label = "模型",
+                label = l10n("模型"),
                 value = JsonPrimitive("claude-opus-4-6"),
                 options = listOf(
                     AapSelectionOption("claude-opus-4-6", "Claude Opus 4.6"),
@@ -191,23 +193,23 @@ internal object DebugDemoFixtures {
                 id = "effort",
                 kind = "single",
                 role = "effort",
-                label = "推理强度",
+                label = l10n("推理强度"),
                 value = JsonPrimitive("high"),
                 options = listOf(
-                    AapSelectionOption("medium", "中"),
-                    AapSelectionOption("high", "高"),
+                    AapSelectionOption("medium", l10n("中")),
+                    AapSelectionOption("high", l10n("高")),
                 ),
             ),
             AapSelection(
                 id = "permission",
                 kind = "single",
                 role = "permission",
-                label = "权限模式",
+                label = l10n("权限模式"),
                 value = JsonPrimitive("auto_edit"),
                 options = listOf(
-                    AapSelectionOption("ask", "每次询问"),
-                    AapSelectionOption("auto_edit", "自动编辑"),
-                    AapSelectionOption("full", "完全自动"),
+                    AapSelectionOption("ask", l10n("每次询问")),
+                    AapSelectionOption("auto_edit", l10n("自动编辑")),
+                    AapSelectionOption("full", l10n("完全自动")),
                 ),
             ),
         ),
@@ -224,7 +226,7 @@ internal object DebugDemoFixtures {
             buildJsonObject {
                 put("id", "claude:s1")
                 put("agent", buildJsonObject { put("id", "claude"); put("title", "Claude Code") })
-                put("title", "对齐 iOS 液态玻璃输入框与排队条")
+                put("title", l10n("对齐 iOS 液态玻璃输入框与排队条"))
                 put("cwd", "/Users/t4wefan/code/Agents-Anywhere")
                 put("branch", "feat/apk/android-v3-foundation")
                 put("status", "running")
@@ -263,7 +265,7 @@ internal object DebugDemoFixtures {
                                                 listOf(
                                                     buildJsonObject {
                                                         put("type", "text")
-                                                        put("text", "请帮我把 Android v3 的液态玻璃交互、HarmonyOS Sans SC 字体和隧道防竞态机制全部对齐到最新 iOS v3。")
+                                                        put("text", l10n("请帮我把 Android v3 的液态玻璃交互、HarmonyOS Sans SC 字体和隧道防竞态机制全部对齐到最新 iOS v3。"))
                                                     },
                                                 ),
                                             ),
@@ -273,17 +275,17 @@ internal object DebugDemoFixtures {
                                         put("id", "item_th1")
                                         put("seq", 2)
                                         put("type", "thinking")
-                                        put("text", "正在核对 iOS v3 架构蓝图、WebViewAssetLoader 零 Base64 旁路与 Plan B 120Hz 输入框弹簧参数…")
+                                        put("text", l10n("正在核对 iOS v3 架构蓝图、WebViewAssetLoader 零 Base64 旁路与 Plan B 120Hz 输入框弹簧参数…"))
                                     },
                                     buildJsonObject {
                                         put("id", "item_t1")
                                         put("seq", 3)
                                         put("type", "tool")
                                         put("kind", "edit")
-                                        put("title", "编辑 android-v3/app/build.gradle.kts")
+                                        put("title", l10n("编辑 android-v3/app/build.gradle.kts"))
                                         put("status", "completed")
                                         put("input", buildJsonObject { put("path", "android-v3/app/build.gradle.kts") })
-                                        put("output", "已配置 aapt2 ignoreAssetsPattern 保留 Next.js _next/ 静态块，并启用 HarmonyOS Sans SC 单份共享。")
+                                        put("output", l10n("已配置 aapt2 ignoreAssetsPattern 保留 Next.js _next/ 静态块，并启用 HarmonyOS Sans SC 单份共享。"))
                                     },
                                     buildJsonObject {
                                         put("id", "item_m1")
@@ -297,10 +299,10 @@ internal object DebugDemoFixtures {
                                                         put("type", "text")
                                                         put(
                                                             "text",
-                                                            "已完成 **Android v3** 核心链路与界面精修，与 `ios-v3` 保持高度一致：\n\n" +
-                                                                "- **单份鸿蒙黑体**：`HarmonyOS Sans SC` 通过本地 TTF 同时驱动 Compose 与 `WebViewAssetLoader /fonts/*`，正文与导航栏字形完全统一。\n" +
-                                                                "- **液态玻璃壳层**：顶栏、排队消息条与 Plan B 输入框保持一致的 `14dp` 边距、`24dp` 连续曲率圆角与临界阻尼形变动画。\n" +
-                                                                "- **隧道并发防竞态**：已按连接实例 ID 精确 `invalidate(ifMatching)` 并启用单飞建连，切后台再唤醒不再出现 `Client is closed`。\n\n" +
+                                                            l10n("已完成 **Android v3** 核心链路与界面精修，与 `ios-v3` 保持高度一致：\n\n") +
+                                                                l10n("- **单份鸿蒙黑体**：`HarmonyOS Sans SC` 通过本地 TTF 同时驱动 Compose 与 `WebViewAssetLoader /fonts/*`，正文与导航栏字形完全统一。\n") +
+                                                                l10n("- **液态玻璃壳层**：顶栏、排队消息条与 Plan B 输入框保持一致的 `14dp` 边距、`24dp` 连续曲率圆角与临界阻尼形变动画。\n") +
+                                                                l10n("- **隧道并发防竞态**：已按连接实例 ID 精确 `invalidate(ifMatching)` 并启用单飞建连，切后台再唤醒不再出现 `Client is closed`。\n\n") +
                                                                 "```kotlin\n" +
                                                                 "tunnelPool.withTunnel(deviceId) { tunnel ->\n" +
                                                                 "    tunnel.sessions.watchSessions(summaryOnly = true)\n" +
@@ -323,7 +325,7 @@ internal object DebugDemoFixtures {
 
     fun cloudRelayedPeer(): LanRelayedPeerEntry = LanRelayedPeerEntry(
         peerDeviceId = "lan-gpu-cloud",
-        name = "实验室 GPU 4090",
+        name = l10n("实验室 GPU 4090"),
         deviceColor = "sky",
         platform = "linux",
         status = LanPeerConnectionStatus.ONLINE,
@@ -339,7 +341,7 @@ internal object DebugDemoFixtures {
     fun lanOnlyFixtureSet(): DemoLanFixtureSet {
         val demoDirect = LanPeerRecord(
             peerDeviceId = "lan-mac-studio",
-            name = "Mac Studio · 办公室",
+            name = l10n("Mac Studio · 办公室"),
             deviceColor = "emerald",
             platform = "darwin",
             e2ePublicKey = Base64Url.encode(ByteArray(32) { (it + 11).toByte() }),
@@ -354,12 +356,12 @@ internal object DebugDemoFixtures {
         )
         val demoRelayed = LanRelayedPeerEntry(
             peerDeviceId = "lan-gpu-server",
-            name = "GPU 训练机 4090",
+            name = l10n("GPU 训练机 4090"),
             deviceColor = "blue",
             platform = "linux",
             status = LanPeerConnectionStatus.ONLINE,
             relayHostDeviceId = "lan-mac-studio",
-            relayHostName = "Mac Studio · 办公室",
+            relayHostName = l10n("Mac Studio · 办公室"),
             relayHostOnline = true,
             activeEndpoint = "10.0.0.88:17420",
             activeEndpointKind = LanEndpointKind.LAN.wire,
@@ -386,7 +388,7 @@ internal object DebugDemoFixtures {
                 deviceId = "dev-studio",
                 devicePub = pub,
                 requireE2ee = true,
-                deviceNameHint = "Mac Studio · 加密",
+                deviceNameHint = l10n("Mac Studio · 加密"),
             ),
         )
         return demoTrust
@@ -405,14 +407,14 @@ internal object DebugDemoFixtures {
         AapQueuedMessage(
             id = "q-1",
             parts = listOf(
-                AapContentPart.text("顺便验证一下明暗模式下的鸿蒙黑体渲染与液态玻璃对比度"),
+                AapContentPart.text(l10n("顺便验证一下明暗模式下的鸿蒙黑体渲染与液态玻璃对比度")),
                 AapContentPart.attachment("/tmp/shot.png", "image/png", "shot.png", 120_000),
             ),
             createdAt = "2026-12-12T15:11:00Z",
         ),
         AapQueuedMessage(
             id = "q-2",
-            parts = listOf(AapContentPart.text("跑完 :core:test 后再构建 Debug APK")),
+            parts = listOf(AapContentPart.text(l10n("跑完 :core:test 后再构建 Debug APK"))),
             createdAt = "2026-12-12T15:11:10Z",
         ),
     )
@@ -423,20 +425,20 @@ internal object DebugDemoFixtures {
                 id = "todos",
                 kind = "checklist",
                 role = "checklist",
-                title = "任务清单",
+                title = l10n("任务清单"),
                 status = "running",
                 updatedAt = "2026-12-12T15:11:00Z",
                 ext = mapOf(
                     "aap/checklist_done" to JsonPrimitive(2),
                     "aap/checklist_total" to JsonPrimitive(4),
-                    "aap/checklist_active" to JsonPrimitive("构建并校验 Android Debug APK"),
+                    "aap/checklist_active" to JsonPrimitive(l10n("构建并校验 Android Debug APK")),
                 ),
             ),
         ) to listOf(
-            AapChecklistEntry("t1", "同步最新 v3 契约并跑通 25 项核心单测", "completed"),
-            AapChecklistEntry("t2", "统一 Compose 与 WebView 鸿蒙黑体", "completed"),
-            AapChecklistEntry("t3", "构建并校验 Android Debug APK", "in_progress"),
-            AapChecklistEntry("t4", "在模拟器实测明暗主题与交互手感", "pending"),
+            AapChecklistEntry("t1", l10n("同步最新 v3 契约并跑通 25 项核心单测"), "completed"),
+            AapChecklistEntry("t2", l10n("统一 Compose 与 WebView 鸿蒙黑体"), "completed"),
+            AapChecklistEntry("t3", l10n("构建并校验 Android Debug APK"), "in_progress"),
+            AapChecklistEntry("t4", l10n("在模拟器实测明暗主题与交互手感"), "pending"),
         )
 
     fun genericApprovalFixture(): Pair<Map<String, JsonElement>, List<AapInteraction>> =
@@ -458,13 +460,13 @@ internal object DebugDemoFixtures {
                 id = "int-demo-1",
                 role = "approval",
                 blocking = true,
-                title = "执行终端命令",
-                summary = "运行核心单元测试与 Debug 安装包编译验证",
+                title = l10n("执行终端命令"),
+                summary = l10n("运行核心单元测试与 Debug 安装包编译验证"),
                 itemId = "tool-1",
                 actions = listOf(
-                    AapInteractionAction(id = "allow_once", label = "允许一次", kind = "button", tone = "accent"),
-                    AapInteractionAction(id = "allow_always", label = "本会话始终允许", kind = "button"),
-                    AapInteractionAction(id = "deny_once", label = "拒绝", kind = "button", tone = "danger"),
+                    AapInteractionAction(id = "allow_once", label = l10n("允许一次"), kind = "button", tone = "accent"),
+                    AapInteractionAction(id = "allow_always", label = l10n("本会话始终允许"), kind = "button"),
+                    AapInteractionAction(id = "deny_once", label = l10n("拒绝"), kind = "button", tone = "danger"),
                 ),
                 createdAt = "2026-12-12T15:11:30Z",
             ),
@@ -490,7 +492,7 @@ internal object DebugDemoFixtures {
                 role = "approval",
                 blocking = true,
                 title = "Bash",
-                summary = "检查工作区状态并运行核心单测",
+                summary = l10n("检查工作区状态并运行核心单测"),
                 itemId = "tool-claude-1",
                 actions = listOf(
                     AapInteractionAction(id = "allow", label = "Allow", kind = "button", tone = "accent"),
@@ -509,7 +511,7 @@ internal object DebugDemoFixtures {
         )
 
     fun buildUpdatePreviewState(app: Application, modeKey: String): AppUpdateState? {
-        val sampleNotes = """
+        val sampleNotes = l10n("""
             ### 新增与改进
             • 支持 **Android** 商店外直装应用内自动下载、完整性与签名校验及一键覆盖安装
             • 侧边栏底部新增紧凑更新状态指示，实时展示下载进度环与安装就绪提醒
@@ -517,7 +519,7 @@ internal object DebugDemoFixtures {
 
             ### 问题修复
             • 修复内嵌页面操作菜单在平板分栏模式下的锚点偏移问题
-        """.trimIndent()
+        """).trimIndent()
 
         val parsedCur = AppUpdateVersion.parse(BuildConfig.VERSION_NAME)
         val previewVersion = when {
@@ -590,7 +592,7 @@ internal object DebugDemoFixtures {
             )
             "error" -> baseState.copy(
                 status = AppUpdateStatus.ERROR,
-                errorMessage = "下载安装包中断，请检查网络连接后重试。",
+                errorMessage = l10n("下载安装包中断，请检查网络连接后重试。"),
             )
             "store" -> baseState.copy(
                 channel = InstallChannel.APP_STORE,
