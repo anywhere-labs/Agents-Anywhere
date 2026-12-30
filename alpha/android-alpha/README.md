@@ -49,7 +49,7 @@ Android 客户端不是网页套壳，也刻意没有照搬千篇一律的默认
 - 纯 JVM `core` 模块通过 `core/src/main/kotlin/dev/agentsanywhere/v3/core/i18n/CoreLocale.kt` 的 `l10n(…)` 输出输入框占位（`@… /…`）、会话同步状态、通知、LAN/更新错误等 191 条文案；`NativeLocale` 更新语言时同步 `CoreLocale`。`core/src/test/kotlin/dev/agentsanywhere/v3/core/i18n/CoreLocaleTest.kt` 覆盖语言解析、目录完整性以及聊天占位与同步状态文案。
 - 原生模块中所有包含中文的字符串字面量（界面、通知、错误、无障碍文本和调试文案）都通过 `l10n` 输出，因此测试版在 `pt-BR` 下不会夹杂中文原文。注释和仅开发者可见的标识不参与翻译。
 - 单测 `app/src/test/java/dev/agentsanywhere/v3/i18n/NativeLocaleTest.kt` 覆盖语言解析、目录完整性（1.193 条）、占位符一致性和中葡切换。新增或修改源文案时，请同步更新目录条目和测试中的数量。
-- WebView 嵌入页：`Root` 把系统语言标签交给 `NativeWebViewBridge.setLocale`（`pt*` 归一为 `pt-BR`）；`alpha/web-alpha` 的 `chrome.locale`、`detectLocale` 与 `LOCALES` 同步支持 `pt-BR`。Debug APK 需先运行 `./scripts/sync-web-embed.sh --build` 再执行 `:app:assembleDebug`，才会带上完整的设备页/项目/对话/文件 Web 资源；未同步时回退到已本地化的 `mobile-embed-placeholder.html`。
+- WebView 嵌入页：`Root` 调用 `WebViewPool.setLocale` 保存当前语言并同步到 `main` 与所有已创建的 sheet；按需新建的 sheet（例如「模型网关」「同步加密」设置页）在 `acquireSheet` 时继承该语言，`NativeWebViewBridge.setLocale` 把 `pt*` 归一为 `pt-BR`；`alpha/web-alpha` 的 `chrome.locale`、`detectLocale` 与 `LOCALES` 同步支持 `pt-BR`。Debug APK 需先运行 `./scripts/sync-web-embed.sh --build` 再执行 `:app:assembleDebug`，才会带上完整的设备页/项目/对话/文件 Web 资源；未同步时回退到已本地化的 `mobile-embed-placeholder.html`。
 
 ## 常用开发命令
 

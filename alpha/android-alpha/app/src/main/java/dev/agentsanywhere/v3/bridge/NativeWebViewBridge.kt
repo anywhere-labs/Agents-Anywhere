@@ -990,11 +990,7 @@ class NativeWebViewBridge(
     }
 
     fun setLocale(languageTag: String) {
-        val normalized = when {
-            languageTag.startsWith("zh", ignoreCase = true) -> "zh-CN"
-            languageTag.startsWith("pt", ignoreCase = true) -> "pt-BR"
-            else -> "en"
-        }
+        val normalized = normalizeWebViewLocaleTag(languageTag)
         if (normalized == lastLocale && isReady) return
         lastLocale = normalized
         send(NativeToWebMessage.ChromeLocale(normalized))

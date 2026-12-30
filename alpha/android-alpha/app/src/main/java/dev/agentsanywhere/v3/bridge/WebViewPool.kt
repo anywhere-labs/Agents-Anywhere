@@ -55,6 +55,7 @@ class WebViewPool(private val app: Application) {
 
     private var _sheet: NativeWebViewBridge? = null
     private var attachedActivity: Context? = null
+    @Volatile private var localeTag: String = "zh-CN"
     @Volatile private var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
     @Volatile private var renderProcessCrashListener: (() -> Unit)? = null
 
@@ -77,6 +78,17 @@ class WebViewPool(private val app: Application) {
         main.ensureStarted()
     }
 
+    /**
+     * Applies the current app locale to the persistent main WebView and to any live sheet, and
+     * remembers it so sheets created later (for example Settings > Model Gateway / Sync Encryption)
+     * inherit Portuguese instead of falling back to the WebView's default Chinese catalog.
+     */
+    fun setLocale(languageTag: String) {
+        localeTag = languageTag
+        main.setLocale(languageTag)
+        _sheet?.setLocale(languageTag)
+    }
+
     /** Creates the auxiliary Sheet WebView strictly on demand when a Sheet opens. */
     fun acquireSheet(): NativeWebViewBridge {
         val existing = _sheet
@@ -94,6 +106,7 @@ class WebViewPool(private val app: Application) {
         created.deviceFileReader = deviceFileReader
         created.onRenderProcessCrash = renderProcessCrashListener
         created.attachActivity(attachedActivity)
+        created.setLocale(localeTag)
         created.ensureStarted()
         _sheet = created
         return created

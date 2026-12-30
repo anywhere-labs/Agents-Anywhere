@@ -115,8 +115,7 @@ fun Root(
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
-        app.webPool.main.setLocale(tag)
-        app.webPool.sheetIfCreated?.setLocale(tag)
+        app.webPool.setLocale(tag)
     }
 
     var pendingDriveFolder by remember { mutableStateOf<String?>(null) }
