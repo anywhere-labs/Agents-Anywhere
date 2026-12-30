@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.topology
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.os.Build
 import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -401,7 +403,7 @@ internal class DeviceTopologyCoordinator(
                     false
                 } catch (err: Throwable) {
                     if (!accountScope.isDisposed) {
-                        assembly.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, err.message ?: "重连加密设备失败")
+                        assembly.kernel.workspaceSyncEngine.setEncryptedConnectionError(id, err.message ?: l10n("重连加密设备失败"))
                     }
                     false
                 }
@@ -454,7 +456,7 @@ internal class DeviceTopologyCoordinator(
     }
 
     companion object {
-        const val NORMAL_DOWNGRADE_BLOCKED_MSG = "此设备已切换为标准保护，但本机仍要求端到端加密连接。"
+        val NORMAL_DOWNGRADE_BLOCKED_MSG = l10n("此设备已切换为标准保护，但本机仍要求端到端加密连接。")
 
         fun deviceLabel(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }
     }

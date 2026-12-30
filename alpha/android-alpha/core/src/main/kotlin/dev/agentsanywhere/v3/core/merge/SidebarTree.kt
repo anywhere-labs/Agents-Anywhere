@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.merge
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.ProjectRecord
 import dev.agentsanywhere.v3.core.generated.ProjectsListResponseProjectRecord
 import java.time.Instant
@@ -94,10 +96,10 @@ data class SidebarSections(
 )
 
 enum class SessionTimeBucket(val labelZh: String) {
-    TODAY("今天"),
-    YESTERDAY("昨天"),
-    PAST_7_DAYS("过去 7 天"),
-    OLDER("更早"),
+    TODAY(l10n("今天")),
+    YESTERDAY(l10n("昨天")),
+    PAST_7_DAYS(l10n("过去 7 天")),
+    OLDER(l10n("更早")),
 }
 
 object SidebarTree {
@@ -173,10 +175,10 @@ object SidebarTree {
     fun formatProjectDisplayName(
         cwd: String,
         customName: String? = null,
-        homeLabel: String = "主目录",
+        homeLabel: String = l10n("主目录"),
     ): String {
         val name = customName?.trim().orEmpty()
-        if (name.isEmpty() && homeLabel == "主目录") {
+        if (name.isEmpty() && homeLabel == l10n("主目录")) {
             return cachedPathLookup(defaultDisplayNameCache, cwd) { raw ->
                 if (isHomeDirectory(raw)) homeLabel else projectName(raw)
             }
@@ -514,7 +516,7 @@ object SidebarTree {
         globalSortOverride: SessionSortMode? = null,
         filterDeviceId: String = "all",
         filterAgentId: String = "all",
-        homeLabel: String = "主目录",
+        homeLabel: String = l10n("主目录"),
     ): SidebarSections {
         data class Draft(
             val deviceId: String,

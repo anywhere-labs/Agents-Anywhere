@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.security
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.auth.AcceptShareInviteResponse
@@ -117,9 +119,9 @@ internal class DeviceTrustAndShareController(
                             deviceId = deviceId,
                             deviceName = deviceName,
                             message = when (poll.status) {
-                                "rejected" -> "对方拒绝了本次配对请求"
-                                "expired" -> "配对已超时，请重新发起"
-                                else -> "配对校验失败，请重新发起"
+                                "rejected" -> l10n("对方拒绝了本次配对请求")
+                                "expired" -> l10n("配对已超时，请重新发起")
+                                else -> l10n("配对校验失败，请重新发起")
                             },
                         )
                         return@launchOn
@@ -132,7 +134,7 @@ internal class DeviceTrustAndShareController(
                     host.sasPairingSheet = SasPairingUiState.Failed(
                         deviceId = deviceId,
                         deviceName = deviceName,
-                        message = err.message ?: "发起配对失败",
+                        message = err.message ?: l10n("发起配对失败"),
                     )
                 }
             }
@@ -217,7 +219,7 @@ internal class DeviceTrustAndShareController(
                     host.sasPairingSheet = SasPairingUiState.Failed(
                         deviceId = current.deviceId,
                         deviceName = current.deviceName,
-                        message = err.message ?: "加密握手验证失败",
+                        message = err.message ?: l10n("加密握手验证失败"),
                     )
                 }
             }
@@ -268,7 +270,7 @@ internal class DeviceTrustAndShareController(
             if (host.isLanDirectDevice(deviceId)) {
                 host.handleDirectLanFailed(
                     peerDeviceId = deviceId,
-                    err = PairingException(PairingErrorCode.TUNNEL_REVOKED, "这台电脑已移除本机的内网配对权限，请重新配对。"),
+                    err = PairingException(PairingErrorCode.TUNNEL_REVOKED, l10n("这台电脑已移除本机的内网配对权限，请重新配对。")),
                     revoked = true,
                     expectedScope = boundScope,
                 )
@@ -281,7 +283,7 @@ internal class DeviceTrustAndShareController(
             val deviceName = host.resolveDeviceName(deviceId)
             removeLocalDeviceTrust(deviceId, boundScope = boundScope)
             if (boundScope.isDisposed) return
-            val notice = "「$deviceName」已移除本端访问权限，请重新配对后再连接。"
+            val notice = l10n("「{0}」已移除本端访问权限，请重新配对后再连接。", deviceName)
             host.showToast(notice, "warning")
             if (dev == null || dev.presence == "online") {
                 val currentPairing = host.sasPairingSheet
@@ -363,7 +365,7 @@ internal class DeviceTrustAndShareController(
                 removeLocalDeviceTrust(deviceId, boundScope = accountScope)
                 if (accountScope.isDisposed) return@launchOn
                 host.unpairConfirmDeviceId = null
-                host.showToast("已取消与「$deviceName」的配对")
+                host.showToast(l10n("已取消与「{0}」的配对", deviceName))
             } finally {
                 if (!accountScope.isDisposed) {
                     host.unpairingDevice = false
@@ -378,7 +380,7 @@ internal class DeviceTrustAndShareController(
             val deviceName = host.resolveDeviceName(deviceId)
             removeLocalDeviceTrust(deviceId, boundScope = accountScope)
             if (!accountScope.isDisposed) {
-                host.showToast("已移除「$deviceName」的加密配对记录")
+                host.showToast(l10n("已移除「{0}」的加密配对记录", deviceName))
             }
         }
     }
@@ -440,7 +442,7 @@ internal class DeviceTrustAndShareController(
         if (boundScope.isDisposed) return
         host.applyDeviceRemoved(deviceId)
         host.deviceSettingsRequest = null
-        host.showToast("已退出「$name」的共享。", "success")
+        host.showToast(l10n("已退出「{0}」的共享。", name), "success")
     }
 
     suspend fun deleteDevice(deviceId: String) {
@@ -451,11 +453,11 @@ internal class DeviceTrustAndShareController(
         val name = host.resolveDeviceName(deviceId)
         val ok = host.deleteControlDevice(deviceId)
         if (!ok) {
-            throw IllegalStateException("登出设备失败，请稍后重试")
+            throw IllegalStateException(l10n("登出设备失败，请稍后重试"))
         }
         host.applyDeviceRemoved(deviceId)
         host.closeDeviceSettingsSheet()
-        host.showToast("已在「$name」上登出。", "success")
+        host.showToast(l10n("已在「{0}」上登出。", name), "success")
     }
 
     // ── Scenario 2: Normal-Mode Downgrade Confirmation & Encrypted Retry ──
@@ -505,7 +507,7 @@ internal class DeviceTrustAndShareController(
                 } else if ((host.destination as? PrimaryDestination.Device)?.deviceId == deviceId) {
                     host.replayCurrentRouteToMain()
                 }
-                host.showToast("已更新「$deviceName」的信任状态，并以标准保护重新连接。", "success")
+                host.showToast(l10n("已更新「{0}」的信任状态，并以标准保护重新连接。", deviceName), "success")
             } finally {
                 if (!accountScope.isDisposed) {
                     host.confirmingNormalFallback = false
@@ -544,7 +546,7 @@ internal class DeviceTrustAndShareController(
             } catch (err: Throwable) {
                 if (!accountScope.isDisposed) {
                     host.encryptedConnectionErrorByDevice = host.encryptedConnectionErrorByDevice +
-                        (deviceId to (err.message ?: "重连加密设备失败"))
+                        (deviceId to (err.message ?: l10n("重连加密设备失败")))
                 }
             }
         }

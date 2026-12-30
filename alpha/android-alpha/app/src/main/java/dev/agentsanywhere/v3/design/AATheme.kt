@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.design
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,19 +84,19 @@ private val AASymbolResolver = SymbolResolver { name -> AAIcons.get(name) }
 
 /** Agents Anywhere Chinese chrome strings injected into `:ui-kit`'s [UIKitTheme]. */
 val AAUIKitStrings = UIKitStrings(
-    close = "关闭",
-    back = "返回",
-    cancel = "取消",
-    busy = "处理中…",
-    searchPlaceholder = "搜索",
-    clearSearch = "清空搜索",
-    shareOrSave = "分享或保存",
-    imageDecodeError = "无法解码图片内容",
-    frostClear = "透明",
-    frostMoreClear = "更透明",
-    frostDefault = "默认",
-    frostMoreTinted = "色调更深",
-    frostTinted = "色调",
+    close = l10n("关闭"),
+    back = l10n("返回"),
+    cancel = l10n("取消"),
+    busy = l10n("处理中…"),
+    searchPlaceholder = l10n("搜索"),
+    clearSearch = l10n("清空搜索"),
+    shareOrSave = l10n("分享或保存"),
+    imageDecodeError = l10n("无法解码图片内容"),
+    frostClear = l10n("透明"),
+    frostMoreClear = l10n("更透明"),
+    frostDefault = l10n("默认"),
+    frostMoreTinted = l10n("色调更深"),
+    frostTinted = l10n("色调"),
 )
 
 /** Product-specific metrics kept in `:app` instead of `:ui-kit` (agent marks, status dots, wordmark). */

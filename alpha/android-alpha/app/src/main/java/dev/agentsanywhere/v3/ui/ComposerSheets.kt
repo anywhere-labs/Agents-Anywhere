@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
@@ -211,12 +213,12 @@ fun ModelAndThinkingSheet(
         usage?.contextUsedTokens == null
 
     val rootTitle = when {
-        showsDirectModelList -> partition.model?.label?.ifBlank { "模型" } ?: "模型"
-        showsDirectPermissionList -> "$agentLabel 可以做什么"
-        partition.model != null && partition.mode != null -> "对话选项"
-        partition.model != null -> "模型"
-        partition.thought != null -> partition.thought?.label?.ifBlank { "思考" } ?: "思考"
-        else -> "选项"
+        showsDirectModelList -> partition.model?.label?.ifBlank { l10n("模型") } ?: l10n("模型")
+        showsDirectPermissionList -> l10n("{0} 可以做什么", agentLabel)
+        partition.model != null && partition.mode != null -> l10n("对话选项")
+        partition.model != null -> l10n("模型")
+        partition.thought != null -> partition.thought?.label?.ifBlank { l10n("思考") } ?: l10n("思考")
+        else -> l10n("选项")
     }
 
     ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
@@ -235,7 +237,7 @@ fun ModelAndThinkingSheet(
             val pageTitle = when (page) {
                 OptionsSubpage.Root -> rootTitle
                 is OptionsSubpage.SingleList -> page.title
-                is OptionsSubpage.PermissionList -> "$agentLabel 可以做什么"
+                is OptionsSubpage.PermissionList -> l10n("{0} 可以做什么", agentLabel)
                 is OptionsSubpage.MultiList -> page.selection.label
             }
             if (page == OptionsSubpage.Root) {
@@ -295,11 +297,11 @@ fun ModelAndThinkingSheet(
                                         GroupedNavigationRow(
                                             symbol = "Sparkles",
                                             symbolTint = c.secondaryLabel,
-                                            title = model.label.ifBlank { "模型" },
+                                            title = model.label.ifBlank { l10n("模型") },
                                             value = cleanLabel,
                                             enabled = canEditSelections && model.disabled != true && !model.options.isNullOrEmpty(),
                                             onClick = {
-                                                subpage = OptionsSubpage.SingleList(model, model.label.ifBlank { "模型" }, cleanLabels = true)
+                                                subpage = OptionsSubpage.SingleList(model, model.label.ifBlank { l10n("模型") }, cleanLabels = true)
                                             },
                                         )
                                         rowCount++
@@ -327,7 +329,7 @@ fun ModelAndThinkingSheet(
                                         GroupedNavigationRow(
                                             symbol = level.symbolName,
                                             symbolTint = if (isWarning) c.orange else c.secondaryLabel,
-                                            title = mode.label.ifBlank { "权限" },
+                                            title = mode.label.ifBlank { l10n("权限") },
                                             value = curLabel,
                                             valueColor = if (isWarning) c.orange else c.secondaryLabel,
                                             enabled = canEditSelections && mode.disabled != true && !mode.options.isNullOrEmpty(),
@@ -377,7 +379,7 @@ fun ModelAndThinkingSheet(
                                                     .width(22.dp)
                                                     .graphicsLayer { rotationZ = if (usageExpanded) 0f else -90f },
                                             )
-                                            UIKitText("订阅用量", font = UIKitFonts.body, color = c.label)
+                                            UIKitText(l10n("订阅用量"), font = UIKitFonts.body, color = c.label)
                                             val plan = usageEntry.usage?.plan?.takeIf { it.isNotBlank() }
                                             if (usageExpanded && plan != null) {
                                                 UIKitText("· $plan", font = UIKitFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
@@ -399,7 +401,7 @@ fun ModelAndThinkingSheet(
                                             Box(
                                                 Modifier
                                                     .size(28.dp)
-                                                    .pressable(Press.Dim, enabled = !usageEntry.loading, label = "刷新用量") {
+                                                    .pressable(Press.Dim, enabled = !usageEntry.loading, label = l10n("刷新用量")) {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         usageClockMs = System.currentTimeMillis()
                                                         if (!deviceId.isNullOrBlank() && !agentId.isNullOrBlank()) {
@@ -438,7 +440,7 @@ fun ModelAndThinkingSheet(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        UIKitText("上下文用量", font = UIKitFonts.body, color = c.label)
+                                        UIKitText(l10n("上下文用量"), font = UIKitFonts.body, color = c.label)
                                         UIKitText(
                                             "${used / 1000}k / ${limit / 1000}k ($pct%)",
                                             font = UIKitFonts.subheadline,
@@ -453,7 +455,7 @@ fun ModelAndThinkingSheet(
                                     )
                                     if (canCompact) {
                                         GlassButton(
-                                            title = "压缩上下文",
+                                            title = l10n("压缩上下文"),
                                             symbol = "Shrink",
                                             height = 42.dp,
                                             modifier = Modifier.fillMaxWidth(),
@@ -467,7 +469,7 @@ fun ModelAndThinkingSheet(
                             if (partition.rest.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     UIKitText(
-                                        "选项",
+                                        l10n("选项"),
                                         font = UIKitFonts.footnote,
                                         color = c.secondaryLabel,
                                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -504,7 +506,7 @@ fun ModelAndThinkingSheet(
                                         .background(c.sheetCard)
                                         .padding(16.dp),
                                 ) {
-                                    UIKitText("当前 Agent 暂无可调整的选项", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                                    UIKitText(l10n("当前 Agent 暂无可调整的选项"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                                 }
                             }
                         }
@@ -862,7 +864,7 @@ private fun EffortSliderRow(
             Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
                 UIKitSymbol("Zap", size = 18.dp, tint = c.secondaryLabel)
             }
-            UIKitText(thought.label.ifBlank { "思考" }, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+            UIKitText(thought.label.ifBlank { l10n("思考") }, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
             UIKitText(
                 activeLabel,
                 font = UIKitFonts.subheadline,
@@ -1053,7 +1055,7 @@ private fun SubscriptionUsageBody(
 
     when {
         u == null && entry.error != null -> {
-            UIKitText("无法获取用量：${entry.error}", font = UIKitFonts.footnote, color = c.secondaryLabel)
+            UIKitText(l10n("无法获取用量：{0}", entry.error), font = UIKitFonts.footnote, color = c.secondaryLabel)
         }
         u == null -> {
             Row(
@@ -1062,17 +1064,17 @@ private fun SubscriptionUsageBody(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 UIKitSpinner(15.dp)
-                UIKitText("正在获取订阅用量…", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                UIKitText(l10n("正在获取订阅用量…"), font = UIKitFonts.footnote, color = c.secondaryLabel)
             }
         }
-        u.status == "signed_out" -> UIKitText("未登录订阅账号。", font = UIKitFonts.footnote, color = c.secondaryLabel)
-        u.status == "expired" -> UIKitText("登录已过期。", font = UIKitFonts.footnote, color = c.secondaryLabel)
-        u.status == "refresh_pending" -> UIKitText("凭据已过期，下次使用后自动刷新。", font = UIKitFonts.footnote, color = c.secondaryLabel)
-        u.status == "error" -> UIKitText("无法获取用量：${u.error.orEmpty()}", font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "signed_out" -> UIKitText(l10n("未登录订阅账号。"), font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "expired" -> UIKitText(l10n("登录已过期。"), font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "refresh_pending" -> UIKitText(l10n("凭据已过期，下次使用后自动刷新。"), font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "error" -> UIKitText(l10n("无法获取用量：{0}", u.error.orEmpty()), font = UIKitFonts.footnote, color = c.secondaryLabel)
         u.windows.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            UIKitText("当前套餐无用量限制。", font = UIKitFonts.footnote, color = c.secondaryLabel)
+            UIKitText(l10n("当前套餐无用量限制。"), font = UIKitFonts.footnote, color = c.secondaryLabel)
             if (entry.error != null) {
-                UIKitText("无法获取用量：${entry.error}", font = UIKitFonts.caption2, color = c.secondaryLabel)
+                UIKitText(l10n("无法获取用量：{0}", entry.error), font = UIKitFonts.caption2, color = c.secondaryLabel)
             }
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1089,7 +1091,7 @@ private fun SubscriptionUsageBody(
                             modifier = Modifier.weight(1f),
                         )
                         UIKitText(
-                            if (resetLabel != null) "已用 $pct% · $resetLabel" else "已用 $pct%",
+                            if (resetLabel != null) l10n("已用 {0}% · {1}", pct, resetLabel) else l10n("已用 {0}%", pct),
                             font = UIKitFonts.caption,
                             color = if (pct >= 90) c.red else c.secondaryLabel,
                             tabularNums = true,
@@ -1104,7 +1106,7 @@ private fun SubscriptionUsageBody(
             }
             if (entry.error != null) {
                 UIKitText(
-                    "无法获取用量：${entry.error}",
+                    l10n("无法获取用量：{0}", entry.error),
                     font = UIKitFonts.caption2,
                     color = c.secondaryLabel,
                     maxLines = 2,
@@ -1115,16 +1117,16 @@ private fun SubscriptionUsageBody(
 }
 
 private fun usageWindowDisplayName(raw: String): String = when (raw) {
-    "five_hour" -> "5 小时"
-    "seven_day" -> "每周"
-    "seven_day_opus" -> "每周 · Opus"
-    "seven_day_sonnet" -> "每周 · Sonnet"
-    "seven_day_fable" -> "每周 · Fable"
-    "30_day" -> "30 天"
-    "gemini-5h" -> "Gemini · 5 小时"
-    "gemini-weekly" -> "Gemini · 每周"
-    "3p-5h" -> "Claude / GPT · 5 小时"
-    "3p-weekly" -> "Claude / GPT · 每周"
+    "five_hour" -> l10n("5 小时")
+    "seven_day" -> l10n("每周")
+    "seven_day_opus" -> l10n("每周 · Opus")
+    "seven_day_sonnet" -> l10n("每周 · Sonnet")
+    "seven_day_fable" -> l10n("每周 · Fable")
+    "30_day" -> l10n("30 天")
+    "gemini-5h" -> l10n("Gemini · 5 小时")
+    "gemini-weekly" -> l10n("Gemini · 每周")
+    "3p-5h" -> l10n("Claude / GPT · 5 小时")
+    "3p-weekly" -> l10n("Claude / GPT · 每周")
     else -> raw
 }
 
@@ -1135,9 +1137,9 @@ private fun formatUsageResetLabel(iso: String?): String? {
     if (secs <= 60L) return null
     val mins = ((secs + 30L) / 60L).toInt()
     return when {
-        mins >= 48 * 60 -> "${mins / 1440} 天后重置"
-        mins >= 60 -> "${mins / 60} 小时后重置"
-        else -> "$mins 分钟后重置"
+        mins >= 48 * 60 -> l10n("{0} 天后重置", mins / 1440)
+        mins >= 60 -> l10n("{0} 小时后重置", mins / 60)
+        else -> l10n("{0} 分钟后重置", mins)
     }
 }
 
@@ -1182,7 +1184,7 @@ fun DeviceFilePickerSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "无法读取目录")
+                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, l10n("无法读取目录"))
             } finally {
                 isLoading = false
             }
@@ -1205,7 +1207,7 @@ fun DeviceFilePickerSheet(
                 throw e
             } catch (err: Throwable) {
                 searchResults = emptyList()
-                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "搜索文件失败，请重试")
+                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, l10n("搜索文件失败，请重试"))
             } finally {
                 isSearching = false
             }
@@ -1218,7 +1220,7 @@ fun DeviceFilePickerSheet(
             )
         }
 
-        SheetHeader(title = "引用设备文件") { onDismiss() }
+        SheetHeader(title = l10n("引用设备文件")) { onDismiss() }
 
         // Path breadcrumb + inline search bar
         Column(
@@ -1237,7 +1239,7 @@ fun DeviceFilePickerSheet(
             GlassSearchField(
                 value = searchText,
                 onValueChange = { searchText = it },
-                placeholder = "在当前目录内筛选文件名",
+                placeholder = l10n("在当前目录内筛选文件名"),
             )
         }
 
@@ -1256,7 +1258,7 @@ fun DeviceFilePickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     UIKitSpinner(16.dp)
-                    UIKitText("正在读取设备文件…", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                    UIKitText(l10n("正在读取设备文件…"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                 }
                 errorMessage != null && displayedEntries.isEmpty() -> Column(
                     Modifier
@@ -1267,10 +1269,10 @@ fun DeviceFilePickerSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    UIKitText(if (isSearchActive) "搜索文件失败" else "无法读取目录", font = UIKitFonts.body, weight = 600, color = c.label)
+                    UIKitText(if (isSearchActive) l10n("搜索文件失败") else l10n("无法读取目录"), font = UIKitFonts.body, weight = 600, color = c.label)
                     UIKitText(errorMessage.orEmpty(), font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                     GlassButton(
-                        title = "重试",
+                        title = l10n("重试"),
                         symbol = "RefreshCw",
                         height = 40.dp,
                         font = UIKitFonts.footnote,
@@ -1299,7 +1301,7 @@ fun DeviceFilePickerSheet(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 UIKitSymbol("ArrowLeft", size = 15.dp, tint = c.secondaryLabel)
-                                UIKitText("返回上一级", font = UIKitFonts.subheadline, color = c.label)
+                                UIKitText(l10n("返回上一级"), font = UIKitFonts.subheadline, color = c.label)
                             }
                             rowIdx++
                         }
@@ -1308,9 +1310,9 @@ fun DeviceFilePickerSheet(
                             if (rowIdx > 0) UIKitHairline(indent = 16.dp, color = hairline)
                             UIKitText(
                                 when {
-                                    isSearching -> "正在搜索…"
-                                    isSearchActive -> "未找到匹配的文件"
-                                    else -> "此目录下没有文件"
+                                    isSearching -> l10n("正在搜索…")
+                                    isSearchActive -> l10n("未找到匹配的文件")
+                                    else -> l10n("此目录下没有文件")
                                 },
                                 font = UIKitFonts.footnote,
                                 color = c.secondaryLabel,
@@ -1465,27 +1467,27 @@ fun DraftAttachmentPreviewSheet(
             }
 
             // Metadata Card (`附件信息`)
-            GroupedSection(header = "附件信息") {
-                GroupedValueRow("来源", if (isWorkspaceRef) "设备工作区引用" else "本地上传")
+            GroupedSection(header = l10n("附件信息")) {
+                GroupedValueRow(l10n("来源"), if (isWorkspaceRef) l10n("设备工作区引用") else l10n("本地上传"))
                 GroupedDivider(indent = 18.dp)
-                GroupedValueRow("大小", if (att.sizeBytes > 0L) formatFileSize(att.sizeBytes) else "—")
+                GroupedValueRow(l10n("大小"), if (att.sizeBytes > 0L) formatFileSize(att.sizeBytes) else "—")
                 if (!isWorkspaceRef) {
                     GroupedDivider(indent = 18.dp)
                     GroupedValueRow(
-                        "传输方式",
-                        if (viaCloudDrive) "大于 10 MiB，经云盘中转" else "10 MiB 以内，经设备隧道直传",
+                        l10n("传输方式"),
+                        if (viaCloudDrive) l10n("大于 10 MiB，经云盘中转") else l10n("10 MiB 以内，经设备隧道直传"),
                     )
                 }
                 att.workspacePath?.let { path ->
                     GroupedDivider(indent = 18.dp)
-                    GroupedValueRow("路径", path, mono = true)
+                    GroupedValueRow(l10n("路径"), path, mono = true)
                 }
             }
 
             // Destructive remove card
             GroupedSection {
                 GroupedActionRow(
-                    title = "移除此附件",
+                    title = l10n("移除此附件"),
                     symbol = "Trash2",
                     destructive = true,
                     onClick = {

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -150,13 +152,13 @@ fun EmbeddedWebPage(
                         if (bridge.canGoBack) {
                             GlassCircleButton(
                                 symbol = "ChevronLeft",
-                                label = "返回",
+                                label = l10n("返回"),
                                 onClick = { bridge.triggerAction("nav.back") },
                             )
                         } else {
                             GlassCircleButton(
                                 symbol = "TextAlignStart",
-                                label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                                label = if (isSplitLayout) l10n("切换侧栏") else l10n("打开侧栏"),
                                 onClick = onOpenDrawer,
                             )
                         }

@@ -16,13 +16,13 @@ import {
   updateAdminSystemSettings,
   type AdminAnnouncementSettings,
 } from "@/lib/api/control-http"
-import { intlLocale } from "@/lib/i18n"
+import { intlLocale, type Locale } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
 const MAX_ANNOUNCEMENT_CHARS = 20_000
 
-function formatPublishedTime(iso: string, locale: "en" | "zh-CN"): string {
+function formatPublishedTime(iso: string, locale: Locale): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
   return new Intl.DateTimeFormat(intlLocale(locale), {

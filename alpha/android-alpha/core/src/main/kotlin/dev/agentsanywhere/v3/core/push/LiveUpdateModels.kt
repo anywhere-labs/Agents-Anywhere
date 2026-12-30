@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.push
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.aap.AapInteraction
 import dev.agentsanywhere.v3.core.aap.AapPendingInteractionSummary
 
@@ -164,7 +166,7 @@ data class LiveUpdateMultiState(
     }
 
     fun overflowLineZh(): String? =
-        if (overflowCount > 0) "另有 $overflowCount 个对话运行中" else null
+        if (overflowCount > 0) l10n("另有 {0} 个对话运行中", overflowCount) else null
 
     fun overflowLineEn(): String? =
         if (overflowCount > 0) {
@@ -217,7 +219,7 @@ object LiveUpdatePrivacy {
     const val MAX_COMPACT_TITLE_LENGTH = 48
     const val MAX_DETAIL_LENGTH = 100
     const val POST_COMPLETION_RETENTION_MS = 5 * 60 * 1000L
-    const val ENCRYPTED_LIVE_ACTIVITY_TITLE = "已加密"
+    val ENCRYPTED_LIVE_ACTIVITY_TITLE = l10n("已加密")
 
     fun truncate(raw: String, limit: Int): String {
         val cleaned = raw.replace("\r\n", "\n").lines().joinToString(" ").replace(Regex("\\s+"), " ").trim()
@@ -227,7 +229,11 @@ object LiveUpdatePrivacy {
     fun stripRedundantRunningDetail(phase: LiveUpdatePhase, rawDetail: String?): String? {
         val cleaned = rawDetail?.trim().orEmpty()
         if (cleaned.isEmpty()) return null
-        if (phase == LiveUpdatePhase.RUNNING && cleaned in setOf("正在运行", "正在运行…", "正在运行...")) {
+        val redundantRunningDetails = setOf(
+            l10n("正在运行"), l10n("正在运行…"), l10n("正在运行..."),
+            "正在运行", "正在运行…", "正在运行...",
+        )
+        if (phase == LiveUpdatePhase.RUNNING && cleaned in redundantRunningDetails) {
             return null
         }
         return truncate(cleaned, MAX_DETAIL_LENGTH)
@@ -249,7 +255,7 @@ object LiveUpdatePrivacy {
         todoTotal: Int,
         updatedAtEpoch: Double,
     ): Pair<SessionLiveUpdateContext, SessionLiveUpdateState> {
-        val safeDevice = truncate(deviceName.ifBlank { "工作设备" }, 40)
+        val safeDevice = truncate(deviceName.ifBlank { l10n("工作设备") }, 40)
         val ctx = SessionLiveUpdateContext(
             deviceId = deviceId,
             deviceName = safeDevice,
@@ -262,15 +268,15 @@ object LiveUpdatePrivacy {
 
         if (encrypted) {
             val genericDetail = when (phase) {
-                LiveUpdatePhase.WAITING_APPROVAL -> "您有一条待处理的审批请求，请打开客户端查看。"
-                LiveUpdatePhase.WAITING_QUESTION -> "您有一条待查看的 Agent 提问，请打开客户端查看。"
-                LiveUpdatePhase.COMPLETED -> "加密设备有新动态，请打开客户端查看。"
-                LiveUpdatePhase.ERROR -> "加密设备有状态提醒，请打开客户端查看。"
-                LiveUpdatePhase.RUNNING -> "有新动态时自动提醒，轻点打开查看"
+                LiveUpdatePhase.WAITING_APPROVAL -> l10n("您有一条待处理的审批请求，请打开客户端查看。")
+                LiveUpdatePhase.WAITING_QUESTION -> l10n("您有一条待查看的 Agent 提问，请打开客户端查看。")
+                LiveUpdatePhase.COMPLETED -> l10n("加密设备有新动态，请打开客户端查看。")
+                LiveUpdatePhase.ERROR -> l10n("加密设备有状态提醒，请打开客户端查看。")
+                LiveUpdatePhase.RUNNING -> l10n("有新动态时自动提醒，轻点打开查看")
             }
             return ctx to SessionLiveUpdateState(
                 phase = phase,
-                title = "加密设备 · $safeDevice",
+                title = l10n("加密设备 · {0}", safeDevice),
                 detail = genericDetail,
                 todoDone = 0,
                 todoTotal = 0,
@@ -279,13 +285,13 @@ object LiveUpdatePrivacy {
             )
         }
 
-        val displayTitle = truncate(rawTitle?.trim().orEmpty().ifEmpty { "正在处理对话" }, MAX_TITLE_LENGTH)
+        val displayTitle = truncate(rawTitle?.trim().orEmpty().ifEmpty { l10n("正在处理对话") }, MAX_TITLE_LENGTH)
         val keepActiveTodos = phase == LiveUpdatePhase.RUNNING && todoTotal > 0 && todoDone < todoTotal
         val detailValue: String? = stripRedundantRunningDetail(phase, rawDetail) ?: when (phase) {
-            LiveUpdatePhase.WAITING_APPROVAL -> "Agent 等待你的确认 · 轻点前往审批"
-            LiveUpdatePhase.WAITING_QUESTION -> "Agent 有个问题 · 轻点查看并回复"
-            LiveUpdatePhase.COMPLETED -> if (todoTotal > 0) "全部 $todoTotal 项步骤已完成 · 轻点查看回复" else "回复已完成 · 轻点查看结果"
-            LiveUpdatePhase.ERROR -> "执行出错 · 轻点查看详情"
+            LiveUpdatePhase.WAITING_APPROVAL -> l10n("Agent 等待你的确认 · 轻点前往审批")
+            LiveUpdatePhase.WAITING_QUESTION -> l10n("Agent 有个问题 · 轻点查看并回复")
+            LiveUpdatePhase.COMPLETED -> if (todoTotal > 0) l10n("全部 {0} 项步骤已完成 · 轻点查看回复", todoTotal) else l10n("回复已完成 · 轻点查看结果")
+            LiveUpdatePhase.ERROR -> l10n("执行出错 · 轻点查看详情")
             LiveUpdatePhase.RUNNING -> null
         }
         return ctx to SessionLiveUpdateState(
@@ -305,7 +311,7 @@ object LiveUpdatePrivacy {
         forceEncrypted: Boolean = false,
     ): LiveUpdateSessionEntry {
         val effEnc = forceEncrypted || entry.encrypted
-        val safeDeviceName = truncate(entry.deviceName.trim().ifEmpty { "工作设备" }, 40)
+        val safeDeviceName = truncate(entry.deviceName.trim().ifEmpty { l10n("工作设备") }, 40)
         val safeColor = entry.deviceColor?.trim()?.takeIf { it.isNotEmpty() }
         val started = if (entry.startedAtEpoch > 0.0) entry.startedAtEpoch else 0.0
         val updated = if (entry.updatedAtEpoch > 0.0) entry.updatedAtEpoch else started
@@ -333,7 +339,7 @@ object LiveUpdatePrivacy {
         val safeSessionId = entry.sessionId?.trim()?.takeIf { it.isNotEmpty() }
         val safeAgentId = entry.agentId?.trim()?.takeIf { it.isNotEmpty() }
         val safeAgentName = entry.agentName?.trim()?.takeIf { it.isNotEmpty() }?.let { truncate(it, 32) }
-        val safeTitle = truncate(entry.title.trim().ifEmpty { "正在处理对话" }, MAX_TITLE_LENGTH)
+        val safeTitle = truncate(entry.title.trim().ifEmpty { l10n("正在处理对话") }, MAX_TITLE_LENGTH)
         val safeDetail = stripRedundantRunningDetail(entry.phase, entry.detail)
         val safeTotal = maxOf(0, entry.todoTotal)
         val safeDone = if (safeTotal > 0) entry.todoDone.coerceIn(0, safeTotal) else 0
@@ -412,7 +418,7 @@ object LiveUpdatePlanner {
                 encrypted = true,
             )
         }
-        val defaultTitle = if (eventType == "approval") "待处理审批" else "Agent 提问"
+        val defaultTitle = if (eventType == "approval") l10n("待处理审批") else l10n("Agent 提问")
         return LiveUpdateAlertFocus(
             deviceId = entry.deviceId,
             sessionId = entry.sessionId,
@@ -552,7 +558,7 @@ object LiveUpdatePlanner {
         val mergedEntry = if (effectiveEventEncrypted) {
             LiveUpdateSessionEntry(
                 deviceId = event.deviceId,
-                deviceName = event.deviceName.ifBlank { prev?.deviceName ?: "工作设备" },
+                deviceName = event.deviceName.ifBlank { prev?.deviceName ?: l10n("工作设备") },
                 deviceColor = event.deviceColor ?: prev?.deviceColor,
                 sessionId = null,
                 agentId = null,
@@ -585,12 +591,12 @@ object LiveUpdatePlanner {
             }
             val mergedTitle = event.title?.trim()?.takeIf { it.isNotEmpty() }
                 ?: prev?.title?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "正在处理对话"
+                ?: l10n("正在处理对话")
             val mergedDetail = event.detail?.trim()?.takeIf { it.isNotEmpty() }
                 ?: if (normalizedEventType != "started") prev?.detail?.trim()?.takeIf { it.isNotEmpty() } else null
             LiveUpdateSessionEntry(
                 deviceId = event.deviceId,
-                deviceName = event.deviceName.ifBlank { prev?.deviceName ?: "工作设备" },
+                deviceName = event.deviceName.ifBlank { prev?.deviceName ?: l10n("工作设备") },
                 deviceColor = event.deviceColor ?: prev?.deviceColor,
                 sessionId = event.sessionId,
                 agentId = event.agentId?.trim()?.takeIf { it.isNotEmpty() } ?: prev?.agentId,

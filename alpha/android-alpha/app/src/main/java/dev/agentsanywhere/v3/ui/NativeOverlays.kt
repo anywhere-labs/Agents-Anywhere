@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.activity.compose.BackHandler
@@ -138,7 +140,7 @@ fun NativeOverlaysHost() {
             title = ov.title,
             message = ov.message,
             confirmLabel = ov.confirmLabel,
-            cancelLabel = ov.cancelLabel ?: "取消",
+            cancelLabel = ov.cancelLabel ?: l10n("取消"),
             destructive = ov.destructive,
             onDismiss = { assembly.bridgeCoordinator.resolveConfirmOverlay(false) },
             onConfirm = { assembly.bridgeCoordinator.resolveConfirmOverlay(true) },
@@ -153,10 +155,10 @@ fun NativeOverlaysHost() {
     fallbackDevice?.let { dev ->
         val name = assembly.deviceTopology.resolveDeviceName(dev.id)
         NativeE2eeActionDialog(
-            title = "保护级别已切换为标准保护",
-            message = "「$name」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在那台电脑上的操作，更新信任后即可重新连接；如果不是，请取消以继续拦截。",
-            confirmLabel = "以标准保护重新连接",
-            cancelLabel = "保持拦截",
+            title = l10n("保护级别已切换为标准保护"),
+            message = l10n("「{0}」目前使用标准保护，但此应用仍要求端到端加密连接。如果这是你在那台电脑上的操作，更新信任后即可重新连接；如果不是，请取消以继续拦截。", name),
+            confirmLabel = l10n("以标准保护重新连接"),
+            cancelLabel = l10n("保持拦截"),
             destructive = true,
             pending = navigation.confirmingNormalFallback,
             onCancel = { assembly.deviceTrust.dismissNormalFallbackConfirm(dev.id) },
@@ -169,10 +171,10 @@ fun NativeOverlaysHost() {
         navigation.unpairConfirmDeviceId?.let { devId ->
             val name = assembly.deviceTopology.resolveDeviceName(devId)
             NativeE2eeActionDialog(
-                title = "取消配对「$name」？",
-                message = "取消配对后，这台手机将断开连接并清除离线缓存。你的电脑代码和历史对话不会受影响；如需再次访问，重新核对 8 位安全码即可。",
-                confirmLabel = "取消配对",
-                cancelLabel = "取消",
+                title = l10n("取消配对「{0}」？", name),
+                message = l10n("取消配对后，这台手机将断开连接并清除离线缓存。你的电脑代码和历史对话不会受影响；如需再次访问，重新核对 8 位安全码即可。"),
+                confirmLabel = l10n("取消配对"),
+                cancelLabel = l10n("取消"),
                 destructive = true,
                 pending = navigation.unpairingDevice,
                 onCancel = { assembly.deviceTrust.dismissUnpairDeviceConfirm() },
@@ -265,7 +267,7 @@ private fun NativeE2eeActionDialog(
         if (confirmLabel.length > 6 || cancelLabel.length > 6) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassAlertActionButton(
-                    title = if (pending) "处理中…" else confirmLabel,
+                    title = if (pending) l10n("处理中…") else confirmLabel,
                     role = confirmRole,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !pending,
@@ -289,7 +291,7 @@ private fun NativeE2eeActionDialog(
                     onClick = onCancel,
                 )
                 GlassAlertActionButton(
-                    title = if (pending) "处理中…" else confirmLabel,
+                    title = if (pending) l10n("处理中…") else confirmLabel,
                     role = confirmRole,
                     modifier = Modifier.weight(1f),
                     enabled = !pending,
@@ -339,7 +341,7 @@ private fun NativeMenuSheet(
     }
 
     ModalSheet(visible = true, onDismiss = { onResolve(null) }, allowsLarge = false) {
-        SheetHeader(title = ov.title ?: "操作") { onResolve(null) }
+        SheetHeader(title = ov.title ?: l10n("操作")) { onResolve(null) }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -374,8 +376,8 @@ private fun NativeMenuSheet(
 fun NativeRenameDialog(
     title: String,
     initialValue: String,
-    placeholder: String = "输入新名称",
-    confirmLabel: String = "保存",
+    placeholder: String = l10n("输入新名称"),
+    confirmLabel: String = l10n("保存"),
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -392,7 +394,7 @@ fun NativeRenameDialog(
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassAlertActionButton(
-                title = "取消",
+                title = l10n("取消"),
                 role = AlertButtonRole.Cancel,
                 modifier = Modifier.weight(1f),
                 onClick = onDismiss,
@@ -429,13 +431,13 @@ private fun NativePromptDialog(
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassAlertActionButton(
-                title = "取消",
+                title = l10n("取消"),
                 role = AlertButtonRole.Cancel,
                 modifier = Modifier.weight(1f),
                 onClick = { onResolve(null) },
             )
             GlassAlertActionButton(
-                title = ov.confirmLabel ?: "继续",
+                title = ov.confirmLabel ?: l10n("继续"),
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),
                 onClick = { onResolve(input) },
@@ -459,7 +461,7 @@ private fun NativeImageViewer(
 
     val displayName = ov.title?.takeIf { it.isNotBlank() }
         ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: "图片"
+        ?: l10n("图片")
 
     LaunchedEffect(ov) {
         errorMsg = null
@@ -469,13 +471,13 @@ private fun NativeImageViewer(
             rawBytes = withContext(Dispatchers.IO) {
                 runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
             }
-            if (rawBytes == null) errorMsg = "无法解码图片内容"
+            if (rawBytes == null) errorMsg = l10n("无法解码图片内容")
             return@LaunchedEffect
         }
         val devId = ov.deviceId
         val remotePath = ov.path
         if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
-            errorMsg = "无法加载图片，缺少图片数据或文件路径"
+            errorMsg = l10n("无法加载图片，缺少图片数据或文件路径")
             return@LaunchedEffect
         }
         loading = true
@@ -484,7 +486,7 @@ private fun NativeImageViewer(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            errorMsg = "无法加载这张图片，请确认设备在线后重试"
+            errorMsg = l10n("无法加载这张图片，请确认设备在线后重试")
         } finally {
             loading = false
         }
@@ -521,7 +523,7 @@ private fun NativeImageViewer(
                     runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
                 }
                 if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
-                    navigation.showToast("无法分享图片", "warning")
+                    navigation.showToast(l10n("无法分享图片"), "warning")
                 }
             }
         },

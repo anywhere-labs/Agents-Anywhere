@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.lan
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.security.Base64Url
 import dev.agentsanywhere.v3.core.security.ClientIdentityStore
@@ -94,7 +96,7 @@ class LanPairingCoordinator(
             val parsed = LanCrypto.parseLanPairingUri(trimmedUri)
                 ?: throw PairingException(
                     PairingErrorCode.INVALID_PAIRING_CODE,
-                    "配对链接格式不正确，请确认以 aa-lan://v1? 开头。",
+                    l10n("配对链接格式不正确，请确认以 aa-lan://v1? 开头。"),
                 )
             candidateEndpoints.addAll(parsed.endpoints)
             expectedDeviceId = parsed.deviceId
@@ -106,7 +108,7 @@ class LanPairingCoordinator(
         if (deduped.isEmpty()) {
             throw PairingException(
                 PairingErrorCode.INVALID_PAIRING_CODE,
-                "请输入有效的内网 IP 或域名（例如 192.168.1.42:17420）。",
+                l10n("请输入有效的内网 IP 或域名（例如 192.168.1.42:17420）。"),
             )
         }
 
@@ -121,9 +123,9 @@ class LanPairingCoordinator(
             is LanProbeResult.Success -> probe
             is LanProbeResult.Failure -> {
                 val msg = if (probe.mismatchDetected) {
-                    "目标地址返回的设备身份与二维码不符，请确认两台设备在同一网络并重新扫描。"
+                    l10n("目标地址返回的设备身份与二维码不符，请确认两台设备在同一网络并重新扫描。")
                 } else {
-                    "无法连接到目标地址，请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"
+                    l10n("无法连接到目标地址，请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。")
                 }
                 throw PairingException(
                     if (probe.mismatchDetected) PairingErrorCode.DEVICE_PUB_MISMATCH else PairingErrorCode.DEVICE_OFFLINE,
@@ -158,7 +160,7 @@ class LanPairingCoordinator(
         if (startResp.deviceId.isNotBlank() && startResp.deviceId != hello.deviceId) {
             throw PairingException(
                 PairingErrorCode.DEVICE_PUB_MISMATCH,
-                "配对响应中的设备标识与探测结果不一致。",
+                l10n("配对响应中的设备标识与探测结果不一致。"),
             )
         }
 
@@ -190,7 +192,7 @@ class LanPairingCoordinator(
 
     suspend fun poll(pairingId: String): LanPairingPollOutcome {
         val state = pending[pairingId]
-            ?: return LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_EXPIRED, "配对会话已失效，请重新发起。")
+            ?: return LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_EXPIRED, l10n("配对会话已失效，请重新发起。"))
 
         val statusResp = httpClient.pairStatus(state.endpoint, pairingId)
         val status = statusResp.status
@@ -206,7 +208,7 @@ class LanPairingCoordinator(
                 pending.remove(pairingId)
                 return LanPairingPollOutcome.TerminalError(
                     PairingErrorCode.DEVICE_PUB_MISMATCH,
-                    "配对过程中检测到目标设备公钥异常，已终止。",
+                    l10n("配对过程中检测到目标设备公钥异常，已终止。"),
                 )
             }
 
@@ -258,15 +260,15 @@ class LanPairingCoordinator(
             }
             "rejected" -> {
                 pending.remove(pairingId)
-                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_REJECTED, "对方拒绝了本次配对请求。")
+                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_REJECTED, l10n("对方拒绝了本次配对请求。"))
             }
             "expired" -> {
                 pending.remove(pairingId)
-                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_EXPIRED, "配对已超时，请重新发起。")
+                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_EXPIRED, l10n("配对已超时，请重新发起。"))
             }
             "invalidated" -> {
                 pending.remove(pairingId)
-                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_INVALIDATED, "安全校验失败，请重新发起配对。")
+                LanPairingPollOutcome.TerminalError(PairingErrorCode.PAIRING_INVALIDATED, l10n("安全校验失败，请重新发起配对。"))
             }
             else -> {
                 val existingChallenge = state.challenge

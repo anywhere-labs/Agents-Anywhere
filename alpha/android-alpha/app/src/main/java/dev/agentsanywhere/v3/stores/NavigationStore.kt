@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.stores
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Stable
@@ -217,7 +219,7 @@ class NavigationStore(
         } else {
             pendingShareInviteToken = clean
             shareAcceptToken = null
-            showToast("请先登录账号以接受设备共享邀请")
+            showToast(l10n("请先登录账号以接受设备共享邀请"))
         }
     }
 
@@ -316,7 +318,7 @@ class NavigationStore(
             val st = uri.getQueryParameter("state") ?: return
             val serverUrl = pendingOidcServerUrl ?: return
             if (pendingOidcState != null && pendingOidcState != st) {
-                showToast("登录状态校验失败，请重试", "danger")
+                showToast(l10n("登录状态校验失败，请重试"), "danger")
                 return
             }
             if (kernel.appScope.isDisposed) return
@@ -332,7 +334,7 @@ class NavigationStore(
                         pendingOidcServerUrl = null
                         pendingOidcState = null
                     } catch (err: Throwable) {
-                        showToast(err.message ?: "登录未完成，请重试", "danger")
+                        showToast(err.message ?: l10n("登录未完成，请重试"), "danger")
                     }
                 }
             }

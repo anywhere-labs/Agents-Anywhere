@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.lan
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.security.Base64Url
 import org.bouncycastle.math.ec.rfc7748.X25519
 import java.net.URI
@@ -203,11 +205,11 @@ object LanCrypto {
     ): ManualAddressParseResult {
         val cleanAddress = address.trim()
         if (cleanAddress.isEmpty()) {
-            return ManualAddressParseResult.Invalid("请输入电脑的内网 IP、域名或配对链接。")
+            return ManualAddressParseResult.Invalid(l10n("请输入电脑的内网 IP、域名或配对链接。"))
         }
         if (cleanAddress.startsWith("aa-lan://", ignoreCase = true)) {
             val parsed = parseLanPairingUri(cleanAddress)
-                ?: return ManualAddressParseResult.Invalid("配对链接格式无法识别，请确认是完整的 aa-lan://v1 链接。")
+                ?: return ManualAddressParseResult.Invalid(l10n("配对链接格式无法识别，请确认是完整的 aa-lan://v1 链接。"))
             return ManualAddressParseResult.PairingUri(cleanAddress, parsed)
         }
         val cleanPort = portText.trim()
@@ -216,12 +218,12 @@ object LanCrypto {
         } else {
             val parsedPort = cleanPort.toIntOrNull()
             if (parsedPort == null || parsedPort !in 1..65535) {
-                return ManualAddressParseResult.Invalid("端口号需为 1 到 65535 之间的整数。")
+                return ManualAddressParseResult.Invalid(l10n("端口号需为 1 到 65535 之间的整数。"))
             }
             parsedPort
         }
         val endpoint = parseEndpointString(cleanAddress, defaultPort = fallbackPort, kind = LanEndpointKind.CUSTOM)
-            ?: return ManualAddressParseResult.Invalid("地址格式无法识别，请输入类似 192.168.1.42 或 100.88.1.9 的地址。")
+            ?: return ManualAddressParseResult.Invalid(l10n("地址格式无法识别，请输入类似 192.168.1.42 或 100.88.1.9 的地址。"))
         return ManualAddressParseResult.Endpoint(endpoint)
     }
 

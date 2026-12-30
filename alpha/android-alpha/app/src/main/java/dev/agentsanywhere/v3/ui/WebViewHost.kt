@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.graphics.Canvas
 import android.view.ViewGroup
@@ -210,14 +212,14 @@ fun WebViewHost(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         UIKitSymbol("TriangleAlert", size = 28.dp, tint = UIKit.colors.orange)
-                        UIKitText("页面暂时无法显示", font = UIKitFonts.headline)
+                        UIKitText(l10n("页面暂时无法显示"), font = UIKitFonts.headline)
                         UIKitText(
                             phase.message,
                             font = UIKitFonts.subheadline,
                             color = UIKit.colors.secondaryLabel,
                             align = TextAlign.Center,
                         )
-                        GlassButton("重试", style = GlassStyle.Subtle, onClick = { bridge.load() })
+                        GlassButton(l10n("重试"), style = GlassStyle.Subtle, onClick = { bridge.load() })
                     }
                 }
             }

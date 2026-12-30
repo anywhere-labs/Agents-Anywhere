@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.services.ClockService
 
 import dev.agentsanywhere.v3.core.AAJson
@@ -293,7 +295,7 @@ class SubscriptionUsageStore(
                         entries[k] = SubscriptionUsageEntry(
                             response = prevResp,
                             loading = false,
-                            error = usage.error ?: "获取订阅用量失败",
+                            error = usage.error ?: l10n("获取订阅用量失败"),
                             fetchedAt = 0L,
                             liveAt = entries[k]?.liveAt ?: 0L,
                         )
@@ -332,7 +334,7 @@ class SubscriptionUsageStore(
                 val prev = entries[k] ?: persisted[storageKey(deviceId, agentId)] ?: EMPTY_ENTRY
                 entries[k] = prev.copy(
                     loading = false,
-                    error = err.message ?: "请求失败",
+                    error = err.message ?: l10n("请求失败"),
                     fetchedAt = 0L,
                 )
                 bumpVersionLocked()
@@ -466,13 +468,13 @@ class SubscriptionUsageStore(
         /** Compact relative age string matching Web v3 (`刚刚` / `3分钟前` / `2小时前` / `2天前`). */
         fun formatUsageAgeZh(queriedAtMs: Long, nowMs: Long): String {
             val elapsedMs = (nowMs - queriedAtMs).coerceAtLeast(0L)
-            if (elapsedMs < 60_000L) return "刚刚"
+            if (elapsedMs < 60_000L) return l10n("刚刚")
             val minutes = (elapsedMs / 60_000L).toInt()
-            if (minutes < 60) return "${minutes}分钟前"
+            if (minutes < 60) return l10n("{0}分钟前", minutes)
             val hours = minutes / 60
-            if (hours < 48) return "${hours}小时前"
+            if (hours < 48) return l10n("{0}小时前", hours)
             val days = hours / 24
-            return "${days}天前"
+            return l10n("{0}天前", days)
         }
     }
 }

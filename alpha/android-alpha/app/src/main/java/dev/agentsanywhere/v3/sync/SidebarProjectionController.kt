@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.sync
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.os.Looper
 import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -73,7 +75,7 @@ internal class SidebarProjectionController(
                 assembly.navigation.showToast(
                     message = event.message,
                     tone = event.tone,
-                    actionLabel = if (undo != null) "撤销" else null,
+                    actionLabel = if (undo != null) l10n("撤销") else null,
                     onAction = undo?.let { action ->
                         {
                             when (action) {

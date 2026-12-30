@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 /**
  * Explicit 3-stage connection & sync lifecycle for active conversations
  * (`Live` -> `Reconnecting` -> `Syncing` -> `Live`), 1:1 mirror of iOS
@@ -27,8 +29,8 @@ sealed interface ConversationSyncPhase {
     val bannerText: String
         get() = when (this) {
             Live -> ""
-            Reconnecting -> "连接已断开，正在重连…"
-            is Syncing -> if (afterReconnect) "已重新连接，正在同步…" else "正在同步最新内容…"
+            Reconnecting -> l10n("连接已断开，正在重连…")
+            is Syncing -> if (afterReconnect) l10n("已重新连接，正在同步…") else l10n("正在同步最新内容…")
         }
 }
 

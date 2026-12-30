@@ -84,7 +84,7 @@ AA_DESKTOP_EXPORT=1 corepack yarn build   # 静态产物输出到 .next-desktop/
 
 - 遵循仓库规范：**不提交 `yarn.lock`**、`.next*`、`out/` 与 `tsconfig.tsbuildinfo`。
 - `lib/generated/*.ts` 由 `scripts/sync-contracts.mjs` 同步生成，禁止手工修改。
-- 严格遵守 `AGENTS.md` 与 `tests/design-discipline.test.ts`（禁止在 TSX 中硬编码十六进制色值、保持 G2 圆角与 `en`/`zh-CN` i18n 键 100% 对齐）。
+- 严格遵守 `AGENTS.md` 与 `tests/design-discipline.test.ts`（禁止在 TSX 中硬编码十六进制色值、保持 G2 圆角与 `en`/`zh-CN`/`pt-BR` i18n 键 100% 对齐）。
 
 ## 开发与验证命令
 

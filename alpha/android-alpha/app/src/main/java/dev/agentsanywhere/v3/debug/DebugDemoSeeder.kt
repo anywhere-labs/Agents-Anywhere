@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.debug
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.Application
 import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.BuildConfig
@@ -205,19 +207,19 @@ internal class DebugDemoSeeder(
             "e2ee_revoked" -> {
                 nav.sasPairingSheet = SasPairingUiState.Ready(
                     deviceId = "dev-studio",
-                    deviceName = "Mac Studio · 加密",
-                    notice = "「Mac Studio · 加密」已移除本端访问权限，请重新配对后再连接。",
+                    deviceName = l10n("Mac Studio · 加密"),
+                    notice = l10n("「Mac Studio · 加密」已移除本端访问权限，请重新配对后再连接。"),
                 )
             }
             "sas" -> nav.sasPairingSheet = SasPairingUiState.ConfirmCode(
                 deviceId = "dev-studio",
-                deviceName = "Mac Studio · 加密",
+                deviceName = l10n("Mac Studio · 加密"),
                 challenge = DebugDemoFixtures.sasChallenge(),
                 remoteStatus = "pending",
             )
             "composer_expanded" -> {
                 conv.pendingRecalledDraft = RecalledQueuedDraft(
-                    text = "请对比 iOS 与 Android 的展开态输入框、模型与权限胶囊以及上下文占用环",
+                    text = l10n("请对比 iOS 与 Android 的展开态输入框、模型与权限胶囊以及上下文占用环"),
                     attachmentParts = listOf(
                         AapContentPart.attachment("/tmp/ios_compare.png", "image/png", "ios_compare.png", 184_000),
                     ),
@@ -327,7 +329,7 @@ internal class DebugDemoSeeder(
                         "lan-mac-studio" to LanPeerRuntimeState(
                             status = LanPeerConnectionStatus.OFFLINE,
                             activeEndpoint = null,
-                            lastError = "无法连接到 192.168.1.42:17420",
+                            lastError = l10n("无法连接到 192.168.1.42:17420"),
                         ),
                     ),
                 )

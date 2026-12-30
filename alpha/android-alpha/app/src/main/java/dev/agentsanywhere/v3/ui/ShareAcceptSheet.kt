@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,7 +94,7 @@ fun ShareAcceptSheet(
 
         LaunchedEffect(currentToken, signedInUser?.id) {
             if (signedInUser == null) {
-                uiState = ShareAcceptUiState.Invalid("请先登录账号以接受共享邀请。", allowAccountSwitch = false)
+                uiState = ShareAcceptUiState.Invalid(l10n("请先登录账号以接受共享邀请。"), allowAccountSwitch = false)
                 return@LaunchedEffect
             }
             uiState = ShareAcceptUiState.Checking
@@ -105,7 +107,7 @@ fun ShareAcceptSheet(
             }
         }
 
-        SheetHeader(title = "接受设备共享") { navigation.dismissShareAcceptSheet() }
+        SheetHeader(title = l10n("接受设备共享")) { navigation.dismissShareAcceptSheet() }
 
         Column(
             Modifier
@@ -123,13 +125,13 @@ fun ShareAcceptSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         UIKitSpinner(24.dp)
-                        UIKitText("正在核验共享邀请…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                        UIKitText(l10n("正在核验共享邀请…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     }
                 }
 
                 is ShareAcceptUiState.Confirm -> {
                     val p = cur.preview
-                    val owner = p.ownerDisplayName.ifBlank { "设备所有者" }
+                    val owner = p.ownerDisplayName.ifBlank { l10n("设备所有者") }
                     val isEncrypted = p.deviceModeHint == "encrypted"
 
                     // Hero device summary card
@@ -149,14 +151,14 @@ fun ShareAcceptSheet(
                             UIKitSymbol("Users", size = 24.dp, tint = c.label)
                         }
                         UIKitText(p.deviceName, font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
-                        UIKitText("由 $owner 共享 · 邀请你协作使用这台设备", font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                        UIKitText(l10n("由 {0} 共享 · 邀请你协作使用这台设备", owner), font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             GlassBadgePill(formatSharePlatform(p.devicePlatform))
-                            GlassBadgePill(if (p.devicePresence == "online") "在线" else "离线")
-                            GlassBadgePill(if (isEncrypted) "端到端加密" else "标准保护")
+                            GlassBadgePill(if (p.devicePresence == "online") l10n("在线") else l10n("离线"))
+                            GlassBadgePill(if (isEncrypted) l10n("端到端加密") else l10n("标准保护"))
                         }
                     }
 
@@ -169,9 +171,9 @@ fun ShareAcceptSheet(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        ShareScopeBullet("Check", c.green, "查看并参与这台电脑上的对话、项目与终端")
-                        ShareScopeBullet("Check", c.green, "浏览、编辑工作区文件，并创建仅自己可见的私有端口预览")
-                        ShareScopeBullet("ShieldCheck", c.secondaryLabel, "无法修改设备设置、查看运行日志或更改 Agent 与模型网关")
+                        ShareScopeBullet("Check", c.green, l10n("查看并参与这台电脑上的对话、项目与终端"))
+                        ShareScopeBullet("Check", c.green, l10n("浏览、编辑工作区文件，并创建仅自己可见的私有端口预览"))
+                        ShareScopeBullet("ShieldCheck", c.secondaryLabel, l10n("无法修改设备设置、查看运行日志或更改 Agent 与模型网关"))
                     }
 
                     if (p.requiresHostPairing || isEncrypted) {
@@ -186,7 +188,7 @@ fun ShareAcceptSheet(
                         ) {
                             UIKitSymbol("Lock", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
                             UIKitText(
-                                "这台电脑已开启端到端加密。接受后，你需要在侧边栏点击该设备发起配对，并请对方在电脑上核对 8 位安全码。",
+                                l10n("这台电脑已开启端到端加密。接受后，你需要在侧边栏点击该设备发起配对，并请对方在电脑上核对 8 位安全码。"),
                                 font = UIKitFonts.footnote,
                                 color = c.label,
                                 modifier = Modifier.weight(1f),
@@ -206,7 +208,7 @@ fun ShareAcceptSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                UIKitText("将加入当前账号", font = UIKitFonts.caption, color = c.secondaryLabel)
+                                UIKitText(l10n("将加入当前账号"), font = UIKitFonts.caption, color = c.secondaryLabel)
                                 UIKitText(
                                     signedInUser.label,
                                     font = UIKitFonts.subheadline,
@@ -222,14 +224,14 @@ fun ShareAcceptSheet(
                                 Modifier
                                     .clip(ContinuousCapsule)
                                     .background(c.groupedFill)
-                                    .pressable(Press.Dim, enabled = !accepting, label = "切换账号") {
+                                    .pressable(Press.Dim, enabled = !accepting, label = l10n("切换账号")) {
                                         confirmAccountSwitchToken = cur.token
                                     }
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 UIKitText(
-                                    "切换账号",
+                                    l10n("切换账号"),
                                     font = UIKitFonts.footnote,
                                     weight = 600,
                                     color = c.label,
@@ -242,9 +244,9 @@ fun ShareAcceptSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
                             title = when {
-                                accepting -> "正在加入…"
-                                p.alreadyAccepted -> "打开设备"
-                                else -> "接受共享"
+                                accepting -> l10n("正在加入…")
+                                p.alreadyAccepted -> l10n("打开设备")
+                                else -> l10n("接受共享")
                             },
                             prominent = true,
                             loading = accepting,
@@ -276,7 +278,7 @@ fun ShareAcceptSheet(
                             },
                         )
                         GlassButton(
-                            title = "暂不加入",
+                            title = l10n("暂不加入"),
                             enabled = !accepting,
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
@@ -302,12 +304,12 @@ fun ShareAcceptSheet(
                         ) {
                             UIKitSymbol("Check", size = 24.dp, tint = c.green)
                         }
-                        UIKitText("已加入「${cur.deviceName}」", font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
+                        UIKitText(l10n("已加入「{0}」", cur.deviceName), font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
                         UIKitText(
                             if (cur.requiresHostPairing) {
-                                "这台加密设备已加入侧边栏。打开设备后发起配对，请对方核对 8 位安全码即可连接。"
+                                l10n("这台加密设备已加入侧边栏。打开设备后发起配对，请对方核对 8 位安全码即可连接。")
                             } else {
-                                "这台设备已出现在侧边栏的工作设备列表中。"
+                                l10n("这台设备已出现在侧边栏的工作设备列表中。")
                             },
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
@@ -316,7 +318,7 @@ fun ShareAcceptSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
-                            title = if (cur.requiresHostPairing && !assembly.deviceTopology.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
+                            title = if (cur.requiresHostPairing && !assembly.deviceTopology.isDevicePaired(cur.deviceId)) l10n("打开设备并配对") else l10n("打开设备"),
                             prominent = true,
                             height = 48.dp,
                             modifier = Modifier.fillMaxWidth(),
@@ -331,7 +333,7 @@ fun ShareAcceptSheet(
                             },
                         )
                         GlassButton(
-                            title = "返回工作台",
+                            title = l10n("返回工作台"),
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
@@ -356,13 +358,13 @@ fun ShareAcceptSheet(
                         ) {
                             UIKitSymbol("ShieldAlert", size = 24.dp, tint = c.orange)
                         }
-                        UIKitText("无法使用此邀请链接", font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
+                        UIKitText(l10n("无法使用此邀请链接"), font = UIKitFonts.title3, weight = 600, color = c.label, align = TextAlign.Center)
                         UIKitText(cur.message, font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (cur.allowAccountSwitch) {
                             GlassButton(
-                                title = "切换账号",
+                                title = l10n("切换账号"),
                                 prominent = true,
                                 height = 48.dp,
                                 modifier = Modifier.fillMaxWidth(),
@@ -370,7 +372,7 @@ fun ShareAcceptSheet(
                             )
                         }
                         GlassButton(
-                            title = "关闭",
+                            title = l10n("关闭"),
                             height = 44.dp,
                             font = UIKitFonts.subheadline,
                             modifier = Modifier.fillMaxWidth(),
@@ -384,9 +386,9 @@ fun ShareAcceptSheet(
 
         confirmAccountSwitchToken?.let { switchToken ->
             GlassConfirmDialog(
-                title = "切换账号？",
-                message = "将退出当前账号并前往登录页，以便使用其他账号接受此共享邀请。你的电脑代码和历史对话不会受影响。",
-                confirmLabel = "退出并切换",
+                title = l10n("切换账号？"),
+                message = l10n("将退出当前账号并前往登录页，以便使用其他账号接受此共享邀请。你的电脑代码和历史对话不会受影响。"),
+                confirmLabel = l10n("退出并切换"),
                 destructive = true,
                 onDismiss = { confirmAccountSwitchToken = null },
                 onConfirm = {
@@ -411,11 +413,11 @@ fun PasteShareInviteDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     GlassAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
-        UIKitText("接受设备共享邀请", font = UIKitFonts.headline, color = c.label)
-        UIKitText("粘贴对方发来的设备共享链接，即可核验并加入该设备。", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+        UIKitText(l10n("接受设备共享邀请"), font = UIKitFonts.headline, color = c.label)
+        UIKitText(l10n("粘贴对方发来的设备共享链接，即可核验并加入该设备。"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
         GlassAlertTextField(
             value = rawLink,
-            placeholder = "粘贴共享邀请链接",
+            placeholder = l10n("粘贴共享邀请链接"),
             onValueChange = {
                 rawLink = it
                 error = null
@@ -427,13 +429,13 @@ fun PasteShareInviteDialog(
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             GlassAlertActionButton(
-                title = "取消",
+                title = l10n("取消"),
                 role = AlertButtonRole.Cancel,
                 modifier = Modifier.weight(1f),
                 onClick = onDismiss,
             )
             GlassAlertActionButton(
-                title = "继续",
+                title = l10n("继续"),
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),
                 enabled = rawLink.isNotBlank(),
@@ -442,7 +444,7 @@ fun PasteShareInviteDialog(
                     if (parsed != null) {
                         onParsed(parsed.token, parsed.serverOrigin)
                     } else {
-                        error = "无法识别此链接，请确认已复制完整的共享邀请链接。"
+                        error = l10n("无法识别此链接，请确认已复制完整的共享邀请链接。")
                     }
                 },
             )
@@ -472,18 +474,18 @@ private fun formatSharePlatform(raw: String): String = when (raw.lowercase()) {
 private fun mapShareInviteError(err: Throwable): Pair<String, Boolean> {
     if (err is ControlHttpException) {
         return when (err.errorCode) {
-            "cannot_share_self" -> "不能接受自己发出的设备共享邀请。" to true
-            "invite_email_mismatch" -> "此邀请限定其他邮箱接收，请切换至对应账号后重试。" to true
-            "share_invite_revoked" -> "此邀请链接已被设备所有者撤销。" to false
-            "share_invite_expired" -> "此邀请链接已过期，请向设备所有者重新获取。" to false
-            "share_invite_exhausted" -> "此邀请链接已达到使用上限，请向设备所有者重新获取。" to false
-            "share_invite_not_found" -> "找不到此邀请链接，请检查链接是否完整。" to false
+            "cannot_share_self" -> l10n("不能接受自己发出的设备共享邀请。") to true
+            "invite_email_mismatch" -> l10n("此邀请限定其他邮箱接收，请切换至对应账号后重试。") to true
+            "share_invite_revoked" -> l10n("此邀请链接已被设备所有者撤销。") to false
+            "share_invite_expired" -> l10n("此邀请链接已过期，请向设备所有者重新获取。") to false
+            "share_invite_exhausted" -> l10n("此邀请链接已达到使用上限，请向设备所有者重新获取。") to false
+            "share_invite_not_found" -> l10n("找不到此邀请链接，请检查链接是否完整。") to false
             else -> if (err.isNotFound) {
-                "找不到此邀请链接，请检查链接是否完整或向设备所有者重新获取。" to false
+                l10n("找不到此邀请链接，请检查链接是否完整或向设备所有者重新获取。") to false
             } else {
-                (err.message.ifBlank { "无法使用此邀请链接。" }) to false
+                (err.message.ifBlank { l10n("无法使用此邀请链接。") }) to false
             }
         }
     }
-    return (err.message?.takeIf { it.isNotBlank() } ?: "找不到此邀请链接，请检查链接是否完整。") to false
+    return (err.message?.takeIf { it.isNotBlank() } ?: l10n("找不到此邀请链接，请检查链接是否完整。")) to false
 }

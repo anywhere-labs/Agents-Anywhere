@@ -13,6 +13,8 @@
  */
 package dev.agentsanywhere.v3.core.push
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.aap.AapInteraction
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
@@ -540,7 +542,7 @@ public class NotificationPolicyEngine(
         mutateAndPublish { it.copy(pinnedLiveUpdateKey = if (unpinned) null else key) }
         emitEvent(
             NotificationPolicyEvent.ToastMessage(
-                if (unpinned) "已取消固定实时通知" else "已固定到实时通知",
+                if (unpinned) l10n("已取消固定实时通知") else l10n("已固定到实时通知"),
             ),
         )
         syncLiveUpdateFromMerged()
@@ -765,7 +767,7 @@ public class NotificationPolicyEngine(
                 applyLocalPreferences(previous)
                 persistCurrentPreferences()
                 refreshLiveUpdatesForDeviceChange()
-                emitEvent(NotificationPolicyEvent.ToastMessage("保存通知设置失败，请稍后重试。", "danger"))
+                emitEvent(NotificationPolicyEvent.ToastMessage(l10n("保存通知设置失败，请稍后重试。"), "danger"))
             } finally {
                 if (!boundAccount.isDisposed) {
                     mutateAndPublish { it.copy(prefsSaving = false) }

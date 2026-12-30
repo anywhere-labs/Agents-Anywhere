@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.security
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.services.ClockService
 import dev.agentsanywhere.v3.core.services.nowIso
 import dev.agentsanywhere.v3.core.generated.PairingStartResponse
@@ -229,9 +231,9 @@ class SasPairingCoordinator(
     ) {
         when (initialStatus) {
             "approved" -> return
-            "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, "对方拒绝了本次配对请求")
-            "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "配对已超时，请重新发起")
-            "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, "配对校验失败，请重新发起")
+            "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, l10n("对方拒绝了本次配对请求"))
+            "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, l10n("配对已超时，请重新发起"))
+            "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, l10n("配对校验失败，请重新发起"))
         }
         var consecutiveTransientErrors = 0
         for (attempt in 0 until maxAttempts) {
@@ -247,7 +249,7 @@ class SasPairingCoordinator(
                 if (code == "not_found" || code == "unauthenticated" || code == "permission_denied" || consecutiveTransientErrors >= 5) {
                     throw PairingException(
                         PairingErrorCode.E2E_HANDSHAKE_FAILED,
-                        err.message ?: "查询目标设备配对状态失败",
+                        err.message ?: l10n("查询目标设备配对状态失败"),
                         err,
                     )
                 }
@@ -258,15 +260,15 @@ class SasPairingCoordinator(
             onStatus(statusResp.status)
             when (statusResp.status) {
                 "approved" -> return
-                "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, "对方拒绝了本次配对请求")
-                "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "配对已超时，请重新发起")
-                "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, "配对校验失败，请重新发起")
+                "rejected" -> throw PairingException(PairingErrorCode.PAIRING_REJECTED, l10n("对方拒绝了本次配对请求"))
+                "expired" -> throw PairingException(PairingErrorCode.PAIRING_EXPIRED, l10n("配对已超时，请重新发起"))
+                "invalidated" -> throw PairingException(PairingErrorCode.PAIRING_INVALIDATED, l10n("配对校验失败，请重新发起"))
             }
             if (attempt + 1 < maxAttempts) {
                 delay(pollIntervalMs)
             }
         }
-        throw PairingException(PairingErrorCode.PAIRING_EXPIRED, "等待目标设备确认超时，请重新发起配对")
+        throw PairingException(PairingErrorCode.PAIRING_EXPIRED, l10n("等待目标设备确认超时，请重新发起配对"))
     }
 
     /**

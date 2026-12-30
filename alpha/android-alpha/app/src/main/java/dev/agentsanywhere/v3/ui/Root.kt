@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -113,8 +115,7 @@ fun Root(
 
     LaunchedEffect(config.locales[0]) {
         val tag = config.locales[0].toLanguageTag()
-        app.webPool.main.setLocale(tag)
-        app.webPool.sheetIfCreated?.setLocale(tag)
+        app.webPool.setLocale(tag)
     }
 
     var pendingDriveFolder by remember { mutableStateOf<String?>(null) }
@@ -229,7 +230,7 @@ fun Root(
                         openSidebarOnBack = true,
                         backAllowed = !app.webPool.main.chromeModalOpen,
                         backResetKey = navigation.destination,
-                        onExitBackHint = { navigation.showToast("再按一次返回退出应用", "info") },
+                        onExitBackHint = { navigation.showToast(l10n("再按一次返回退出应用"), "info") },
                         onOpenChange = { navigation.drawerOpen = it },
                         onSplitSidebarOpenChange = { navigation.splitSidebarOpen = it },
                         sidebar = stableSidebar,
@@ -288,7 +289,7 @@ fun Root(
                                             ) {
                                                 UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
                                                 UIKitText(
-                                                    "已切回标准保护，已拦截连接",
+                                                    l10n("已切回标准保护，已拦截连接"),
                                                     font = UIKitFonts.footnote,
                                                     weight = 500,
                                                     color = c.label,
@@ -296,7 +297,7 @@ fun Root(
                                                     modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 UIKitText(
-                                                    "以标准保护重新连接",
+                                                    l10n("以标准保护重新连接"),
                                                     font = UIKitFonts.footnote,
                                                     weight = 600,
                                                     color = c.orange,
@@ -331,21 +332,21 @@ fun Root(
                                                     verticalArrangement = Arrangement.spacedBy(1.dp),
                                                 ) {
                                                     UIKitText(
-                                                        "经由「${entry.relayHostName}」中转连接",
+                                                        l10n("经由「{0}」中转连接", entry.relayHostName),
                                                         font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.label,
                                                         maxLines = 1,
                                                     )
                                                     UIKitText(
-                                                        if (!hostOnline) "中转主机当前离线" else "目标设备当前离线",
+                                                        if (!hostOnline) l10n("中转主机当前离线") else l10n("目标设备当前离线"),
                                                         font = UIKitFonts.caption2,
                                                         color = if (hostOnline) c.secondaryLabel else c.orange,
                                                         maxLines = 1,
                                                     )
                                                 }
                                                 UIKitText(
-                                                    if (entry.viaCloud) "本地直连设置" else "链路详情",
+                                                    if (entry.viaCloud) l10n("本地直连设置") else l10n("链路详情"),
                                                     font = UIKitFonts.caption,
                                                     weight = 600,
                                                     color = c.secondaryLabel,
@@ -395,9 +396,9 @@ fun Root(
                                                 ) {
                                                     UIKitText(
                                                         when (runtime.status) {
-                                                            LanPeerConnectionStatus.CONNECTING -> "本地直连 · 正在连接…"
-                                                            LanPeerConnectionStatus.REVOKED -> "本地直连 · 配对已失效"
-                                                            else -> "本地直连 · 当前离线"
+                                                            LanPeerConnectionStatus.CONNECTING -> l10n("本地直连 · 正在连接…")
+                                                            LanPeerConnectionStatus.REVOKED -> l10n("本地直连 · 配对已失效")
+                                                            else -> l10n("本地直连 · 当前离线")
                                                         },
                                                         font = UIKitFonts.caption,
                                                         weight = 600,
@@ -406,7 +407,7 @@ fun Root(
                                                     )
                                                     if (lastEp != null) {
                                                         UIKitText(
-                                                            "上次连接 $lastEp",
+                                                            l10n("上次连接 {0}", lastEp),
                                                             font = UIKitFonts.caption2,
                                                             color = c.secondaryLabel,
                                                             mono = true,
@@ -416,7 +417,7 @@ fun Root(
                                                 }
                                                 if (runtime.status == LanPeerConnectionStatus.REVOKED) {
                                                     UIKitText(
-                                                        "重新配对",
+                                                        l10n("重新配对"),
                                                         font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.orange,
@@ -427,7 +428,7 @@ fun Root(
                                                     )
                                                 } else if (runtime.status != LanPeerConnectionStatus.CONNECTING) {
                                                     UIKitText(
-                                                        "重试",
+                                                        l10n("重试"),
                                                         font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.label,
@@ -438,7 +439,7 @@ fun Root(
                                                     )
                                                 }
                                                 UIKitText(
-                                                    "断开",
+                                                    l10n("断开"),
                                                     font = UIKitFonts.caption,
                                                     weight = 600,
                                                     color = c.secondaryLabel,
@@ -463,14 +464,14 @@ fun Root(
                                         GlassToolbarGroup { interaction ->
                                             GlassToolbarAction(
                                                 symbol = "Plus",
-                                                label = "新对话",
+                                                label = l10n("新对话"),
                                                 interaction = interaction,
                                                 iconSize = 20.dp,
                                                 enabled = canCreateSession,
                                             ) {
                                                 navigation.openNewConversation(deviceId = dest.deviceId)
                                             }
-                                            GlassToolbarAction("Settings2", "设备设置", interaction, iconSize = 19.dp) {
+                                            GlassToolbarAction("Settings2", l10n("设备设置"), interaction, iconSize = 19.dp) {
                                                 navigation.deviceSettingsRequest = DeviceSettingsRequest(dest.deviceId, null)
                                             }
                                         }
@@ -494,7 +495,7 @@ fun Root(
                                         GlassToolbarGroup { interaction ->
                                             GlassToolbarAction(
                                                 symbol = "FolderPlus",
-                                                label = "新建文件夹",
+                                                label = l10n("新建文件夹"),
                                                 interaction = interaction,
                                                 iconSize = 19.dp,
                                                 enabled = newFolderEnabled,
@@ -503,7 +504,7 @@ fun Root(
                                             }
                                             GlassToolbarAction(
                                                 symbol = "Upload",
-                                                label = "上传",
+                                                label = l10n("上传"),
                                                 interaction = interaction,
                                                 iconSize = 19.dp,
                                                 enabled = uploadEnabled,
@@ -513,11 +514,11 @@ fun Root(
                                                     anchor = uploadAnchor,
                                                     alignEnd = true,
                                                     items = listOf(
-                                                        MenuItem("选择文件", "Folder") {
+                                                        MenuItem(l10n("选择文件"), "Folder") {
                                                             pendingDriveFolder = currentFolder
                                                             filePicker.launch("*/*")
                                                         },
-                                                        MenuItem("从相册选择", "Images") {
+                                                        MenuItem(l10n("从相册选择"), "Images") {
                                                             pendingDriveFolder = currentFolder
                                                             photoPicker.launch(
                                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -577,7 +578,7 @@ private fun RootWorkspaceSheets(app: App) {
         summaryTitle = convSummaryTitle,
         onCopy = { label, value ->
             assembly.bridgeCoordinator.copyToClipboard(value)
-            nav.showToast("已复制$label", "success")
+            nav.showToast(l10n("已复制{0}", label), "success")
         },
         onDismiss = { nav.sessionDetailsOpen = false },
     )
@@ -591,14 +592,14 @@ private fun RootWorkspaceSheets(app: App) {
         onHandoffNewSession = { assembly.conversationActions.handoffContextToNewSession(it) },
         onCopyMarkdown = {
             assembly.bridgeCoordinator.copyToClipboard(it.content)
-            nav.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
+            nav.showToast(l10n("已复制上下文（约 {0} tokens）", it.estimatedTokens), "success")
         },
         onShareFile = { assembly.conversationActions.shareExportArtifact(it, "text/markdown") },
         onDismiss = { nav.exportContextOpen = false },
     )
     nav.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
         NativeRenameDialog(
-            title = "重命名对话",
+            title = l10n("重命名对话"),
             initialValue = curTitle,
             onConfirm = { next ->
                 nav.renameSessionPrompt = null

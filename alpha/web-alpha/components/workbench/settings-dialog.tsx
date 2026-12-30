@@ -274,6 +274,7 @@ export function settingsSectionFrom(raw: string | null | undefined): SettingsSec
 const LOCALE_OPTIONS: readonly { value: Locale; label: string }[] = [
   { value: "zh-CN", label: "简体中文" },
   { value: "en", label: "English" },
+  { value: "pt-BR", label: "Português (Brasil)" },
 ]
 
 /** 展开程度: four levels for how much of a turn's steps starts unfolded. */

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,7 +66,7 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
             is SasPairingUiState.Failed -> current.deviceName
         }
 
-        SheetHeader(title = "端到端加密配对") { assembly.deviceTrust.dismissSasPairing() }
+        SheetHeader(title = l10n("端到端加密配对")) { assembly.deviceTrust.dismissSasPairing() }
 
         Column(
             Modifier
@@ -85,14 +87,14 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     UIKitText(
-                        "与「$deviceName」建立端到端加密",
+                        l10n("与「{0}」建立端到端加密", deviceName),
                         font = UIKitFonts.headline,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
                     UIKitText(
-                        "核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。",
+                        l10n("核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。"),
                         font = UIKitFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -118,7 +120,7 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                         }
                     }
                     GlassButton(
-                        title = "发起配对请求",
+                        title = l10n("发起配对请求"),
                         symbol = "KeyRound",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -134,7 +136,7 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                     ) {
                         UIKitSpinner(20.dp)
                         UIKitText(
-                            "已向「${current.deviceName}」发起配对请求，请在电脑桌面端或终端确认响应…",
+                            l10n("已向「{0}」发起配对请求，请在电脑桌面端或终端确认响应…", current.deviceName),
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
@@ -159,9 +161,9 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                             UIKitSpinner(20.dp)
                             UIKitText(
                                 if (current.remoteStatus == "approved") {
-                                    "双方已确认，正在建立端到端加密连接…"
+                                    l10n("双方已确认，正在建立端到端加密连接…")
                                 } else {
-                                    "你已确认安全码，正在等待「${current.deviceName}」点击确认…"
+                                    l10n("你已确认安全码，正在等待「{0}」点击确认…", current.deviceName)
                                 },
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
@@ -176,9 +178,9 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                         ) {
                             UIKitText(
                                 if (current.remoteStatus == "approved") {
-                                    "目标设备已确认，核对一致后点击下方按钮即可完成连接"
+                                    l10n("目标设备已确认，核对一致后点击下方按钮即可完成连接")
                                 } else {
-                                    "请确认电脑与手机显示的 8 位安全码完全一致"
+                                    l10n("请确认电脑与手机显示的 8 位安全码完全一致")
                                 },
                                 font = UIKitFonts.footnote,
                                 color = if (current.remoteStatus == "approved") c.green else c.secondaryLabel,
@@ -214,7 +216,7 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     UIKitText(
-                                        if (showFingerprint) "收起安全指纹" else "查看安全指纹",
+                                        if (showFingerprint) l10n("收起安全指纹") else l10n("查看安全指纹"),
                                         font = UIKitFonts.caption,
                                         color = c.secondaryLabel,
                                     )
@@ -239,19 +241,19 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 GlassButton(
-                                    title = "安全码一致，允许连接",
+                                    title = l10n("安全码一致，允许连接"),
                                     symbol = "ShieldCheck",
                                     prominent = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = { assembly.deviceTrust.confirmSasCodeMatch() },
                                 )
                                 GlassButton(
-                                    title = "不一致，拒绝",
+                                    title = l10n("不一致，拒绝"),
                                     destructive = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     onClick = {
                                         assembly.deviceTrust.dismissSasPairing()
-                                        navigation.showToast("已拒绝此次配对连接", "info")
+                                        navigation.showToast(l10n("已拒绝此次配对连接"), "info")
                                     },
                                 )
                             }
@@ -270,10 +272,10 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             UIKitSymbol("CircleCheck", size = 20.dp, tint = c.green)
-                            UIKitText("端到端加密连接已建立", font = UIKitFonts.headline, color = c.green)
+                            UIKitText(l10n("端到端加密连接已建立"), font = UIKitFonts.headline, color = c.green)
                         }
                         GlassButton(
-                            title = "进入设备",
+                            title = l10n("进入设备"),
                             symbol = "ArrowRight",
                             prominent = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -299,7 +301,7 @@ fun SasPairingSheet(pairing: SasPairingUiState?) {
                             align = TextAlign.Center,
                         )
                         GlassButton(
-                            title = "重新发起配对",
+                            title = l10n("重新发起配对"),
                             symbol = "RefreshCw",
                             prominent = true,
                             modifier = Modifier.fillMaxWidth(),

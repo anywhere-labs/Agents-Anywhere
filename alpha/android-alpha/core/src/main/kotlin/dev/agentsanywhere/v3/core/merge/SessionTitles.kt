@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.merge
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.composer.ComposerMentions
 
 /**
@@ -21,7 +23,7 @@ object SessionTitles {
         "Untitled session",
         "New session",
         "New conversation",
-        "新对话",
+        l10n("新对话"),
     )
 
     /**

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.push
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -86,22 +88,22 @@ object LiveUpdateNotificationPlanner {
     }
 
     fun phaseStatusLabel(entry: LiveUpdateSessionEntry): String = when (entry.phase) {
-        LiveUpdatePhase.RUNNING -> if (entry.hasTodoProgress) "待办 ${entry.todoDone}/${entry.todoTotal}" else "正在运行"
-        LiveUpdatePhase.WAITING_APPROVAL -> "等待审批"
-        LiveUpdatePhase.WAITING_QUESTION -> "Agent 提问"
-        LiveUpdatePhase.COMPLETED -> "已完成"
-        LiveUpdatePhase.ERROR -> "遇到异常"
+        LiveUpdatePhase.RUNNING -> if (entry.hasTodoProgress) l10n("待办 {0}/{1}", entry.todoDone, entry.todoTotal) else l10n("正在运行")
+        LiveUpdatePhase.WAITING_APPROVAL -> l10n("等待审批")
+        LiveUpdatePhase.WAITING_QUESTION -> l10n("Agent 提问")
+        LiveUpdatePhase.COMPLETED -> l10n("已完成")
+        LiveUpdatePhase.ERROR -> l10n("遇到异常")
     }
 
     fun shortCriticalText(entry: LiveUpdateSessionEntry, totalActiveCount: Int = 1): String = when (entry.phase) {
-        LiveUpdatePhase.WAITING_APPROVAL -> "待审批"
-        LiveUpdatePhase.WAITING_QUESTION -> "有提问"
-        LiveUpdatePhase.ERROR -> "出错"
-        LiveUpdatePhase.COMPLETED -> "已完成"
+        LiveUpdatePhase.WAITING_APPROVAL -> l10n("待审批")
+        LiveUpdatePhase.WAITING_QUESTION -> l10n("有提问")
+        LiveUpdatePhase.ERROR -> l10n("出错")
+        LiveUpdatePhase.COMPLETED -> l10n("已完成")
         LiveUpdatePhase.RUNNING -> when {
             entry.hasTodoProgress -> "${entry.todoDone}/${entry.todoTotal}"
-            totalActiveCount > 1 -> "${totalActiveCount} 任务"
-            else -> "运行中"
+            totalActiveCount > 1 -> l10n("{0} 任务", totalActiveCount)
+            else -> l10n("运行中")
         }
     }
 
@@ -115,15 +117,15 @@ object LiveUpdateNotificationPlanner {
                 LiveUpdatePhase.WAITING_QUESTION -> E2eeNotificationRedaction.genericAlertFor(NotificationEventType.QUESTION)
                 LiveUpdatePhase.ERROR -> E2eeNotificationRedaction.genericAlertFor(NotificationEventType.ERROR)
                 LiveUpdatePhase.COMPLETED -> E2eeNotificationRedaction.genericAlertFor(NotificationEventType.ACTIVITY)
-                LiveUpdatePhase.RUNNING -> "加密设备运行中 · 轻点查看"
+                LiveUpdatePhase.RUNNING -> l10n("加密设备运行中 · 轻点查看")
             }
         }
         entry.detail?.takeIf { it.isNotBlank() }?.let { return it }
         return when (entry.phase) {
-            LiveUpdatePhase.WAITING_APPROVAL -> "Agent 等待你的确认 · 轻点前往审批"
-            LiveUpdatePhase.WAITING_QUESTION -> "Agent 有个问题 · 轻点查看并回复"
-            LiveUpdatePhase.ERROR -> "执行出错 · 轻点查看详情"
-            LiveUpdatePhase.COMPLETED -> if (entry.todoTotal > 0) "全部 ${entry.todoTotal} 项步骤已完成 · 轻点查看回复" else "回复已完成 · 轻点查看结果"
+            LiveUpdatePhase.WAITING_APPROVAL -> l10n("Agent 等待你的确认 · 轻点前往审批")
+            LiveUpdatePhase.WAITING_QUESTION -> l10n("Agent 有个问题 · 轻点查看并回复")
+            LiveUpdatePhase.ERROR -> l10n("执行出错 · 轻点查看详情")
+            LiveUpdatePhase.COMPLETED -> if (entry.todoTotal > 0) l10n("全部 {0} 项步骤已完成 · 轻点查看回复", entry.todoTotal) else l10n("回复已完成 · 轻点查看结果")
             LiveUpdatePhase.RUNNING -> null
         }
     }
@@ -211,10 +213,10 @@ object LiveUpdateNotificationPlanner {
         val summaryEventType = focus?.eventType ?: (state.primary?.phase?.wire ?: "running")
         val summaryTitle = when {
             focus != null -> {
-                val label = if (focus.eventType == "approval") "等待审批" else "Agent 提问"
+                val label = if (focus.eventType == "approval") l10n("等待审批") else l10n("Agent 提问")
                 if (focus.encrypted) "$label · ${LiveUpdatePrivacy.ENCRYPTED_LIVE_ACTIVITY_TITLE}" else "$label · ${focus.title}"
             }
-            else -> "${state.totalActiveCount} 个对话进行中"
+            else -> l10n("{0} 个对话进行中", state.totalActiveCount)
         }
         val overflowLine = state.overflowLineZh()
         val summaryLines = buildList {
@@ -223,9 +225,9 @@ object LiveUpdateNotificationPlanner {
         }
         val waitingCount = state.trackedSessions.count { it.phase.isAttentionNeeded }
         val summarySubText = when {
-            waitingCount > 0 -> "$waitingCount 项待处理 · 共 ${state.totalActiveCount} 个对话"
+            waitingCount > 0 -> l10n("{0} 项待处理 · 共 {1} 个对话", waitingCount, state.totalActiveCount)
             overflowLine != null -> overflowLine
-            else -> "${state.totalActiveCount} 个对话运行中"
+            else -> l10n("{0} 个对话运行中", state.totalActiveCount)
         }
 
         return LiveUpdateNotificationPlan(
@@ -278,10 +280,10 @@ class LiveUpdateManager(private val context: Context) {
         NotificationChannels.ensureCreated(context)
         val channel = NotificationChannel(
             CHANNEL_LIVE_UPDATES,
-            "实时任务动态",
+            l10n("实时任务动态"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Agent 正在运行、等待审批或提问时的低打扰实时状态通知"
+            description = l10n("Agent 正在运行、等待审批或提问时的低打扰实时状态通知")
             setShowBadge(false)
         }
         mgr.createNotificationChannel(channel)
@@ -478,12 +480,12 @@ class LiveUpdateManager(private val context: Context) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            val safeDeviceName = LiveUpdatePrivacy.truncate(deviceName.trim().ifEmpty { "工作设备" }, 40)
+            val safeDeviceName = LiveUpdatePrivacy.truncate(deviceName.trim().ifEmpty { l10n("工作设备") }, 40)
             val statusLabel = when (kind) {
-                LocalSessionNotificationKind.APPROVAL -> "等待审批"
-                LocalSessionNotificationKind.QUESTION -> "Agent 提问"
-                LocalSessionNotificationKind.COMPLETE -> "已完成"
-                LocalSessionNotificationKind.ERROR -> "遇到异常"
+                LocalSessionNotificationKind.APPROVAL -> l10n("等待审批")
+                LocalSessionNotificationKind.QUESTION -> l10n("Agent 提问")
+                LocalSessionNotificationKind.COMPLETE -> l10n("已完成")
+                LocalSessionNotificationKind.ERROR -> l10n("遇到异常")
             }
 
             val title: String
@@ -494,7 +496,7 @@ class LiveUpdateManager(private val context: Context) {
                 body = E2eeNotificationRedaction.genericAlertFor(eventType)
                 subText = "$safeDeviceName · $statusLabel"
             } else {
-                val cleanTitle = rawTitle?.trim().orEmpty().ifEmpty { "对话通知" }
+                val cleanTitle = rawTitle?.trim().orEmpty().ifEmpty { l10n("对话通知") }
                 val cleanInteraction = interactionTitle?.trim().orEmpty()
                 title = if (cleanInteraction.isNotEmpty() && (kind == LocalSessionNotificationKind.APPROVAL || kind == LocalSessionNotificationKind.QUESTION)) {
                     LiveUpdatePrivacy.truncate("$cleanTitle · $cleanInteraction", LiveUpdatePrivacy.MAX_TITLE_LENGTH)
@@ -503,10 +505,10 @@ class LiveUpdateManager(private val context: Context) {
                 }
                 body = rawBody?.trim()?.takeIf { it.isNotEmpty() }?.let { LiveUpdatePrivacy.truncate(it, LiveUpdatePrivacy.MAX_DETAIL_LENGTH) }
                     ?: when (kind) {
-                        LocalSessionNotificationKind.APPROVAL -> "Agent 等待你的确认 · 轻点前往审批"
-                        LocalSessionNotificationKind.QUESTION -> "Agent 有个问题 · 轻点查看并回复"
-                        LocalSessionNotificationKind.COMPLETE -> "回复已完成 · 轻点查看结果"
-                        LocalSessionNotificationKind.ERROR -> "执行出错 · 轻点查看详情"
+                        LocalSessionNotificationKind.APPROVAL -> l10n("Agent 等待你的确认 · 轻点前往审批")
+                        LocalSessionNotificationKind.QUESTION -> l10n("Agent 有个问题 · 轻点查看并回复")
+                        LocalSessionNotificationKind.COMPLETE -> l10n("回复已完成 · 轻点查看结果")
+                        LocalSessionNotificationKind.ERROR -> l10n("执行出错 · 轻点查看详情")
                     }
                 subText = "$safeDeviceName · $statusLabel"
             }
@@ -584,8 +586,8 @@ class LiveUpdateManager(private val context: Context) {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = if (hasActiveTerminal) "远程终端保持连接中" else "任务连接保持中"
-        val body = if (hasActiveTerminal) "切回应用可继续终端操作，关闭终端后自动停止" else "任务空闲 1 分钟后将自动暂停后台连接"
+        val title = if (hasActiveTerminal) l10n("远程终端保持连接中") else l10n("任务连接保持中")
+        val body = if (hasActiveTerminal) l10n("切回应用可继续终端操作，关闭终端后自动停止") else l10n("任务空闲 1 分钟后将自动暂停后台连接")
         return NotificationCompat.Builder(context, CHANNEL_LIVE_UPDATES)
             .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
             .setContentTitle(title)

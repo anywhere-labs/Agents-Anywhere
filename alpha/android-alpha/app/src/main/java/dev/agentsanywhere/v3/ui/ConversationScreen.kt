@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -537,7 +539,7 @@ fun ConversationScreen(
     val device = workspace.devices.firstOrNull { it.id == deviceId }
     val session = conversation.activeSession
     val summary = workspace.mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
-    val title = SessionTitles.conversationTitle(session?.title, summary?.title)?.takeIf { it.isNotBlank() } ?: "对话"
+    val title = SessionTitles.conversationTitle(session?.title, summary?.title)?.takeIf { it.isNotBlank() } ?: l10n("对话")
     val agentId = session?.agent?.id?.takeIf { it.isNotBlank() } ?: summary?.agent?.takeIf { it.isNotBlank() }
     val resolvedAgentName = session?.agent?.title?.takeIf { it.isNotBlank() }
         ?: agentId?.let { agentDisplayName(it, null) }
@@ -583,12 +585,12 @@ fun ConversationScreen(
         isSessionReadOnly = isSessionReadOnly,
     )
     val composerDisabledPlaceholder = when {
-        isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
-        isDeviceDowngraded -> "请确认更新信任后再连接"
-        isUnpairedEncrypted -> "请先完成设备配对"
-        isOffline -> "设备离线"
-        isSessionReadOnly -> "当前对话只读"
-        else -> "设备离线"
+        isDeviceNormalDowngraded -> l10n("设备已切回标准保护，请先更新信任")
+        isDeviceDowngraded -> l10n("请确认更新信任后再连接")
+        isUnpairedEncrypted -> l10n("请先完成设备配对")
+        isOffline -> l10n("设备离线")
+        isSessionReadOnly -> l10n("当前对话只读")
+        else -> l10n("设备离线")
     }
     val composerPlaceholderCandidates = remember(resolvedAgentName) {
         ComposerPlaceholderPolicy.readyCandidates(resolvedAgentName)
@@ -630,7 +632,7 @@ fun ConversationScreen(
                         ) {
                             GlassCircleButton(
                                 symbol = "TextAlignStart",
-                                label = if (isSplitLayout) "切换侧栏" else "打开侧栏",
+                                label = if (isSplitLayout) l10n("切换侧栏") else l10n("打开侧栏"),
                                 onClick = onOpenDrawer,
                             )
                             // 1:1 desktop `conversation-header.tsx` (L175-201) + iOS `PageLeadingTitleView`:
@@ -672,9 +674,9 @@ fun ConversationScreen(
                                             isOffline -> UIKitSymbol("WifiOff", size = 11.dp, tint = c.controlSecondaryLabel)
                                         }
                                         val statusText = when {
-                                            isOffline -> "设备离线"
-                                            blockingInteraction != null -> "等待回应"
-                                            isRunning -> "正在处理任务"
+                                            isOffline -> l10n("设备离线")
+                                            blockingInteraction != null -> l10n("等待回应")
+                                            isRunning -> l10n("正在处理任务")
                                             else -> null
                                         }
                                         val sub = listOfNotNull(agentLabel, assembly.deviceTopology.resolveDeviceName(deviceId), statusText).joinToString(" · ")
@@ -686,7 +688,7 @@ fun ConversationScreen(
                             GlassToolbarGroup { interaction ->
                                 GlassToolbarAction(
                                     symbol = "PanelBottom",
-                                    label = "工作区面板",
+                                    label = l10n("工作区面板"),
                                     interaction = interaction,
                                     iconSize = 19.dp,
                                     onClick = {
@@ -696,7 +698,7 @@ fun ConversationScreen(
                                 )
                                 GlassToolbarAction(
                                     symbol = "Ellipsis",
-                                    label = "对话菜单",
+                                    label = l10n("对话菜单"),
                                     interaction = interaction,
                                     iconSize = 20.dp,
                                     modifier = Modifier.onGloballyPositioned { moreBtnAnchor = it.boundsInRoot() },
@@ -706,53 +708,53 @@ fun ConversationScreen(
                                             anchor = moreBtnAnchor,
                                             alignEnd = true,
                                             items = listOf(
-                                                MenuItem("重命名", "Pencil", enabled = canRename) {
+                                                MenuItem(l10n("重命名"), "Pencil", enabled = canRename) {
                                                     navigation.openRenameConversationPrompt(deviceId, sessionId, title)
                                                 },
-                                                MenuItem(if (isPinned) "取消置顶" else "置顶", if (isPinned) "PinOff" else "Pin") {
+                                                MenuItem(if (isPinned) l10n("取消置顶") else l10n("置顶"), if (isPinned) "PinOff" else "Pin") {
                                                     assembly.sidebarProjection.togglePinSession(deviceId, sessionId, !isPinned)
                                                 },
                                                 MenuItem(
-                                                    if (isLivePinned) "取消固定实时通知" else "固定到实时通知",
+                                                    if (isLivePinned) l10n("取消固定实时通知") else l10n("固定到实时通知"),
                                                     if (isLivePinned) "BellOff" else "Bell",
                                                 ) {
                                                     settings.togglePinLiveUpdate(deviceId, sessionId)
                                                 },
-                                                MenuItem("分叉", "GitFork", enabled = canFork) {
+                                                MenuItem(l10n("分叉"), "GitFork", enabled = canFork) {
                                                     assembly.conversationActions.forkActiveSession()
                                                 },
                                                 MenuItem(
-                                                    if (canCompact) "压缩上下文" else "此 Agent 不支持压缩上下文",
+                                                    if (canCompact) l10n("压缩上下文") else l10n("此 Agent 不支持压缩上下文"),
                                                     "Shrink",
                                                     enabled = canCompact,
                                                 ) {
                                                     assembly.conversationActions.compactActiveContext()
                                                 },
                                                 MenuItem(
-                                                    if (isRunning) "停止会话后可重载" else "重载",
+                                                    if (isRunning) l10n("停止会话后可重载") else l10n("重载"),
                                                     "RefreshCw",
                                                     enabled = canReload,
                                                 ) {
                                                     assembly.conversationActions.reloadActiveSession()
                                                 },
-                                                MenuItem("详情", "Info", divider = true) {
+                                                MenuItem(l10n("详情"), "Info", divider = true) {
                                                     navigation.sessionDetailsOpen = true
                                                 },
-                                                MenuItem("复制对话 ID", "Copy") {
+                                                MenuItem(l10n("复制对话 ID"), "Copy") {
                                                     assembly.bridgeCoordinator.copyToClipboard(sessionId)
-                                                    navigation.showToast("已复制对话 ID", "success")
+                                                    navigation.showToast(l10n("已复制对话 ID"), "success")
                                                 },
-                                                MenuItem("导出上下文", "FileOutput") {
+                                                MenuItem(l10n("导出上下文"), "FileOutput") {
                                                     navigation.exportContextOpen = true
                                                 },
-                                                MenuItem("导出已加载的消息 (JSON)", "Download") {
+                                                MenuItem(l10n("导出已加载的消息 (JSON)"), "Download") {
                                                     assembly.conversationActions.exportLoadedMessagesJson()
                                                 },
-                                                MenuItem("打开设备", "Laptop") {
+                                                MenuItem(l10n("打开设备"), "Laptop") {
                                                     navigation.openDevice(deviceId)
                                                 },
                                                 MenuItem(
-                                                    if (isHidden) "恢复显示" else "隐藏对话",
+                                                    if (isHidden) l10n("恢复显示") else l10n("隐藏对话"),
                                                     if (isHidden) "Eye" else "EyeOff",
                                                     divider = true,
                                                     enabled = canHide,
@@ -822,7 +824,7 @@ fun ConversationScreen(
                                 ) {
                                     UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
                                     UIKitText(
-                                        "已切回标准保护，已拦截连接",
+                                        l10n("已切回标准保护，已拦截连接"),
                                         font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
@@ -830,7 +832,7 @@ fun ConversationScreen(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     UIKitText(
-                                        "以标准保护重新连接",
+                                        l10n("以标准保护重新连接"),
                                         font = UIKitFonts.footnote,
                                         weight = 600,
                                         color = c.orange,
@@ -905,7 +907,7 @@ fun ConversationScreen(
                                         },
                                     ) {
                                         UIKitText(
-                                            "重试",
+                                            l10n("重试"),
                                             font = UIKitFonts.footnote,
                                             weight = 600,
                                             color = c.controlSecondaryLabel,
@@ -922,7 +924,7 @@ fun ConversationScreen(
                                 ) {
                                     UIKitSymbol("WifiOff", size = 15.dp, tint = c.controlSecondaryLabel)
                                     UIKitText(
-                                        "设备离线，正在显示缓存的对话，只能查看。",
+                                        l10n("设备离线，正在显示缓存的对话，只能查看。"),
                                         font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
@@ -991,7 +993,7 @@ fun ConversationScreen(
                             onCancel = { assembly.conversationActions.cancelQueued(it.id) },
                             onCopy = {
                                 assembly.bridgeCoordinator.copyToClipboard(it)
-                                navigation.showToast("已复制")
+                                navigation.showToast(l10n("已复制"))
                             },
                             onOpenMenu = { navigation.activeMenu = it },
                         )
@@ -1010,7 +1012,7 @@ fun ConversationScreen(
                             onOpenSlot = { slotId -> navigation.openPanelSheet(tab = "subagent", slotId = slotId) },
                             onCopy = {
                                 assembly.bridgeCoordinator.copyToClipboard(it)
-                                navigation.showToast("已复制命令")
+                                navigation.showToast(l10n("已复制命令"))
                             },
                         )
                     }
@@ -1038,7 +1040,7 @@ fun ConversationScreen(
                                 onOpenSlot = { slotId -> navigation.openPanelSheet(tab = "subagent", slotId = slotId) },
                                 onCopy = {
                                     assembly.bridgeCoordinator.copyToClipboard(it)
-                                    navigation.showToast("已复制命令")
+                                    navigation.showToast(l10n("已复制命令"))
                                 },
                             )
                         } else if (session?.isProviderUnavailable == true && session.providerLock != null) {
@@ -1252,11 +1254,11 @@ fun ConversationPanelSheet(
                     .claimTouches(),
             ) {
                 GlassToolbarGroup { interaction ->
-                    GlassToolbarAction("Plus", "新建标签页", interaction) {
+                    GlassToolbarAction("Plus", l10n("新建标签页"), interaction) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         sheetBridge?.triggerAction("panel.new_tab")
                     }
-                    GlassToolbarAction("xmark", "关闭面板", interaction) {
+                    GlassToolbarAction("xmark", l10n("关闭面板"), interaction) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         notifyDismissing?.invoke()
                         assembly.bridgeCoordinator.closePanelSheet()

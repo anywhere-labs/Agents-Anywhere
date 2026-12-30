@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.topology
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import dev.agentsanywhere.v3.AppShellAssembly
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
@@ -129,7 +131,7 @@ internal class LanUiActions(
         hello: LanHelloPayload,
         activateImmediately: Boolean = false,
     ): String? {
-        if (assembly.workspace.isSignedInCloud) return "当前已登录云端账号"
+        if (assembly.workspace.isSignedInCloud) return l10n("当前已登录云端账号")
         val existingOtherHosts = assembly.kernel.lanStore.all().any { it.peerDeviceId != record.peerDeviceId }
         if (existingOtherHosts) {
             assembly.kernel.workspaceSyncEngine.cancelAllDeviceWatchers()
@@ -149,7 +151,7 @@ internal class LanUiActions(
                 assembly.kernel.accountLifecycle.enterLanMode()
             }
             closeAddLanDeviceSheet()
-            assembly.navigation.showToast("已连接「${record.name}」", "success")
+            assembly.navigation.showToast(l10n("已连接「{0}」", record.name), "success")
             assembly.kernel.lanTopology.connectDirectPeer(record.peerDeviceId, forceRefresh = true)
             assembly.navigation.openDevice(record.peerDeviceId)
             return null
@@ -177,7 +179,7 @@ internal class LanUiActions(
         val removed = assembly.kernel.lanStore.get(deviceId) ?: return
         if (!assembly.workspace.isSignedInCloud && assembly.workspace.lanOnlyMode) {
             disconnectLanAndReturnToSignIn()
-            assembly.navigation.showToast("已断开「${removed.name}」的连接")
+            assembly.navigation.showToast(l10n("已断开「{0}」的连接", removed.name))
             return
         }
         val res = assembly.kernel.lanTopology.removeDirectPeer(deviceId)
@@ -185,7 +187,7 @@ internal class LanUiActions(
             assembly.deviceTopology.cleanupRemovedDevice(id)
         }
         assembly.bridgeCoordinator.pushDevicesToActiveWebViews()
-        assembly.navigation.showToast("已移除内网设备「${removed.name}」")
+        assembly.navigation.showToast(l10n("已移除内网设备「{0}」", removed.name))
     }
 
     fun handleDirectLanEvent(event: LanDirectConnectEvent) {
@@ -206,7 +208,7 @@ internal class LanUiActions(
                 assembly.kernel.workspaceSyncEngine.syncDeviceWatchers(forceRebuild = false)
                 if (event.revoked) {
                     val name = assembly.deviceTopology.resolveDeviceName(event.peerDeviceId)
-                    assembly.navigation.showToast("「$name」已移除本机内网配对权限，请重新配对。", "warning")
+                    assembly.navigation.showToast(l10n("「{0}」已移除本机内网配对权限，请重新配对。", name), "warning")
                 }
             }
         }

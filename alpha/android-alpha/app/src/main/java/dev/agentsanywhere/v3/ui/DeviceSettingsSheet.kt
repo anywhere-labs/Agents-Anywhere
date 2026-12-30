@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -185,7 +187,7 @@ fun DeviceSettingsSheet(
             val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
             val isLan = lanMeta != null
             val isShared = !isLan && assembly.deviceTopology.isSharedDevice(device)
-            val ownerName = device?.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "共享设备"
+            val ownerName = device?.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: l10n("共享设备")
             val isEncrypted = device?.modeHint == "encrypted"
             val isPaired = assembly.deviceTopology.isDevicePaired(pageDeviceId)
             val isNormalDowngraded = device != null && assembly.deviceTopology.isDeviceNormalDowngraded(device)
@@ -206,10 +208,10 @@ fun DeviceSettingsSheet(
             val hiddenCount = hiddenItems.hiddenProjects.size + hiddenItems.hiddenSessions.size
 
             if (section == null) {
-                SheetLargeTitleHeader(title = "设备设置", showCloseButton = false)
+                SheetLargeTitleHeader(title = l10n("设备设置"), showCloseButton = false)
             } else {
                 val sectionTitle = if (section == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) {
-                    "中转链路"
+                    l10n("中转链路")
                 } else {
                     section.title
                 }
@@ -257,7 +259,7 @@ fun DeviceSettingsSheet(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    UIKitText("经由「${lanMeta.entry.relayHostName}」中转连接", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(l10n("经由「{0}」中转连接", lanMeta.entry.relayHostName), font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (lanMeta is LanDeviceMeta.Direct) {
                                 Box(
@@ -266,7 +268,7 @@ fun DeviceSettingsSheet(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    UIKitText("本地直连 · 端到端加密", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(l10n("本地直连 · 端到端加密"), font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (isShared) {
                                 Box(
@@ -275,7 +277,7 @@ fun DeviceSettingsSheet(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    UIKitText("由 $ownerName 共享", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(l10n("由 {0} 共享", ownerName), font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (isNormalDowngraded) {
                                 UIKitSymbol("ShieldAlert", size = 14.dp, tint = c.orange)
@@ -309,7 +311,7 @@ fun DeviceSettingsSheet(
                                     sec == DeviceSettingsSection.LAN_CONNECTION && isCloudRelayed -> "Waypoints"
                                     else -> sec.symbol
                                 }
-                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) "中转链路" else sec.title
+                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) l10n("中转链路") else sec.title
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -354,7 +356,7 @@ fun DeviceSettingsSheet(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     UIKitSymbol("Unlink", size = 18.dp, tint = c.red)
-                                    UIKitText("取消本机配对", font = UIKitFonts.body, color = c.red, modifier = Modifier.weight(1f))
+                                    UIKitText(l10n("取消本机配对"), font = UIKitFonts.body, color = c.red, modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -380,7 +382,7 @@ fun DeviceSettingsSheet(
                                     ) {
                                         UIKitSymbol("LogOut", size = 18.dp, tint = c.red)
                                         UIKitText(
-                                            if (signingOutDevice) "正在登出…" else "在此设备上登出",
+                                            if (signingOutDevice) l10n("正在登出…") else l10n("在此设备上登出"),
                                             font = UIKitFonts.body,
                                             color = c.red,
                                             modifier = Modifier.weight(1f),
@@ -388,7 +390,7 @@ fun DeviceSettingsSheet(
                                     }
                                 }
                                 UIKitText(
-                                    "将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。",
+                                    l10n("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。"),
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -535,10 +537,10 @@ fun DeviceSettingsSheet(
 
         if (confirmsSignOutDevice && rootCanSignOutDevice) {
             GlassConfirmDialog(
-                title = "在「$rootDeviceName」上登出？",
-                message = "将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。你的本地项目与历史对话不会受影响。",
-                confirmLabel = "登出",
-                cancelLabel = "取消",
+                title = l10n("在「{0}」上登出？", rootDeviceName),
+                message = l10n("将在此设备上登出账号、清除本地云端凭据，设备将回到离线模式。你的本地项目与历史对话不会受影响。"),
+                confirmLabel = l10n("登出"),
+                cancelLabel = l10n("取消"),
                 destructive = true,
                 busy = signingOutDevice,
                 onDismiss = { if (!signingOutDevice) confirmsSignOutDevice = false },
@@ -551,7 +553,7 @@ fun DeviceSettingsSheet(
                             assembly.deviceTrust.deleteDevice(targetDeviceId)
                             confirmsSignOutDevice = false
                         } catch (err: Throwable) {
-                            navigation.showToast(err.message ?: "登出设备失败，请稍后重试", "danger")
+                            navigation.showToast(err.message ?: l10n("登出设备失败，请稍后重试"), "danger")
                         } finally {
                             signingOutDevice = false
                         }
@@ -613,9 +615,9 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
         ) {
             UIKitSymbol("ShieldAlert", size = 17.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                UIKitText("保护级别已切换为标准保护", font = UIKitFonts.subheadline, weight = 600, color = c.label)
+                UIKitText(l10n("保护级别已切换为标准保护"), font = UIKitFonts.subheadline, weight = 600, color = c.label)
                 UIKitText(
-                    "此设备已关闭端到端加密，但本机仍要求加密连接。如确认是你本人的操作，可更新信任后重新连接。",
+                    l10n("此设备已关闭端到端加密，但本机仍要求加密连接。如确认是你本人的操作，可更新信任后重新连接。"),
                     font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                 )
@@ -632,7 +634,7 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-            UIKitText("以标准保护重新连接", font = UIKitFonts.subheadline, weight = 600, color = c.orange)
+            UIKitText(l10n("以标准保护重新连接"), font = UIKitFonts.subheadline, weight = 600, color = c.orange)
         }
     }
 }
@@ -672,16 +674,16 @@ private fun CollaboratorGeneralSection(
                 .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
-            GroupedValueRow("设备名称", deviceName)
+            GroupedValueRow(l10n("设备名称"), deviceName)
             UIKitHairline(indent = 18.dp)
-            GroupedValueRow("共享来源", "由 $ownerName 共享")
+            GroupedValueRow(l10n("共享来源"), l10n("由 {0} 共享", ownerName))
             UIKitHairline(indent = 18.dp)
-            GroupedValueRow("在线状态", if (device?.presence == "online") "在线" else "离线")
+            GroupedValueRow(l10n("在线状态"), if (device?.presence == "online") l10n("在线") else l10n("离线"))
             UIKitHairline(indent = 18.dp)
-            GroupedValueRow("保护模式", if (device?.modeHint == "encrypted") "端到端加密" else "标准保护")
+            GroupedValueRow(l10n("保护模式"), if (device?.modeHint == "encrypted") l10n("端到端加密") else l10n("标准保护"))
             device?.platform?.takeIf { it.isNotBlank() }?.let { plat ->
                 UIKitHairline(indent = 18.dp)
-                GroupedValueRow("系统平台", formatDevicePlatform(plat))
+                GroupedValueRow(l10n("系统平台"), formatDevicePlatform(plat))
             }
         }
 
@@ -691,10 +693,10 @@ private fun CollaboratorGeneralSection(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                UIKitText("本机设备标识色", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.weight(1f))
+                UIKitText(l10n("本机设备标识色"), font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.weight(1f))
                 if (localOverride != null) {
                     UIKitText(
-                        "恢复默认",
+                        l10n("恢复默认"),
                         font = UIKitFonts.footnote,
                         weight = 500,
                         color = c.label,
@@ -743,7 +745,7 @@ private fun CollaboratorGeneralSection(
                     }
                 }
                 UIKitText(
-                    "仅在本机生效，不会修改设备所有者的标识色设置。",
+                    l10n("仅在本机生效，不会修改设备所有者的标识色设置。"),
                     font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                 )
@@ -752,7 +754,7 @@ private fun CollaboratorGeneralSection(
 
         // Leave Share destructive card
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            UIKitText("退出共享", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            UIKitText(l10n("退出共享"), font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -762,7 +764,7 @@ private fun CollaboratorGeneralSection(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 UIKitText(
-                    "退出后将从设备列表中移除这台电脑，本端保存的加密配对记录也会一并清除；如需再次访问需要对方重新邀请。",
+                    l10n("退出后将从设备列表中移除这台电脑，本端保存的加密配对记录也会一并清除；如需再次访问需要对方重新邀请。"),
                     font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                 )
@@ -781,7 +783,7 @@ private fun CollaboratorGeneralSection(
                     } else {
                         UIKitSymbol("LogOut", size = 16.dp, tint = c.red)
                     }
-                    UIKitText("退出共享", font = UIKitFonts.subheadline, weight = 600, color = c.red)
+                    UIKitText(l10n("退出共享"), font = UIKitFonts.subheadline, weight = 600, color = c.red)
                 }
             }
         }
@@ -791,10 +793,10 @@ private fun CollaboratorGeneralSection(
 
     if (leaveConfirmOpen) {
         GlassConfirmDialog(
-            title = "退出「$deviceName」的共享？",
-            message = "退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。不会影响电脑上的本地代码和历史对话。",
-            confirmLabel = "退出共享",
-            cancelLabel = "取消",
+            title = l10n("退出「{0}」的共享？", deviceName),
+            message = l10n("退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。不会影响电脑上的本地代码和历史对话。"),
+            confirmLabel = l10n("退出共享"),
+            cancelLabel = l10n("取消"),
             destructive = true,
             busy = leaving,
             onDismiss = { if (!leaving) leaveConfirmOpen = false },
@@ -806,7 +808,7 @@ private fun CollaboratorGeneralSection(
                         assembly.deviceTrust.leaveSharedDevice(deviceId)
                         leaveConfirmOpen = false
                     } catch (err: Throwable) {
-                        navigation.showToast(err.message ?: "退出共享失败", "danger")
+                        navigation.showToast(err.message ?: l10n("退出共享失败"), "danger")
                     } finally {
                         leaving = false
                     }
@@ -872,9 +874,9 @@ private fun CollaboratorEncryptionSection(
                 )
                 UIKitText(
                     when {
-                        isNormalDowngraded -> "已切回标准保护（本机拦截中）"
-                        isPaired -> "已完成端到端加密配对"
-                        else -> "尚未与这台加密设备配对"
+                        isNormalDowngraded -> l10n("已切回标准保护（本机拦截中）")
+                        isPaired -> l10n("已完成端到端加密配对")
+                        else -> l10n("尚未与这台加密设备配对")
                     },
                     font = UIKitFonts.headline,
                     color = c.label,
@@ -882,9 +884,9 @@ private fun CollaboratorEncryptionSection(
             }
             UIKitText(
                 if (isPaired) {
-                    "此手机已记住这台电脑的加密身份。退出共享或对方移除你的权限时，信任记录会自动清除。"
+                    l10n("此手机已记住这台电脑的加密身份。退出共享或对方移除你的权限时，信任记录会自动清除。")
                 } else {
-                    "这台共享设备已开启端到端加密。点击下方按钮发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
+                    l10n("这台共享设备已开启端到端加密。点击下方按钮发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。")
                 },
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
@@ -893,11 +895,11 @@ private fun CollaboratorEncryptionSection(
                 val fp = remember(trust.devicePub) {
                     runCatching { SasCrypto.formatKeyFingerprint(trust.devicePub) }.getOrDefault(trust.devicePub)
                 }
-                UIKitText("安全指纹：$fp", font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
+                UIKitText(l10n("安全指纹：{0}", fp), font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
             }
             if (!isPaired && isEncrypted && deviceOnline) {
                 GlassButton(
-                    title = "核对 8 位安全码并连接",
+                    title = l10n("核对 8 位安全码并连接"),
                     symbol = "ShieldCheck",
                     prominent = true,
                     height = 44.dp,
@@ -911,7 +913,7 @@ private fun CollaboratorEncryptionSection(
             }
             if (isPaired) {
                 GlassButton(
-                    title = "解除本机信任并取消配对",
+                    title = l10n("解除本机信任并取消配对"),
                     symbol = "Unlink",
                     destructive = true,
                     height = 44.dp,
@@ -962,7 +964,7 @@ private fun OwnerSharingSection(
 
     fun formatShareError(err: Throwable, fallback: String): String =
         if (err is ControlHttpException && err.isNotFound) {
-            "当前服务器暂不支持设备共享功能。"
+            l10n("当前服务器暂不支持设备共享功能。")
         } else {
             err.message?.takeIf { it.isNotBlank() } ?: fallback
         }
@@ -987,7 +989,7 @@ private fun OwnerSharingSection(
                 if (err is CancellationException) throw err
                 if (!silent) {
                     surfaceState.awaitActive()
-                    errorMsg = formatShareError(err, "无法加载共享成员列表。")
+                    errorMsg = formatShareError(err, l10n("无法加载共享成员列表。"))
                 }
             } finally {
                 if (!silent) {
@@ -1031,7 +1033,7 @@ private fun OwnerSharingSection(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         UIKitText(
-            "开启后可生成邀请链接，让他人协作使用这台电脑上的对话、文件与终端。协作者无法修改设备设置、查看日志或管理 Agent。",
+            l10n("开启后可生成邀请链接，让他人协作使用这台电脑上的对话、文件与终端。协作者无法修改设备设置、查看日志或管理 Agent。"),
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -1040,7 +1042,7 @@ private fun OwnerSharingSection(
         if (isEncrypted) {
             HiddenNoticeCard(
                 symbol = "Lock",
-                text = "这台电脑已开启端到端加密：对方接受邀请后，还需要在本机核对 8 位安全码并由你批准才能接入。",
+                text = l10n("这台电脑已开启端到端加密：对方接受邀请后，还需要在本机核对 8 位安全码并由你批准才能接入。"),
             )
         }
 
@@ -1067,7 +1069,7 @@ private fun OwnerSharingSection(
                             .pressable(Press.Dim) { reload() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
-                        UIKitText("重试", font = UIKitFonts.footnote, weight = 500, color = c.label)
+                        UIKitText(l10n("重试"), font = UIKitFonts.footnote, weight = 500, color = c.label)
                     }
                 }
             } else {
@@ -1079,10 +1081,10 @@ private fun OwnerSharingSection(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        UIKitText("允许分享这台电脑", font = UIKitFonts.body, weight = 500, color = c.label)
+                        UIKitText(l10n("允许分享这台电脑"), font = UIKitFonts.body, weight = 500, color = c.label)
                         if (sharingOn) {
                             UIKitText(
-                                "关闭后将断开并移除全部协作者与有效邀请链接。",
+                                l10n("关闭后将断开并移除全部协作者与有效邀请链接。"),
                                 font = UIKitFonts.caption,
                                 color = c.secondaryLabel,
                             )
@@ -1125,14 +1127,14 @@ private fun OwnerSharingSection(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             UIKitText(
-                                "生成分享链接",
+                                l10n("生成分享链接"),
                                 font = UIKitFonts.body,
                                 weight = 500,
                                 color = c.label,
                                 modifier = Modifier.weight(1f),
                             )
                             GlassButton(
-                                title = "生成分享链接",
+                                title = l10n("生成分享链接"),
                                 symbol = "Link",
                                 prominent = true,
                                 height = 36.dp,
@@ -1145,7 +1147,7 @@ private fun OwnerSharingSection(
                             )
                         }
                         UIKitText(
-                            "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
+                            l10n("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。"),
                             font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                         )
@@ -1158,7 +1160,7 @@ private fun OwnerSharingSection(
         if (sharingOn) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 UIKitText(
-                    if (shares.isNotEmpty()) "协作者 (${shares.size})" else "协作者",
+                    if (shares.isNotEmpty()) l10n("协作者 ({0})", shares.size) else l10n("协作者"),
                     font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
@@ -1177,11 +1179,11 @@ private fun OwnerSharingSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             UIKitSpinner(14.dp, color = c.secondaryLabel)
-                            UIKitText("正在加载…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                            UIKitText(l10n("正在加载…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
                     } else if (shares.isEmpty()) {
                         UIKitText(
-                            "还没有已加入的协作者。",
+                            l10n("还没有已加入的协作者。"),
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
@@ -1216,14 +1218,14 @@ private fun OwnerSharingSection(
                                                 .background(c.groupedFill)
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                                         ) {
-                                            UIKitText("协作者", font = UIKitFonts.caption2, color = c.secondaryLabel)
+                                            UIKitText(l10n("协作者"), font = UIKitFonts.caption2, color = c.secondaryLabel)
                                         }
                                         member.connected?.let { isConnected ->
                                             val connCount = member.activeConnections ?: 0
                                             val statusText = when {
-                                                !isConnected -> "未连接"
-                                                connCount > 1 -> "已连接 · $connCount"
-                                                else -> "已连接"
+                                                !isConnected -> l10n("未连接")
+                                                connCount > 1 -> l10n("已连接 · {0}", connCount)
+                                                else -> l10n("已连接")
                                             }
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -1249,14 +1251,14 @@ private fun OwnerSharingSection(
                                     }
                                     val subParts = listOfNotNull(
                                         member.guestEmail?.takeIf { it.isNotBlank() && it != display },
-                                        formatShortDate(member.createdAt)?.let { "加入于 $it" },
+                                        formatShortDate(member.createdAt)?.let { l10n("加入于 {0}", it) },
                                     )
                                     if (subParts.isNotEmpty()) {
                                         UIKitText(subParts.joinToString(" · "), font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                     }
                                 }
                                 UIKitText(
-                                    "移除",
+                                    l10n("移除"),
                                     font = UIKitFonts.subheadline,
                                     color = c.red,
                                     modifier = Modifier.pressable(Press.Dim) { removingMember = member },
@@ -1269,7 +1271,7 @@ private fun OwnerSharingSection(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 UIKitText(
-                    if (invites.isNotEmpty()) "有效的分享链接 (${invites.size})" else "有效的分享链接",
+                    if (invites.isNotEmpty()) l10n("有效的分享链接 ({0})", invites.size) else l10n("有效的分享链接"),
                     font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
@@ -1288,11 +1290,11 @@ private fun OwnerSharingSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             UIKitSpinner(14.dp, color = c.secondaryLabel)
-                            UIKitText("正在加载…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                            UIKitText(l10n("正在加载…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
                     } else if (invites.isEmpty()) {
                         UIKitText(
-                            "没有有效的分享链接。",
+                            l10n("没有有效的分享链接。"),
                             font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
@@ -1322,7 +1324,7 @@ private fun OwnerSharingSection(
                                     UIKitSpinner(14.dp, color = c.red)
                                 } else {
                                     UIKitText(
-                                        "撤销",
+                                        l10n("撤销"),
                                         font = UIKitFonts.subheadline,
                                         color = c.red,
                                         modifier = Modifier.pressable(Press.Dim) {
@@ -1332,9 +1334,9 @@ private fun OwnerSharingSection(
                                                 try {
                                                     assembly.deviceTrust.revokeDeviceShareInvite(deviceId, inv.inviteId)
                                                     invites = invites.filterNot { it.inviteId == inv.inviteId }
-                                                    navigation.showToast("已撤销分享链接。", "success")
+                                                    navigation.showToast(l10n("已撤销分享链接。"), "success")
                                                 } catch (err: Throwable) {
-                                                    navigation.showToast(formatShareError(err, "撤销失败"), "danger")
+                                                    navigation.showToast(formatShareError(err, l10n("撤销失败")), "danger")
                                                 } finally {
                                                     revokingInviteId = null
                                                 }
@@ -1371,9 +1373,9 @@ private fun OwnerSharingSection(
                     )
                     createdShareUrl = resp.shareUrl
                     invites = listOf(resp.invite) + invites.filterNot { it.inviteId == resp.invite.inviteId }
-                    navigation.showToast("已生成分享链接。", "success")
+                    navigation.showToast(l10n("已生成分享链接。"), "success")
                 } catch (err: Throwable) {
-                    navigation.showToast(formatShareError(err, "生成分享链接失败"), "danger")
+                    navigation.showToast(formatShareError(err, l10n("生成分享链接失败")), "danger")
                 } finally {
                     creating = false
                 }
@@ -1381,14 +1383,14 @@ private fun OwnerSharingSection(
         },
         onCopy = { url ->
             assembly.bridgeCoordinator.copyToClipboard(url)
-            navigation.showToast("已复制邀请链接", "success")
+            navigation.showToast(l10n("已复制邀请链接"), "success")
         },
         onSystemShare = { url ->
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, url)
             }
-            runCatching { ctx.startActivity(Intent.createChooser(intent, "分享设备邀请链接")) }
+            runCatching { ctx.startActivity(Intent.createChooser(intent, l10n("分享设备邀请链接"))) }
         },
         onCreateAnother = { createdShareUrl = null },
         onDismiss = { if (!creating) createModalOpen = false },
@@ -1397,10 +1399,10 @@ private fun OwnerSharingSection(
     // Disable-all confirmation dialog when turning OFF master switch with active collaborators/links
     if (disableConfirmOpen) {
         GlassConfirmDialog(
-            title = "关闭这台电脑的共享？",
-            message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。你的本地代码和历史对话不会受影响，再次开启时重新生成链接即可。",
-            confirmLabel = "关闭共享",
-            cancelLabel = "取消",
+            title = l10n("关闭这台电脑的共享？"),
+            message = l10n("关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。你的本地代码和历史对话不会受影响，再次开启时重新生成链接即可。"),
+            confirmLabel = l10n("关闭共享"),
+            cancelLabel = l10n("取消"),
             destructive = true,
             busy = disabling,
             onDismiss = { if (!disabling) disableConfirmOpen = false },
@@ -1412,7 +1414,7 @@ private fun OwnerSharingSection(
                         val res = assembly.deviceTrust.disableAllDeviceSharing(deviceId, shares, invites)
                         if (!res.allSucceeded) {
                             reload()
-                            val msg = res.firstFailure?.let { formatShareError(it, "关闭共享失败") } ?: "关闭共享失败"
+                            val msg = res.firstFailure?.let { formatShareError(it, l10n("关闭共享失败")) } ?: l10n("关闭共享失败")
                             navigation.showToast(msg, "danger")
                             return@launch
                         }
@@ -1421,14 +1423,14 @@ private fun OwnerSharingSection(
                         userEnabled = false
                         disableConfirmOpen = false
                         val note = if (isEncrypted && res.anyDeviceNotifyDeferred) {
-                            "已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。"
+                            l10n("已关闭共享。若设备当前离线，已配对的协作者将在设备下次上线时彻底清理。")
                         } else {
-                            "已关闭共享，并清空全部协作者与邀请链接。"
+                            l10n("已关闭共享，并清空全部协作者与邀请链接。")
                         }
                         navigation.showToast(note, "success")
                     } catch (err: Throwable) {
                         reload()
-                        navigation.showToast(formatShareError(err, "关闭共享失败"), "danger")
+                        navigation.showToast(formatShareError(err, l10n("关闭共享失败")), "danger")
                     } finally {
                         disabling = false
                     }
@@ -1440,10 +1442,10 @@ private fun OwnerSharingSection(
     removingMember?.let { member ->
         val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
         GlassConfirmDialog(
-            title = "移除协作者「$display」？",
-            message = "移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。你的本地代码和历史对话不会受影响。",
-            confirmLabel = "移除协作者",
-            cancelLabel = "取消",
+            title = l10n("移除协作者「{0}」？", display),
+            message = l10n("移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。你的本地代码和历史对话不会受影响。"),
+            confirmLabel = l10n("移除协作者"),
+            cancelLabel = l10n("取消"),
             destructive = true,
             busy = removingBusy,
             onDismiss = { if (!removingBusy) removingMember = null },
@@ -1456,13 +1458,13 @@ private fun OwnerSharingSection(
                         shares = shares.filterNot { it.shareId == member.shareId }
                         removingMember = null
                         val note = if (isEncrypted && !resp.deviceNotified) {
-                            "已移除「$display」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。"
+                            l10n("已移除「{0}」。若设备当前离线，将在设备下次上线时彻底清理对方加密配对。", display)
                         } else {
-                            "已移除协作者「$display」。"
+                            l10n("已移除协作者「{0}」。", display)
                         }
                         navigation.showToast(note, "success")
                     } catch (err: Throwable) {
-                        navigation.showToast(formatShareError(err, "移除协作者失败"), "danger")
+                        navigation.showToast(formatShareError(err, l10n("移除协作者失败")), "danger")
                     } finally {
                         removingBusy = false
                     }
@@ -1493,7 +1495,7 @@ private fun CreateShareLinkSheet(
         dismissible = !creating,
     ) {
         val c = UIKit.colors
-        SheetHeader(title = "生成分享链接") { if (!creating) onDismiss() }
+        SheetHeader(title = l10n("生成分享链接")) { if (!creating) onDismiss() }
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1502,7 +1504,7 @@ private fun CreateShareLinkSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             UIKitText(
-                "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
+                l10n("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。"),
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -1522,12 +1524,12 @@ private fun CreateShareLinkSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         UIKitSymbol("CircleCheck", size = 15.dp, tint = c.green)
-                        UIKitText("邀请链接已生成（请仅发给可信任的人）", font = UIKitFonts.footnote, weight = 600, color = c.label)
+                        UIKitText(l10n("邀请链接已生成（请仅发给可信任的人）"), font = UIKitFonts.footnote, weight = 600, color = c.label)
                     }
                     UIKitText(createdShareUrl, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 4)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
-                            title = "复制链接",
+                            title = l10n("复制链接"),
                             symbol = "Copy",
                             height = 42.dp,
                             font = UIKitFonts.footnote,
@@ -1535,7 +1537,7 @@ private fun CreateShareLinkSheet(
                             onClick = { onCopy(createdShareUrl) },
                         )
                         GlassButton(
-                            title = "分享",
+                            title = l10n("分享"),
                             symbol = "Share2",
                             height = 42.dp,
                             font = UIKitFonts.footnote,
@@ -1546,7 +1548,7 @@ private fun CreateShareLinkSheet(
                 }
 
                 UIKitText(
-                    "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
+                    l10n("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。"),
                     font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1554,14 +1556,14 @@ private fun CreateShareLinkSheet(
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
-                        title = "完成",
+                        title = l10n("完成"),
                         prominent = true,
                         height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
                     )
                     GlassButton(
-                        title = "再生成一个",
+                        title = l10n("再生成一个"),
                         height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onCreateAnother,
@@ -1576,9 +1578,9 @@ private fun CreateShareLinkSheet(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    UIKitText("链接有效期", font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
+                    UIKitText(l10n("链接有效期"), font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1 to "1 小时", 24 to "24 小时", 168 to "7 天", 720 to "30 天").forEach { (hrs, label) ->
+                        listOf(1 to l10n("1 小时"), 24 to l10n("24 小时"), 168 to l10n("7 天"), 720 to l10n("30 天")).forEach { (hrs, label) ->
                             OptionChipPill(
                                 label = label,
                                 selected = expiryHours == hrs,
@@ -1590,7 +1592,7 @@ private fun CreateShareLinkSheet(
                 }
 
                 UIKitText(
-                    "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
+                    l10n("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。"),
                     font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1598,7 +1600,7 @@ private fun CreateShareLinkSheet(
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
-                        title = if (creating) "正在生成…" else "生成链接",
+                        title = if (creating) l10n("正在生成…") else l10n("生成链接"),
                         symbol = "Link",
                         prominent = true,
                         loading = creating,
@@ -1608,7 +1610,7 @@ private fun CreateShareLinkSheet(
                         onClick = onCreate,
                     )
                     GlassButton(
-                        title = "取消",
+                        title = l10n("取消"),
                         enabled = !creating,
                         height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
@@ -1639,16 +1641,16 @@ private fun HiddenDeviceItemsSection(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         UIKitText(
-            "隐藏的项目和对话不会删除本地记录，可随时在这里恢复显示。隐藏项目时，已置顶的对话仍会保留显示。",
+            l10n("隐藏的项目和对话不会删除本地记录，可随时在这里恢复显示。隐藏项目时，已置顶的对话仍会保留显示。"),
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
 
         if (!deviceOnline) {
-            HiddenNoticeCard("WifiOff", "设备当前离线，上线后即可恢复隐藏的项目或对话。")
+            HiddenNoticeCard("WifiOff", l10n("设备当前离线，上线后即可恢复隐藏的项目或对话。"))
         } else if (!deviceAccessible) {
-            HiddenNoticeCard("Lock", "设备尚未完成配对，配对后即可恢复隐藏的项目或对话。")
+            HiddenNoticeCard("Lock", l10n("设备尚未完成配对，配对后即可恢复隐藏的项目或对话。"))
         }
 
         if (hiddenItems.hiddenProjects.isEmpty() && hiddenItems.hiddenSessions.isEmpty()) {
@@ -1662,11 +1664,11 @@ private fun HiddenDeviceItemsSection(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 UIKitSymbol("EyeOff", size = 24.dp, tint = c.tertiaryLabel)
-                UIKitText("还没有隐藏的项目或对话。", font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                UIKitText(l10n("还没有隐藏的项目或对话。"), font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
             }
         } else {
             if (hiddenItems.hiddenProjects.isNotEmpty()) {
-                UIKitText("已隐藏的项目 (${hiddenItems.hiddenProjects.size})", font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+                UIKitText(l10n("已隐藏的项目 ({0})", hiddenItems.hiddenProjects.size), font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1696,13 +1698,13 @@ private fun HiddenDeviceItemsSection(
                                 val sub = buildString {
                                     append(SidebarTree.tildePath(entry.canonicalCwd))
                                     if (entry.hiddenSessionCount > 0) {
-                                        append(" · 含 ${entry.hiddenSessionCount} 条对话")
+                                        append(l10n(" · 含 {0} 条对话", entry.hiddenSessionCount))
                                     }
                                 }
                                 UIKitText(sub, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                             }
                             GlassButton(
-                                title = "恢复显示",
+                                title = l10n("恢复显示"),
                                 enabled = deviceAccessible || workspace.debugDemoActive,
                                 height = 32.dp,
                                 font = UIKitFonts.footnote,
@@ -1714,7 +1716,7 @@ private fun HiddenDeviceItemsSection(
             }
 
             if (hiddenItems.hiddenSessions.isNotEmpty()) {
-                UIKitText("已隐藏的对话 (${hiddenItems.hiddenSessions.size})", font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+                UIKitText(l10n("已隐藏的对话 ({0})", hiddenItems.hiddenSessions.size), font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1735,20 +1737,20 @@ private fun HiddenDeviceItemsSection(
                             AgentIcon(entry.session.agent, size = 18.dp, tint = c.secondaryLabel)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 UIKitText(
-                                    entry.session.title.ifBlank { "未命名对话" },
+                                    entry.session.title.ifBlank { l10n("未命名对话") },
                                     font = UIKitFonts.subheadline,
                                     weight = 500,
                                     color = c.label,
                                     maxLines = 1,
                                 )
-                                val parentNote = entry.parentProjectName?.let { "所属项目「$it」已隐藏 · 恢复时一并显示" }
+                                val parentNote = entry.parentProjectName?.let { l10n("所属项目「{0}」已隐藏 · 恢复时一并显示", it) }
                                     ?: entry.projectCwd?.let { SidebarTree.tildePath(it) }
                                 if (!parentNote.isNullOrBlank()) {
                                     UIKitText(parentNote, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                             }
                             GlassButton(
-                                title = "恢复显示",
+                                title = l10n("恢复显示"),
                                 enabled = deviceAccessible || workspace.debugDemoActive,
                                 height = 32.dp,
                                 font = UIKitFonts.footnote,
@@ -1872,17 +1874,17 @@ private fun LanRelayedConnectionSection(
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     UIKitText(
-                        "经由「${entry.relayHostName}」中转连接",
+                        l10n("经由「{0}」中转连接", entry.relayHostName),
                         font = UIKitFonts.headline,
                         weight = 600,
                         color = c.label,
                     )
                     UIKitText(
                         when {
-                            !hostOnline -> "中转主机「${entry.relayHostName}」当前离线"
-                            effectiveOnline && entry.viaCloud -> "账号中转 · 加密连接 · 在线"
-                            effectiveOnline -> "局域网中转 · 在线"
-                            else -> "目标设备当前离线"
+                            !hostOnline -> l10n("中转主机「{0}」当前离线", entry.relayHostName)
+                            effectiveOnline && entry.viaCloud -> l10n("账号中转 · 加密连接 · 在线")
+                            effectiveOnline -> l10n("局域网中转 · 在线")
+                            else -> l10n("目标设备当前离线")
                         },
                         font = UIKitFonts.footnote,
                         color = if (effectiveOnline) c.green else c.orange,
@@ -1900,7 +1902,7 @@ private fun LanRelayedConnectionSection(
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 UIKitText(
-                    "本机  ⇄  ${entry.relayHostName}  ⇄  $deviceName",
+                    l10n("本机  ⇄  {0}  ⇄  {1}", entry.relayHostName, deviceName),
                     font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.label,
@@ -1910,9 +1912,9 @@ private fun LanRelayedConnectionSection(
 
             UIKitText(
                 if (!hostOnline) {
-                    "中转主机「${entry.relayHostName}」已离线，因此暂时无法访问这台设备。待中转主机恢复在线后会自动重连。"
+                    l10n("中转主机「{0}」已离线，因此暂时无法访问这台设备。待中转主机恢复在线后会自动重连。", entry.relayHostName)
                 } else {
-                    "这台设备经由「${entry.relayHostName}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。"
+                    l10n("这台设备经由「{0}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。", entry.relayHostName)
                 },
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
@@ -1930,18 +1932,18 @@ private fun LanRelayedConnectionSection(
                 .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
-            GroupedValueRow("中转主机", entry.relayHostName)
+            GroupedValueRow(l10n("中转主机"), entry.relayHostName)
             UIKitHairline(indent = 18.dp)
-            GroupedValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+            GroupedValueRow(l10n("连接方式"), if (entry.viaCloud) l10n("账号中转") else l10n("局域网中转"))
             UIKitHairline(indent = 18.dp)
-            GroupedValueRow("主机状态", if (hostOnline) "在线" else "离线")
+            GroupedValueRow(l10n("主机状态"), if (hostOnline) l10n("在线") else l10n("离线"))
             entry.activeEndpoint?.let { ep ->
                 UIKitHairline(indent = 18.dp)
-                GroupedValueRow("主机侧地址", ep)
+                GroupedValueRow(l10n("主机侧地址"), ep)
             }
             entry.platform?.let { plat ->
                 UIKitHairline(indent = 18.dp)
-                GroupedValueRow("系统平台", formatDevicePlatform(plat))
+                GroupedValueRow(l10n("系统平台"), formatDevicePlatform(plat))
             }
         }
 
@@ -1953,7 +1955,7 @@ private fun LanRelayedConnectionSection(
         ) {
             if (entry.viaCloud) {
                 GlassButton(
-                    title = "前往「${entry.relayHostName}」的本地直连设置",
+                    title = l10n("前往「{0}」的本地直连设置", entry.relayHostName),
                     symbol = "Wifi",
                     prominent = true,
                     height = 46.dp,
@@ -1968,14 +1970,14 @@ private fun LanRelayedConnectionSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GlassButton(
-                    title = "刷新连接",
+                    title = l10n("刷新连接"),
                     symbol = "RefreshCw",
                     height = 42.dp,
                     modifier = Modifier.weight(1f),
                     onClick = { workspace.reconnectLanPeer(entry.peerDeviceId) },
                 )
                 GlassButton(
-                    title = "打开中转主机",
+                    title = l10n("打开中转主机"),
                     symbol = "ArrowRight",
                     height = 42.dp,
                     modifier = Modifier.weight(1f),
@@ -2011,21 +2013,21 @@ private fun LanRelayedGeneralSection(
     val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
 
     InsetGroupedList {
-        GroupedSection(header = "设备信息") {
-            GroupedValueRow("名称", deviceName)
+        GroupedSection(header = l10n("设备信息")) {
+            GroupedValueRow(l10n("名称"), deviceName)
             GroupedDivider(indent = 18.dp)
-            GroupedValueRow("状态", if (online) "在线" else "离线")
+            GroupedValueRow(l10n("状态"), if (online) l10n("在线") else l10n("离线"))
             GroupedDivider(indent = 18.dp)
-            GroupedValueRow("中转主机", entry.relayHostName)
+            GroupedValueRow(l10n("中转主机"), entry.relayHostName)
             GroupedDivider(indent = 18.dp)
-            GroupedValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+            GroupedValueRow(l10n("连接方式"), if (entry.viaCloud) l10n("账号中转") else l10n("局域网中转"))
             entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
                 GroupedDivider(indent = 18.dp)
-                GroupedValueRow("系统平台", formatDevicePlatform(plat))
+                GroupedValueRow(l10n("系统平台"), formatDevicePlatform(plat))
             }
         }
 
-        GroupedSection(header = "设备标识色") {
+        GroupedSection(header = l10n("设备标识色")) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -2057,7 +2059,7 @@ private fun LanRelayedGeneralSection(
                                             runCatching {
                                                 workspace.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
                                             }.onFailure {
-                                                navigation.showToast("更新标识色失败，请稍后重试", "danger")
+                                                navigation.showToast(l10n("更新标识色失败，请稍后重试"), "danger")
                                             }
                                         }
                                     },
@@ -2071,14 +2073,14 @@ private fun LanRelayedGeneralSection(
                     }
                 }
                 if (!online) {
-                    UIKitText("设备当前离线，上线后即可修改标识色。", font = UIKitFonts.caption, color = c.secondaryLabel)
+                    UIKitText(l10n("设备当前离线，上线后即可修改标识色。"), font = UIKitFonts.caption, color = c.secondaryLabel)
                 }
             }
         }
 
         if (entry.viaCloud) {
             GlassButton(
-                title = "前往「${entry.relayHostName}」的本地直连设置",
+                title = l10n("前往「{0}」的本地直连设置", entry.relayHostName),
                 symbol = "Wifi",
                 prominent = true,
                 height = UIKitMetrics.glassButtonHeight,
@@ -2126,7 +2128,7 @@ private fun LanDirectGeneralSection(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            UIKitText("名称与标识色", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            UIKitText(l10n("名称与标识色"), font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -2161,7 +2163,7 @@ private fun LanDirectGeneralSection(
                     val canSaveName = online && !saving && nameInput.trim().isNotEmpty() && nameInput.trim() != deviceName
                     if (canSaveName || saving) {
                         GlassButton(
-                            title = if (saving) "保存中" else "保存",
+                            title = if (saving) l10n("保存中") else l10n("保存"),
                             prominent = true,
                             height = 40.dp,
                             font = UIKitFonts.subheadline,
@@ -2171,9 +2173,9 @@ private fun LanDirectGeneralSection(
                                 scope.launch {
                                     try {
                                         workspace.updateDeviceAppearance(deviceId, name = nameInput.trim())
-                                        navigation.showToast("已更新设备名称", "success")
+                                        navigation.showToast(l10n("已更新设备名称"), "success")
                                     } catch (err: Throwable) {
-                                        navigation.showToast(err.message ?: "更新设备名称失败", "danger")
+                                        navigation.showToast(err.message ?: l10n("更新设备名称失败"), "danger")
                                     } finally {
                                         saving = false
                                     }
@@ -2186,7 +2188,7 @@ private fun LanDirectGeneralSection(
                 UIKitHairline()
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    UIKitText("设备标识色", font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
+                    UIKitText(l10n("设备标识色"), font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
                     val rows = NotificationDeviceColor.paletteOrder.chunked(8)
                     for (rowColors in rows) {
                         Row(
@@ -2212,7 +2214,7 @@ private fun LanDirectGeneralSection(
                                                 runCatching {
                                                     workspace.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
                                                 }.onFailure { err ->
-                                                    navigation.showToast(err.message ?: "更新标识色失败", "danger")
+                                                    navigation.showToast(err.message ?: l10n("更新标识色失败"), "danger")
                                                 }
                                             }
                                         },
@@ -2226,39 +2228,39 @@ private fun LanDirectGeneralSection(
                         }
                     }
                     if (!online) {
-                        UIKitText("设备当前离线，重新连上局域网后即可修改名称与标识色。", font = UIKitFonts.caption, color = c.secondaryLabel)
+                        UIKitText(l10n("设备当前离线，重新连上局域网后即可修改名称与标识色。"), font = UIKitFonts.caption, color = c.secondaryLabel)
                     }
                 }
             }
         }
 
         // Read-only connection status & current endpoint (1:1 iOS `LanDeviceGeneralView`)
-        GroupedSection(header = "连接信息") {
+        GroupedSection(header = l10n("连接信息")) {
             GroupedValueRow(
-                "状态",
+                l10n("状态"),
                 when (runtime.status) {
-                    LanPeerConnectionStatus.ONLINE -> "在线"
-                    LanPeerConnectionStatus.CONNECTING -> "连接中"
-                    LanPeerConnectionStatus.REVOKED -> "配对已失效"
-                    else -> if (online) "在线" else "离线"
+                    LanPeerConnectionStatus.ONLINE -> l10n("在线")
+                    LanPeerConnectionStatus.CONNECTING -> l10n("连接中")
+                    LanPeerConnectionStatus.REVOKED -> l10n("配对已失效")
+                    else -> if (online) l10n("在线") else l10n("离线")
                 },
             )
             GroupedDivider(indent = 18.dp)
-            GroupedValueRow("连接方式", "本地直连 · 端到端加密")
+            GroupedValueRow(l10n("连接方式"), l10n("本地直连 · 端到端加密"))
             if (!activeEndpoint.isNullOrBlank()) {
                 GroupedDivider(indent = 18.dp)
-                GroupedValueRow("当前地址", activeEndpoint, mono = true)
+                GroupedValueRow(l10n("当前地址"), activeEndpoint, mono = true)
             }
             record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
                 GroupedDivider(indent = 18.dp)
-                GroupedValueRow("平台", formatDevicePlatform(plat))
+                GroupedValueRow(l10n("平台"), formatDevicePlatform(plat))
             }
         }
 
         // Disconnect action (1:1 iOS `LanDeviceGeneralView` — standalone GlassButton without redundant card wrapper)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton(
-                title = "断开连接",
+                title = l10n("断开连接"),
                 symbol = "WifiOff",
                 destructive = true,
                 height = UIKitMetrics.glassButtonHeight,
@@ -2266,7 +2268,7 @@ private fun LanDirectGeneralSection(
                 onClick = { disconnectConfirmOpen = true },
             )
             UIKitText(
-                "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
+                l10n("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。"),
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -2278,10 +2280,10 @@ private fun LanDirectGeneralSection(
 
     if (disconnectConfirmOpen) {
         GlassConfirmDialog(
-            title = "断开与「$deviceName」的连接？",
-            message = "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
-            confirmLabel = "断开连接",
-            cancelLabel = "取消",
+            title = l10n("断开与「{0}」的连接？", deviceName),
+            message = l10n("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。"),
+            confirmLabel = l10n("断开连接"),
+            cancelLabel = l10n("取消"),
             destructive = true,
             busy = false,
             onDismiss = { disconnectConfirmOpen = false },

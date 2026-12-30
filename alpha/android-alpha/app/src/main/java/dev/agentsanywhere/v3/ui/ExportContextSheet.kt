@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -123,7 +125,7 @@ fun ExportContextSheet(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "请稍后重试"
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: l10n("请稍后重试")
                 if (hadReady) {
                     refreshError = msg
                 } else {
@@ -137,7 +139,7 @@ fun ExportContextSheet(
         val currentReady = (loadState as? ExportLoadState.Ready)?.response
 
         if (showFiltersPage && currentReady != null) {
-            SheetHeader(title = "高级筛选", back = true) { showFiltersPage = false }
+            SheetHeader(title = l10n("高级筛选"), back = true) { showFiltersPage = false }
             ExportContextFiltersPage(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 filters = filters,
@@ -149,7 +151,7 @@ fun ExportContextSheet(
             return@ModalSheet
         }
 
-        SheetHeader(title = "导出对话上下文") { onDismiss() }
+        SheetHeader(title = l10n("导出对话上下文")) { onDismiss() }
 
         when (val state = loadState) {
             ExportLoadState.Loading -> {
@@ -161,7 +163,7 @@ fun ExportContextSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             UIKitSpinner(18.dp)
-                            UIKitText("正在整理对话上下文…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                            UIKitText(l10n("正在整理对话上下文…"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
                     }
                 }
@@ -177,13 +179,13 @@ fun ExportContextSheet(
                         ) {
                             UIKitSymbol("ArrowUp", size = 26.dp, tint = c.secondaryLabel)
                             UIKitText(
-                                "需要更新设备上的 Agents Anywhere",
+                                l10n("需要更新设备上的 Agents Anywhere"),
                                 font = UIKitFonts.headline,
                                 color = c.label,
                                 align = TextAlign.Center,
                             )
                             UIKitText(
-                                "这台设备上的版本较旧，暂不支持导出对话上下文。请先更新该设备上的应用后再试。",
+                                l10n("这台设备上的版本较旧，暂不支持导出对话上下文。请先更新该设备上的应用后再试。"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
@@ -203,7 +205,7 @@ fun ExportContextSheet(
                         ) {
                             UIKitSymbol("CircleAlert", size = 26.dp, tint = c.red)
                             UIKitText(
-                                "无法导出对话上下文",
+                                l10n("无法导出对话上下文"),
                                 font = UIKitFonts.headline,
                                 color = c.label,
                                 align = TextAlign.Center,
@@ -215,7 +217,7 @@ fun ExportContextSheet(
                                 align = TextAlign.Center,
                             )
                             GlassButton(
-                                title = "重试",
+                                title = l10n("重试"),
                                 symbol = "RefreshCw",
                                 onClick = { requestNonce += 1 },
                             )
@@ -233,7 +235,7 @@ fun ExportContextSheet(
                                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                UIKitText("这个对话里还没有可导出的内容。", font = UIKitFonts.subheadline, color = c.secondaryLabel)
+                                UIKitText(l10n("这个对话里还没有可导出的内容。"), font = UIKitFonts.subheadline, color = c.secondaryLabel)
                             }
                         }
                     }
@@ -265,7 +267,7 @@ fun ExportContextSheet(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 UIKitText(
-                                    "导出轮数",
+                                    l10n("导出轮数"),
                                     font = UIKitFonts.subheadline,
                                     weight = 600,
                                     color = c.label,
@@ -273,11 +275,11 @@ fun ExportContextSheet(
                                 )
                                 if (!isAllTurns) {
                                     UIKitText(
-                                        "选全部",
+                                        l10n("选全部"),
                                         font = UIKitFonts.caption,
                                         color = c.secondaryLabel,
                                         modifier = Modifier
-                                            .pressable(Press.Dim, label = "选全部") {
+                                            .pressable(Press.Dim, label = l10n("选全部")) {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 displayStopIndex = lastIndex
                                                 requestedMaxTurns = 0
@@ -298,8 +300,8 @@ fun ExportContextSheet(
                                 stopCount = stops.size,
                                 selectedIndex = activeIndex,
                                 disabled = stops.size < 2,
-                                leadingLabel = "最近 1 轮",
-                                trailingLabel = "全部 $totalTurns 轮",
+                                leadingLabel = l10n("最近 1 轮"),
+                                trailingLabel = l10n("全部 {0} 轮", totalTurns),
                                 onScrubIndex = { idx -> displayStopIndex = idx },
                                 onCommitIndex = { idx ->
                                     displayStopIndex = idx
@@ -320,7 +322,7 @@ fun ExportContextSheet(
                                 UIKitSpinner(13.dp)
                             }
                             UIKitText(
-                                "${response.includedTurns} 轮 · ${formatNumber(response.charCount)} 字 · 约 ${formatNumber(response.estimatedTokens)} tokens",
+                                l10n("{0} 轮 · {1} 字 · 约 {2} tokens", response.includedTurns, formatNumber(response.charCount), formatNumber(response.estimatedTokens)),
                                 font = UIKitFonts.caption,
                                 color = if (largeTokens) c.orange else c.secondaryLabel,
                                 tabularNums = true,
@@ -332,7 +334,7 @@ fun ExportContextSheet(
                                 ExportContextToolCategory.EDIT in filters.enabledCategories
                             ) {
                                 UIKitText(
-                                    "${response.modifiedFiles.size} 个修改文件",
+                                    l10n("{0} 个修改文件", response.modifiedFiles.size),
                                     font = UIKitFonts.caption,
                                     color = c.secondaryLabel,
                                     tabularNums = true,
@@ -343,9 +345,9 @@ fun ExportContextSheet(
                         GroupedDivider(indent = 18.dp)
 
                         GroupedNavigationRow(
-                            title = if (filters.isDefault) "包含内容" else "包含内容 · 已自定义",
+                            title = if (filters.isDefault) l10n("包含内容") else l10n("包含内容 · 已自定义"),
                             subtitle = filterSummaryText(filters),
-                            value = "高级筛选",
+                            value = l10n("高级筛选"),
                             onClick = { showFiltersPage = true },
                         )
 
@@ -363,12 +365,12 @@ fun ExportContextSheet(
                                     modifier = Modifier.weight(1f),
                                 )
                                 UIKitText(
-                                    "重试",
+                                    l10n("重试"),
                                     font = UIKitFonts.caption,
                                     weight = 600,
                                     color = c.label,
                                     modifier = Modifier
-                                        .pressable(Press.Dim, label = "重试") { requestNonce += 1 }
+                                        .pressable(Press.Dim, label = l10n("重试")) { requestNonce += 1 }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
@@ -383,7 +385,7 @@ fun ExportContextSheet(
                             ) {
                                 UIKitSymbol("TriangleAlert", size = 15.dp, tint = c.orange, modifier = Modifier.padding(top = 1.dp))
                                 UIKitText(
-                                    "预估 Token 较大，建议缩小导出轮数范围或在高级筛选中精简工具详情。",
+                                    l10n("预估 Token 较大，建议缩小导出轮数范围或在高级筛选中精简工具详情。"),
                                     font = UIKitFonts.caption,
                                     color = c.orange,
                                 )
@@ -396,7 +398,7 @@ fun ExportContextSheet(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .pressable(Press.Dim, label = "预览导出内容") { previewExpanded = !previewExpanded }
+                                .pressable(Press.Dim, label = l10n("预览导出内容")) { previewExpanded = !previewExpanded }
                                 .padding(horizontal = 18.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -407,7 +409,7 @@ fun ExportContextSheet(
                                 tint = c.secondaryLabel,
                             )
                             UIKitText(
-                                "预览导出内容（${response.fileName}）",
+                                l10n("预览导出内容（{0}）", response.fileName),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 maxLines = 1,
@@ -434,10 +436,10 @@ fun ExportContextSheet(
                     }
 
                     // 4. Primary actions
-                    GroupedSection(header = "操作") {
+                    GroupedSection(header = l10n("操作")) {
                         val artifact = response.toArtifact()
                         GroupedActionRow(
-                            title = "交接给新对话",
+                            title = l10n("交接给新对话"),
                             symbol = "SquarePen",
                             enabled = !actionsDisabled,
                         ) {
@@ -447,7 +449,7 @@ fun ExportContextSheet(
                         }
                         GroupedDivider(indent = 56.dp)
                         GroupedActionRow(
-                            title = "复制 Markdown",
+                            title = l10n("复制 Markdown"),
                             symbol = "Copy",
                             enabled = !actionsDisabled,
                         ) {
@@ -457,7 +459,7 @@ fun ExportContextSheet(
                         }
                         GroupedDivider(indent = 56.dp)
                         GroupedActionRow(
-                            title = "导出文件…",
+                            title = l10n("导出文件…"),
                             symbol = "Share2",
                             enabled = !actionsDisabled,
                         ) {
@@ -481,73 +483,73 @@ private fun ExportContextFiltersPage(
 ) {
     val c = UIKit.colors
     InsetGroupedList(modifier = modifier, sectionSpacing = 14.dp) {
-        GroupedSection(header = "内容选项") {
+        GroupedSection(header = l10n("内容选项")) {
             GroupedToggleRow(
-                title = "对话基本信息",
-                subtitle = "标题、源 Agent、设备与工作目录",
+                title = l10n("对话基本信息"),
+                subtitle = l10n("标题、源 Agent、设备与工作目录"),
                 checked = filters.includeMetadata,
                 onCheckedChange = { onChangeFilters(filters.copy(includeMetadata = it)) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
-                title = "附件与文件引用清单",
+                title = l10n("附件与文件引用清单"),
                 checked = filters.includeUserAttachments,
                 onCheckedChange = { onChangeFilters(filters.copy(includeUserAttachments = it)) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
-                title = "思考过程",
+                title = l10n("思考过程"),
                 subtitle = if (response.availableThinkingCount > 0L) {
-                    "可能显著增加 Token 数 · ${response.availableThinkingCount}"
+                    l10n("可能显著增加 Token 数 · {0}", response.availableThinkingCount)
                 } else {
-                    "可能显著增加 Token 数"
+                    l10n("可能显著增加 Token 数")
                 },
                 checked = filters.includeThinking,
                 onCheckedChange = { onChangeFilters(filters.copy(includeThinking = it)) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
-                title = "任务计划与压缩摘要",
+                title = l10n("任务计划与压缩摘要"),
                 checked = filters.includePlans && filters.includeCompactions,
                 onCheckedChange = { onChangeFilters(filters.copy(includePlans = it, includeCompactions = it)) },
             )
             GroupedDivider(indent = 18.dp)
             GroupedToggleRow(
-                title = "工具与文件改动",
-                subtitle = "记录修改的文件与工具运行情况",
+                title = l10n("工具与文件改动"),
+                subtitle = l10n("记录修改的文件与工具运行情况"),
                 checked = filters.includeTools,
                 onCheckedChange = { onChangeFilters(filters.copy(includeTools = it)) },
             )
         }
 
         if (filters.includeTools) {
-            GroupedSection(header = "工具详细程度") {
+            GroupedSection(header = l10n("工具详细程度")) {
                 GroupedCheckRow(
-                    title = "仅文件与次数",
-                    subtitle = "仅列修改的文件路径与各工具运行次数，不含 Diff 或输出内容",
+                    title = l10n("仅文件与次数"),
+                    subtitle = l10n("仅列修改的文件路径与各工具运行次数，不含 Diff 或输出内容"),
                     selected = filters.toolDetail == ExportContextToolDetail.COMPACT,
                     onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.COMPACT)) },
                 )
                 GroupedDivider(indent = 18.dp)
                 GroupedCheckRow(
-                    title = "逐条标题",
+                    title = l10n("逐条标题"),
                     selected = filters.toolDetail == ExportContextToolDetail.SUMMARY,
                     onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.SUMMARY)) },
                 )
                 GroupedDivider(indent = 18.dp)
                 GroupedCheckRow(
-                    title = "含输入输出与 Diff",
+                    title = l10n("含输入输出与 Diff"),
                     selected = filters.toolDetail == ExportContextToolDetail.FULL,
                     onClick = { onChangeFilters(filters.copy(toolDetail = ExportContextToolDetail.FULL)) },
                 )
             }
 
             if (filters.toolDetail == ExportContextToolDetail.FULL) {
-                GroupedSection(header = "单条工具内容截断上限") {
+                GroupedSection(header = l10n("单条工具内容截断上限")) {
                     TOOL_CHAR_LIMITS.forEachIndexed { idx, limit ->
                         if (idx > 0) GroupedDivider(indent = 18.dp)
                         GroupedCheckRow(
-                            title = if (limit == 0) "不截断" else "${formatNumber(limit.toLong())} 字",
+                            title = if (limit == 0) l10n("不截断") else l10n("{0} 字", formatNumber(limit.toLong())),
                             selected = filters.maxToolChars == limit,
                             onClick = { onChangeFilters(filters.copy(maxToolChars = limit)) },
                         )
@@ -555,13 +557,13 @@ private fun ExportContextFiltersPage(
                 }
             }
 
-            GroupedSection(header = "工具类型") {
+            GroupedSection(header = l10n("工具类型")) {
                 val categoryRows = listOf(
-                    Triple(ExportContextToolCategory.READ_SEARCH, "读取与搜索", response.availableToolCounts.readSearch),
-                    Triple(ExportContextToolCategory.EDIT, "文件改动", response.availableToolCounts.edit),
-                    Triple(ExportContextToolCategory.EXECUTE, "终端命令", response.availableToolCounts.execute),
-                    Triple(ExportContextToolCategory.WEB_OTHER, "网页与其他", response.availableToolCounts.webOther),
-                    Triple(ExportContextToolCategory.SUBAGENT, "子代理", response.availableToolCounts.subagent),
+                    Triple(ExportContextToolCategory.READ_SEARCH, l10n("读取与搜索"), response.availableToolCounts.readSearch),
+                    Triple(ExportContextToolCategory.EDIT, l10n("文件改动"), response.availableToolCounts.edit),
+                    Triple(ExportContextToolCategory.EXECUTE, l10n("终端命令"), response.availableToolCounts.execute),
+                    Triple(ExportContextToolCategory.WEB_OTHER, l10n("网页与其他"), response.availableToolCounts.webOther),
+                    Triple(ExportContextToolCategory.SUBAGENT, l10n("子代理"), response.availableToolCounts.subagent),
                 )
                 categoryRows.forEachIndexed { idx, (category, label, count) ->
                     if (idx > 0) GroupedDivider(indent = 18.dp)
@@ -605,7 +607,7 @@ private fun ExportContextFiltersPage(
 
         if (!filters.isDefault) {
             GroupedSection {
-                GroupedActionRow("恢复默认筛选", centered = true) {
+                GroupedActionRow(l10n("恢复默认筛选"), centered = true) {
                     onChangeFilters(ExportContextFilters.Default)
                 }
             }
@@ -614,28 +616,28 @@ private fun ExportContextFiltersPage(
 }
 
 private fun formatStopLabel(turns: Int, total: Int, isAll: Boolean): String = when {
-    total <= 0 -> "全部 0 轮"
-    isAll -> "全部 $total 轮"
-    turns == 1 -> "最近 1 轮"
-    else -> "最近 $turns 轮"
+    total <= 0 -> l10n("全部 0 轮")
+    isAll -> l10n("全部 {0} 轮", total)
+    turns == 1 -> l10n("最近 1 轮")
+    else -> l10n("最近 {0} 轮", turns)
 }
 
 private fun formatNumber(n: Long): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
 
 private fun filterSummaryText(filters: ExportContextFilters): String {
-    if (filters.isDefault) return "对话内容、修改文件记录、工具次数摘要"
+    if (filters.isDefault) return l10n("对话内容、修改文件记录、工具次数摘要")
     val parts = mutableListOf<String>()
     if (filters.includeTools) {
         when (filters.toolDetail) {
             ExportContextToolDetail.COMPACT -> {
-                if (ExportContextToolCategory.EDIT in filters.enabledCategories) parts.add("修改文件记录")
-                parts.add("工具次数摘要")
+                if (ExportContextToolCategory.EDIT in filters.enabledCategories) parts.add(l10n("修改文件记录"))
+                parts.add(l10n("工具次数摘要"))
             }
-            ExportContextToolDetail.SUMMARY -> parts.add("逐条工具标题")
-            ExportContextToolDetail.FULL -> parts.add("完整工具与 Diff")
+            ExportContextToolDetail.SUMMARY -> parts.add(l10n("逐条工具标题"))
+            ExportContextToolDetail.FULL -> parts.add(l10n("完整工具与 Diff"))
         }
     }
-    if (filters.includeThinking) parts.add("思考过程")
-    if (filters.includePlans || filters.includeCompactions) parts.add("任务计划")
-    return if (parts.isEmpty()) "仅对话内容" else parts.joinToString("、")
+    if (filters.includeThinking) parts.add(l10n("思考过程"))
+    if (filters.includePlans || filters.includeCompactions) parts.add(l10n("任务计划"))
+    return if (parts.isEmpty()) l10n("仅对话内容") else parts.joinToString("、")
 }

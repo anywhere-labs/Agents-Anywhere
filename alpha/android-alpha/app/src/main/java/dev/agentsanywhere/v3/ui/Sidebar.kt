@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -353,18 +355,18 @@ fun Sidebar() {
             anchor = anchor,
             alignEnd = true,
             items = listOf(
-                MenuItem("打开对话", "MessageSquareText") { navigation.openConversation(session.deviceId, session.id) },
-                MenuItem(if (session.pinned) "取消置顶" else "置顶", if (session.pinned) "PinOff" else "Pin") {
+                MenuItem(l10n("打开对话"), "MessageSquareText") { navigation.openConversation(session.deviceId, session.id) },
+                MenuItem(if (session.pinned) l10n("取消置顶") else l10n("置顶"), if (session.pinned) "PinOff" else "Pin") {
                     assembly.sidebarProjection.togglePinSession(session.deviceId, session.id, !session.pinned)
                 },
-                MenuItem("重命名", "Pencil") {
+                MenuItem(l10n("重命名"), "Pencil") {
                     navigation.openRenameConversationPrompt(session.deviceId, session.id, session.title)
                 },
-                MenuItem("复制对话 ID", "Copy", divider = true) {
+                MenuItem(l10n("复制对话 ID"), "Copy", divider = true) {
                     assembly.bridgeCoordinator.copyToClipboard(session.id)
-                    navigation.showToast("已复制对话 ID", "success")
+                    navigation.showToast(l10n("已复制对话 ID"), "success")
                 },
-                MenuItem("隐藏对话", "EyeOff") { assembly.sidebarProjection.hideSession(session.deviceId, session.id) },
+                MenuItem(l10n("隐藏对话"), "EyeOff") { assembly.sidebarProjection.hideSession(session.deviceId, session.id) },
             ),
         )
     }
@@ -374,14 +376,14 @@ fun Sidebar() {
             anchor = anchor,
             alignEnd = true,
             items = listOf(
-                MenuItem("在此项目新建对话", "SquarePen") {
+                MenuItem(l10n("在此项目新建对话"), "SquarePen") {
                     navigation.openNewConversation(deviceId = project.deviceId, cwd = project.cwd)
                 },
-                MenuItem(if (project.pinned) "取消置顶" else "置顶项目", if (project.pinned) "PinOff" else "Pin") {
+                MenuItem(if (project.pinned) l10n("取消置顶") else l10n("置顶项目"), if (project.pinned) "PinOff" else "Pin") {
                     assembly.sidebarProjection.togglePinProject(project.deviceId, project.projectId, project.cwd, project.name, !project.pinned)
                 },
-                MenuItem("重命名项目", "Pencil") { renamingProject = project },
-                MenuItem("隐藏项目", "EyeOff", divider = true) {
+                MenuItem(l10n("重命名项目"), "Pencil") { renamingProject = project },
+                MenuItem(l10n("隐藏项目"), "EyeOff", divider = true) {
                     assembly.sidebarProjection.hideProject(project.deviceId, project.projectId, project.cwd, project.name)
                 },
             ),
@@ -396,14 +398,14 @@ fun Sidebar() {
         val isCloudRelayed = (lanMeta as? dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed)?.entry?.viaCloud == true
         val isLan = lanMeta != null
         val items = mutableListOf(
-            MenuItem("打开设备页", "Monitor") { navigation.openDevice(device.id) },
-            MenuItem("设备设置", "Settings") { navigation.openDeviceSettings(device.id) },
+            MenuItem(l10n("打开设备页"), "Monitor") { navigation.openDevice(device.id) },
+            MenuItem(l10n("设备设置"), "Settings") { navigation.openDeviceSettings(device.id) },
         )
         if (isLan) {
             if (lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed) {
                 items.add(
                     MenuItem(
-                        "中转链路",
+                        l10n("中转链路"),
                         if (isCloudRelayed) "Waypoints" else "Wifi",
                     ) {
                         navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
@@ -411,7 +413,7 @@ fun Sidebar() {
                 )
                 if (lanMeta.entry.viaCloud) {
                     items.add(
-                        MenuItem("中转主机本地直连设置", "Wifi") {
+                        MenuItem(l10n("中转主机本地直连设置"), "Wifi") {
                             navigation.openDeviceSettings(
                                 lanMeta.entry.relayHostDeviceId,
                                 dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
@@ -420,56 +422,56 @@ fun Sidebar() {
                     )
                 }
             }
-            items.add(MenuItem("重新连接", "RefreshCw") { workspace.reconnectLanPeer(device.id) })
+            items.add(MenuItem(l10n("重新连接"), "RefreshCw") { workspace.reconnectLanPeer(device.id) })
         } else if (!shared) {
             items.add(
-                MenuItem("本地直连", "Wifi") {
+                MenuItem(l10n("本地直连"), "Wifi") {
                     navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
             items.add(
-                MenuItem("分享设备", "Users") {
+                MenuItem(l10n("分享设备"), "Users") {
                     navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
                 },
             )
         }
-        items.add(MenuItem("在此设备新建对话", "SquarePen") { navigation.openNewConversation(deviceId = device.id) })
+        items.add(MenuItem(l10n("在此设备新建对话"), "SquarePen") { navigation.openNewConversation(deviceId = device.id) })
         items.add(
-            MenuItem("复制设备 ID", "Copy", divider = true) {
+            MenuItem(l10n("复制设备 ID"), "Copy", divider = true) {
                 assembly.bridgeCoordinator.copyToClipboard(device.id)
-                navigation.showToast("已复制设备 ID", "success")
+                navigation.showToast(l10n("已复制设备 ID"), "success")
             },
         )
         if (isLanDirect) {
             items.add(
-                MenuItem("断开连接", "WifiOff", destructive = true, divider = true) {
+                MenuItem(l10n("断开连接"), "WifiOff", destructive = true, divider = true) {
                     navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                 },
             )
         } else if (!isLan) {
             if (assembly.deviceTopology.isDeviceNormalDowngraded(device)) {
                 items.add(
-                    MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
+                    MenuItem(l10n("以标准保护重新连接"), "ShieldAlert", destructive = true) {
                         assembly.deviceTrust.requestNormalFallbackConfirm(device.id)
                     },
                 )
             } else if (device.modeHint == "encrypted" && !assembly.deviceTopology.isDevicePaired(device.id)) {
                 items.add(
-                    MenuItem("核对 8 位安全码", "ShieldCheck") {
+                    MenuItem(l10n("核对 8 位安全码"), "ShieldCheck") {
                         navigation.sasPairingSheet = SasPairingUiState.Ready(device.id, assembly.deviceTopology.resolveDeviceName(device.id))
                     },
                 )
             }
             if (assembly.deviceTopology.isDevicePaired(device.id)) {
                 items.add(
-                    MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
+                    MenuItem(l10n("取消配对"), "Unlink", destructive = true, divider = true) {
                         assembly.deviceTrust.requestUnpairDeviceConfirm(device.id)
                     },
                 )
             }
             if (shared) {
                 items.add(
-                    MenuItem("退出共享", "LogOut", destructive = true, divider = !assembly.deviceTopology.isDevicePaired(device.id)) {
+                    MenuItem(l10n("退出共享"), "LogOut", destructive = true, divider = !assembly.deviceTopology.isDevicePaired(device.id)) {
                         navigation.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                     },
                 )
@@ -534,7 +536,7 @@ fun Sidebar() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassButton(
-                        title = "新对话",
+                        title = l10n("新对话"),
                         symbol = "SquarePen",
                         prominent = true,
                         height = 48.dp,
@@ -547,7 +549,7 @@ fun Sidebar() {
                     Box(
                         Modifier
                             .size(48.dp)
-                            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
+                            .pressable(Press.Scale, label = if (signedInUser != null) l10n("账号与设置") else l10n("设置")) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 // Keep the sidebar drawer open behind the sheet (1:1 iOS `SidebarView.swift`).
                                 navigation.settingsOpen = true
@@ -639,11 +641,11 @@ fun Sidebar() {
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
                             UIKitSymbol("Plus", size = 17.dp, tint = c.label)
-                            UIKitText("新对话", font = UIKitFonts.callout, weight = 500, color = c.label)
+                            UIKitText(l10n("新对话"), font = UIKitFonts.callout, weight = 500, color = c.label)
                         }
                         if (workspace.isSignedInCloud) {
                             SidebarCapsuleRow(
-                                title = "云盘",
+                                title = l10n("云盘"),
                                 symbol = "Cloud",
                                 selected = navigation.destination is PrimaryDestination.Drive,
                                 onClick = {
@@ -666,7 +668,7 @@ fun Sidebar() {
                 // 2. `工作设备` Section (always visible even when only 1 LAN primary host is connected)
                 item(key = "sec_devices") {
                     SidebarCollapsibleHeader(
-                        title = "工作设备",
+                        title = l10n("工作设备"),
                         expanded = devicesExpanded,
                         onToggle = { devicesExpanded = !devicesExpanded },
                         trailing = if (workspace.isSignedInCloud) {
@@ -675,16 +677,16 @@ fun Sidebar() {
                                     Modifier
                                         .size(28.dp)
                                         .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
-                                        .pressable(Press.Dim, label = "添加工作设备") {
+                                        .pressable(Press.Dim, label = l10n("添加工作设备")) {
                                             navigation.activeMenu = MenuRequest(
                                                 anchor = addDeviceBtnAnchor,
                                                 alignEnd = true,
                                                 items = listOf(
-                                                    MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
+                                                    MenuItem(l10n("加入共享设备（粘贴链接）"), "UserPlus") {
                                                         pasteShareInviteOpen = true
                                                     },
-                                                    MenuItem("添加自己的电脑", "Laptop") {
-                                                        navigation.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                                    MenuItem(l10n("添加自己的电脑"), "Laptop") {
+                                                        navigation.showToast(l10n("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备"), "info")
                                                     },
                                                 ),
                                             )
@@ -712,13 +714,13 @@ fun Sidebar() {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 UIKitSpinner(14.dp)
-                                UIKitText("正在连接设备…", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                                UIKitText(l10n("正在连接设备…"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                             }
                         }
                     } else if (workspace.devices.isEmpty()) {
                         item(key = "dev_empty") {
                             UIKitText(
-                                "还没有已连接的工作设备",
+                                l10n("还没有已连接的工作设备"),
                                 font = UIKitFonts.footnote,
                                 color = c.secondaryLabel,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -762,7 +764,7 @@ fun Sidebar() {
                 if (hasPinned) {
                     item(key = "sec_pinned") {
                         SidebarCollapsibleHeader(
-                            title = "置顶",
+                            title = l10n("置顶"),
                             expanded = pinnedExpanded,
                             onToggle = { pinnedExpanded = !pinnedExpanded },
                         )
@@ -806,7 +808,7 @@ fun Sidebar() {
                                 if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
                                     item(key = "pin_more_${proj.id}") {
                                         SidebarShowMoreRow(
-                                            text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                            text = if (showAll) l10n("收起对话") else l10n("展开其余 {0} 条对话", part.overflowCount),
                                             indented = true,
                                             onClick = {
                                                 expandedSessionProjects = if (showAll) {
@@ -839,7 +841,7 @@ fun Sidebar() {
                 // 4. `项目` Section (3-dot filter/sort button + `+` create project)
                 item(key = "sec_projects") {
                     SidebarCollapsibleHeader(
-                        title = "项目",
+                        title = l10n("项目"),
                         expanded = projectsExpanded,
                         onToggle = { projectsExpanded = !projectsExpanded },
                         leadingAccessory = {
@@ -847,11 +849,11 @@ fun Sidebar() {
                                 Modifier
                                     .size(28.dp)
                                     .onGloballyPositioned { filterMenuAnchor = it.boundsInRoot() }
-                                    .pressable(Press.Dim, label = "筛选项目与对话") {
+                                    .pressable(Press.Dim, label = l10n("筛选项目与对话")) {
                                         val menuItems = mutableListOf<MenuItem>()
                                         menuItems.add(
                                             MenuItem(
-                                                "全部设备",
+                                                l10n("全部设备"),
                                                 if (filterDeviceId == "all") "Check" else null,
                                             ) { filterDeviceId = "all" },
                                         )
@@ -866,7 +868,7 @@ fun Sidebar() {
                                         if (availableAgentsForFilter.isNotEmpty()) {
                                             menuItems.add(
                                                 MenuItem(
-                                                    "全部 Agent",
+                                                    l10n("全部 Agent"),
                                                     if (filterAgentId == "all") "Check" else null,
                                                     divider = true,
                                                 ) { filterAgentId = "all" },
@@ -882,20 +884,20 @@ fun Sidebar() {
                                         }
                                         menuItems.add(
                                             MenuItem(
-                                                "最近活动排序",
+                                                l10n("最近活动排序"),
                                                 if (settings.sortMode == "recent") "Check" else null,
                                                 divider = true,
                                             ) { settings.updateSortMode("recent") },
                                         )
                                         menuItems.add(
                                             MenuItem(
-                                                "手动排序",
+                                                l10n("手动排序"),
                                                 if (settings.sortMode == "manual") "Check" else null,
                                             ) { settings.updateSortMode("manual") },
                                         )
                                         if (hasActiveFilter) {
                                             menuItems.add(
-                                                MenuItem("清除筛选", "X", divider = true) {
+                                                MenuItem(l10n("清除筛选"), "X", divider = true) {
                                                     filterDeviceId = "all"
                                                     filterAgentId = "all"
                                                 },
@@ -928,7 +930,7 @@ fun Sidebar() {
                                 Box(
                                     Modifier
                                         .size(28.dp)
-                                        .pressable(Press.Dim, label = "添加项目") {
+                                        .pressable(Press.Dim, label = l10n("添加项目")) {
                                             creatingProjectForDevice = if (filterDeviceId != "all") filterDeviceId else accessibleDev.id
                                         },
                                     contentAlignment = Alignment.Center,
@@ -944,13 +946,13 @@ fun Sidebar() {
                         item(key = "proj_empty") {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 UIKitText(
-                                    if (hasActiveFilter) "没有符合当前筛选条件的项目或对话" else "暂无项目，点按上方「新对话」即可开始",
+                                    if (hasActiveFilter) l10n("没有符合当前筛选条件的项目或对话") else l10n("暂无项目，点按上方「新对话」即可开始"),
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                 )
                                 if (hasActiveFilter) {
                                     UIKitText(
-                                        "清除筛选条件",
+                                        l10n("清除筛选条件"),
                                         font = UIKitFonts.footnote,
                                         weight = 500,
                                         color = c.label,
@@ -1009,7 +1011,7 @@ fun Sidebar() {
                                 if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
                                     item(key = "reg_more_${proj.id}") {
                                         SidebarShowMoreRow(
-                                            text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                            text = if (showAll) l10n("收起对话") else l10n("展开其余 {0} 条对话", part.overflowCount),
                                             indented = true,
                                             onClick = {
                                                 expandedSessionProjects = if (showAll) {
@@ -1026,7 +1028,7 @@ fun Sidebar() {
                         if (hiddenProjectsCount > 0 || (showAllProjects && homeSections.regular.size > PROJECT_PREVIEW_LIMIT)) {
                             item(key = "reg_proj_more") {
                                 SidebarShowMoreRow(
-                                    text = if (showAllProjects) "收起项目" else "展开其余 $hiddenProjectsCount 个项目",
+                                    text = if (showAllProjects) l10n("收起项目") else l10n("展开其余 {0} 个项目", hiddenProjectsCount),
                                     indented = false,
                                     onClick = { showAllProjects = !showAllProjects },
                                 )
@@ -1040,7 +1042,7 @@ fun Sidebar() {
                     val hasUnread = homeSections.recentTemporary.any { settings.isSessionUnreadVisible(it) }
                     item(key = "sec_recent") {
                         SidebarCollapsibleHeader(
-                            title = "最近",
+                            title = l10n("最近"),
                             expanded = recentExpanded,
                             onToggle = { recentExpanded = !recentExpanded },
                             trailing = {
@@ -1048,7 +1050,7 @@ fun Sidebar() {
                                     Box(
                                         Modifier
                                             .size(28.dp)
-                                            .pressable(Press.Dim, label = "全部标为已读") {
+                                            .pressable(Press.Dim, label = l10n("全部标为已读")) {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 assembly.sidebarProjection.markAllSessionsRead()
                                             },
@@ -1090,7 +1092,7 @@ fun Sidebar() {
                         if (recentOverflow > 0 || (showAllRecent && homeSections.recentTemporary.size > RECENT_SESSION_PREVIEW_LIMIT)) {
                             item(key = "rec_more") {
                                 SidebarShowMoreRow(
-                                    text = if (showAllRecent) "收起对话" else "展开其余 $recentOverflow 条对话",
+                                    text = if (showAllRecent) l10n("收起对话") else l10n("展开其余 {0} 条对话", recentOverflow),
                                     indented = false,
                                     onClick = { showAllRecent = !showAllRecent },
                                 )
@@ -1144,7 +1146,7 @@ fun Sidebar() {
             ) {
                 item(key = "enc_back") {
                     SidebarCapsuleRow(
-                        title = "返回工作台",
+                        title = l10n("返回工作台"),
                         symbol = "ArrowLeft",
                         selected = false,
                         muted = true,
@@ -1181,17 +1183,17 @@ fun Sidebar() {
                                 UIKitText(assembly.deviceTopology.resolveDeviceName(dev.id), font = UIKitFonts.body, weight = 500, color = c.label, maxLines = 1)
                                 UIKitText(
                                     when {
-                                        isNormalDowngraded -> "已切回标准保护 · 已拦截"
+                                        isNormalDowngraded -> l10n("已切回标准保护 · 已拦截")
                                         isShared -> DeviceSync.formatSharedDeviceSubtitle(
                                             ownerDisplayName = dev.ownerDisplayName,
                                             online = isOnline,
                                             remoteEncrypted = isRemoteEnc,
                                             paired = isPaired,
                                         )
-                                        !isOnline -> "端到端加密 · 离线"
-                                        isPaired && encConnError != null -> "端到端加密 · 连接受阻"
-                                        isPaired -> "端到端加密 · 已连接"
-                                        else -> "端到端加密 · 未配对"
+                                        !isOnline -> l10n("端到端加密 · 离线")
+                                        isPaired && encConnError != null -> l10n("端到端加密 · 连接受阻")
+                                        isPaired -> l10n("端到端加密 · 已连接")
+                                        else -> l10n("端到端加密 · 未配对")
                                     },
                                     font = UIKitFonts.footnote,
                                     color = if (isNormalDowngraded || encConnError != null) c.orange else c.secondaryLabel,
@@ -1202,7 +1204,7 @@ fun Sidebar() {
                                 Modifier
                                     .size(28.dp)
                                     .onGloballyPositioned { encMenuAnchor = it.boundsInRoot() }
-                                    .pressable(Press.Dim, label = "设备操作") { openDeviceContextMenu(dev, encMenuAnchor) },
+                                    .pressable(Press.Dim, label = l10n("设备操作")) { openDeviceContextMenu(dev, encMenuAnchor) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 UIKitSymbol("Ellipsis", size = 15.dp, tint = c.secondaryLabel)
@@ -1222,7 +1224,7 @@ fun Sidebar() {
                                 ) {
                                     UIKitSymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
                                     UIKitText(
-                                        "这台设备已切换为标准保护，但本机仍要求端到端加密连接。更新信任后即可重新连接。",
+                                        l10n("这台设备已切换为标准保护，但本机仍要求端到端加密连接。更新信任后即可重新连接。"),
                                         font = UIKitFonts.footnote,
                                         color = c.secondaryLabel,
                                         modifier = Modifier.weight(1f),
@@ -1241,7 +1243,7 @@ fun Sidebar() {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-                                    UIKitText("以标准保护重新连接", font = UIKitFonts.subheadline, weight = 500, color = c.orange)
+                                    UIKitText(l10n("以标准保护重新连接"), font = UIKitFonts.subheadline, weight = 500, color = c.orange)
                                 }
                             }
                         }
@@ -1253,9 +1255,9 @@ fun Sidebar() {
                             ) {
                                 UIKitText(
                                     if (isShared) {
-                                        "这台共享设备已开启端到端加密。点击发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
+                                        l10n("这台共享设备已开启端到端加密。点击发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。")
                                     } else {
-                                        "这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。"
+                                        l10n("这台设备已开启端到端加密。核对两台屏幕上的 8 位安全码后，即可浏览项目与对话。")
                                     },
                                     font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
@@ -1274,7 +1276,7 @@ fun Sidebar() {
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         UIKitSymbol("ShieldCheck", size = 16.dp, tint = c.label)
-                                        UIKitText("核对安全码并连接", font = UIKitFonts.subheadline, weight = 500, color = c.label)
+                                        UIKitText(l10n("核对安全码并连接"), font = UIKitFonts.subheadline, weight = 500, color = c.label)
                                     }
                                 }
                             }
@@ -1302,7 +1304,7 @@ fun Sidebar() {
                                                     .pressable(Press.Dim) { assembly.deviceTrust.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
-                                                UIKitText("取消配对", font = UIKitFonts.caption, weight = 500, color = c.red)
+                                                UIKitText(l10n("取消配对"), font = UIKitFonts.caption, weight = 500, color = c.red)
                                             }
                                         } else {
                                             Box(
@@ -1312,7 +1314,7 @@ fun Sidebar() {
                                                     .pressable(Press.Dim) { assembly.deviceTrust.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
-                                                UIKitText("重试连接", font = UIKitFonts.caption, weight = 500, color = c.label)
+                                                UIKitText(l10n("重试连接"), font = UIKitFonts.caption, weight = 500, color = c.label)
                                             }
                                         }
                                     }
@@ -1343,13 +1345,13 @@ fun Sidebar() {
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
                                 UIKitSymbol("Plus", size = 17.dp, tint = c.label)
-                                UIKitText("新对话", font = UIKitFonts.callout, weight = 500, color = c.label)
+                                UIKitText(l10n("新对话"), font = UIKitFonts.callout, weight = 500, color = c.label)
                             }
                         }
                         if (encSections.pinned.isNotEmpty() || encPinnedSessions.isNotEmpty()) {
                             item(key = "enc_sec_pinned") {
                                 SidebarCollapsibleHeader(
-                                    title = "置顶",
+                                    title = l10n("置顶"),
                                     expanded = encPinnedExpanded,
                                     onToggle = { encPinnedExpanded = !encPinnedExpanded },
                                 )
@@ -1390,7 +1392,7 @@ fun Sidebar() {
                                     if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
                                         item(key = "enc_pin_more_${proj.id}") {
                                             SidebarShowMoreRow(
-                                                text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                                text = if (showAll) l10n("收起对话") else l10n("展开其余 {0} 条对话", part.overflowCount),
                                                 indented = true,
                                                 onClick = {
                                                     expandedSessionProjects = if (showAll) {
@@ -1420,14 +1422,14 @@ fun Sidebar() {
 
                         item(key = "enc_sec_projects") {
                             SidebarCollapsibleHeader(
-                                title = "项目",
+                                title = l10n("项目"),
                                 expanded = encProjectsExpanded,
                                 onToggle = { encProjectsExpanded = !encProjectsExpanded },
                                 trailing = {
                                     Box(
                                         Modifier
                                             .size(28.dp)
-                                            .pressable(Press.Dim, label = "创建项目") {
+                                            .pressable(Press.Dim, label = l10n("创建项目")) {
                                                 creatingProjectForDevice = dev.id
                                             },
                                         contentAlignment = Alignment.Center,
@@ -1441,7 +1443,7 @@ fun Sidebar() {
                             if (encSections.regular.isEmpty()) {
                                 item(key = "enc_proj_empty") {
                                     UIKitText(
-                                        "还没有项目，点右上角「+」创建或直接开始新对话",
+                                        l10n("还没有项目，点右上角「+」创建或直接开始新对话"),
                                         font = UIKitFonts.footnote,
                                         color = c.secondaryLabel,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1488,7 +1490,7 @@ fun Sidebar() {
                                     if (part.overflowCount > 0 || (showAll && proj.sessions.size > PROJECT_SESSION_PREVIEW_LIMIT)) {
                                         item(key = "enc_more_${proj.id}") {
                                             SidebarShowMoreRow(
-                                                text = if (showAll) "收起对话" else "展开其余 ${part.overflowCount} 条对话",
+                                                text = if (showAll) l10n("收起对话") else l10n("展开其余 {0} 条对话", part.overflowCount),
                                                 indented = true,
                                                 onClick = {
                                                     expandedSessionProjects = if (showAll) {
@@ -1505,7 +1507,7 @@ fun Sidebar() {
                             if (hiddenEncProjects > 0 || (showAllEncProjects && encSections.regular.size > PROJECT_PREVIEW_LIMIT)) {
                                 item(key = "enc_proj_more") {
                                     SidebarShowMoreRow(
-                                        text = if (showAllEncProjects) "收起项目" else "展开其余 $hiddenEncProjects 个项目",
+                                        text = if (showAllEncProjects) l10n("收起项目") else l10n("展开其余 {0} 个项目", hiddenEncProjects),
                                         indented = false,
                                         onClick = { showAllEncProjects = !showAllEncProjects },
                                     )
@@ -1517,7 +1519,7 @@ fun Sidebar() {
                         if (encSections.recentTemporary.isNotEmpty()) {
                             item(key = "enc_sec_recent") {
                                 SidebarCollapsibleHeader(
-                                    title = "最近",
+                                    title = l10n("最近"),
                                     expanded = encRecentExpanded,
                                     onToggle = { encRecentExpanded = !encRecentExpanded },
                                 )
@@ -1550,7 +1552,7 @@ fun Sidebar() {
                             if (encRecentOverflow > 0 || (showAllEncRecent && encSections.recentTemporary.size > RECENT_SESSION_PREVIEW_LIMIT)) {
                                 item(key = "enc_rec_more") {
                                     SidebarShowMoreRow(
-                                        text = if (showAllEncRecent) "收起对话" else "展开其余 $encRecentOverflow 条对话",
+                                        text = if (showAllEncRecent) l10n("收起对话") else l10n("展开其余 {0} 条对话", encRecentOverflow),
                                         indented = false,
                                         onClick = { showAllEncRecent = !showAllEncRecent },
                                     )
@@ -1579,10 +1581,10 @@ fun Sidebar() {
     // Rename Project Dialog
     renamingProject?.let { proj ->
         NativeRenameDialog(
-            title = "重命名项目",
+            title = l10n("重命名项目"),
             initialValue = proj.name,
-            placeholder = "项目显示名称",
-            confirmLabel = "保存名称",
+            placeholder = l10n("项目显示名称"),
+            confirmLabel = l10n("保存名称"),
             onConfirm = { next ->
                 renamingProject = null
                 assembly.sidebarProjection.renameProject(proj.deviceId, proj.projectId, proj.cwd, proj.name, next)
@@ -1594,10 +1596,10 @@ fun Sidebar() {
     // Create Project Dialog
     creatingProjectForDevice?.let { devId ->
         NativeRenameDialog(
-            title = "添加项目",
+            title = l10n("添加项目"),
             initialValue = "",
             placeholder = "/Users/name/code/project",
-            confirmLabel = "添加项目",
+            confirmLabel = l10n("添加项目"),
             onConfirm = { cwd ->
                 creatingProjectForDevice = null
                 assembly.sidebarProjection.createProject(devId, cwd, name = null)
@@ -1631,10 +1633,10 @@ private fun SidebarUpdateIndicatorButton(
     )
 
     val a11yLabel = when (displayedStatus) {
-        AppUpdateStatus.READY -> "新版本已就绪，点击安装"
-        AppUpdateStatus.DOWNLOADING -> "正在下载更新"
-        AppUpdateStatus.VERIFYING, AppUpdateStatus.INSTALLING -> "正在处理更新"
-        else -> "发现新版本，点击查看"
+        AppUpdateStatus.READY -> l10n("新版本已就绪，点击安装")
+        AppUpdateStatus.DOWNLOADING -> l10n("正在下载更新")
+        AppUpdateStatus.VERIFYING, AppUpdateStatus.INSTALLING -> l10n("正在处理更新")
+        else -> l10n("发现新版本，点击查看")
     }
 
     Box(
@@ -1758,7 +1760,7 @@ private fun SidebarCollapsibleHeader(
         Box(
             Modifier
                 .size(28.dp)
-                .pressable(Press.Dim, label = if (expanded) "收起$title" else "展开$title", onClick = onToggle),
+                .pressable(Press.Dim, label = if (expanded) l10n("收起{0}", title) else l10n("展开{0}", title), onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
             UIKitSymbol(
@@ -2117,7 +2119,7 @@ private fun SidebarProjectRow(
         Box(
             Modifier
                 .size(28.dp)
-                .pressable(Press.Dim, label = "在${project.name}新建对话", onClick = onNewSession),
+                .pressable(Press.Dim, label = l10n("在{0}新建对话", project.name), onClick = onNewSession),
             contentAlignment = Alignment.Center,
         ) {
             UIKitSymbol("SquarePen", size = 15.dp, tint = c.secondaryLabel)
@@ -2180,7 +2182,7 @@ private fun SidebarSessionRow(
         }
 
         UIKitText(
-            session.title.ifBlank { "未命名对话" },
+            session.title.ifBlank { l10n("未命名对话") },
             font = UIKitFonts.callout,
             weight = if (selected || unreadVisible) 500 else 400,
             color = c.label,
@@ -2212,7 +2214,7 @@ private fun SidebarSessionRow(
                 Modifier
                     .size(32.dp)
                     .onGloballyPositioned { ellipsisBounds = it.boundsInRoot() }
-                    .pressable(Press.Dim, label = "对话选项") { onMenu(ellipsisBounds) },
+                    .pressable(Press.Dim, label = l10n("对话选项")) { onMenu(ellipsisBounds) },
                 contentAlignment = Alignment.Center,
             ) {
                 UIKitSymbol("Ellipsis", size = 16.dp, tint = c.secondaryLabel)
@@ -2239,17 +2241,17 @@ private fun SidebarShowMoreRow(
     }
 }
 
-private val monthDayFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
+private val monthDayFmt: DateTimeFormatter = DateTimeFormatter.ofPattern(l10n("M月d日"), Locale.CHINA)
 
 private fun formatShortAgo(iso: String): String {
     val instant = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
     val seconds = Duration.between(instant, Instant.now()).seconds.coerceAtLeast(0L)
     return when {
-        seconds < 60L -> "刚刚"
-        seconds < 3600L -> "${(seconds + 30L) / 60L} 分钟"
-        seconds < 86400L -> "${(seconds + 1800L) / 3600L} 小时"
-        seconds < 7 * 86400L -> "${(seconds + 43200L) / 86400L} 天"
-        seconds < 35 * 86400L -> "${(seconds + 3 * 86400L) / (7 * 86400L)} 周"
+        seconds < 60L -> l10n("刚刚")
+        seconds < 3600L -> l10n("{0} 分钟", (seconds + 30L) / 60L)
+        seconds < 86400L -> l10n("{0} 小时", (seconds + 1800L) / 3600L)
+        seconds < 7 * 86400L -> l10n("{0} 天", (seconds + 43200L) / 86400L)
+        seconds < 35 * 86400L -> l10n("{0} 周", (seconds + 3 * 86400L) / (7 * 86400L))
         else -> instant.atZone(ZoneId.systemDefault()).format(monthDayFmt)
     }
 }

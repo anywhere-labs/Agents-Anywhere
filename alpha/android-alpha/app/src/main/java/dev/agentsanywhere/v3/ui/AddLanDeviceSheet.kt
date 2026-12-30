@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
@@ -176,7 +178,7 @@ fun AddLanDeviceSheet(
         )
     }
     val currentPage = stack.current
-    var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
+    var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing(l10n("正在连接…"))) }
     val isConnectedPhase = currentPage == LanConnectPage.Pairing && pairingPhase is LanPairingPhase.Connected
 
     ModalSheet(
@@ -235,7 +237,7 @@ fun AddLanDeviceSheet(
         val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             cameraGranted = granted
             if (!granted) {
-                scannerError = "未获得相机权限，你可以在系统设置中开启，或点击下方「从剪贴板读取配对链接」。"
+                scannerError = l10n("未获得相机权限，你可以在系统设置中开启，或点击下方「从剪贴板读取配对链接」。")
             }
         }
 
@@ -276,8 +278,8 @@ fun AddLanDeviceSheet(
                 pairingPhase = LanPairingPhase.Connected(record)
             } else {
                 pairingPhase = LanPairingPhase.Failed(
-                    title = "建立加密连接失败",
-                    message = "已完成配对，但建立加密连接失败：$tunnelErr",
+                    title = l10n("建立加密连接失败"),
+                    message = l10n("已完成配对，但建立加密连接失败：{0}", tunnelErr),
                 )
             }
         }
@@ -288,8 +290,8 @@ fun AddLanDeviceSheet(
             val parsed = LanCrypto.parseLanPairingUri(trimmed)
             if (parsed == null) {
                 pairingPhase = LanPairingPhase.Failed(
-                    title = "无效的配对链接",
-                    message = "不是有效的内网配对链接（需以 aa-lan://v1? 开头）。",
+                    title = l10n("无效的配对链接"),
+                    message = l10n("不是有效的内网配对链接（需以 aa-lan://v1? 开头）。"),
                 )
                 push(LanConnectPage.Pairing)
                 return
@@ -345,15 +347,15 @@ fun AddLanDeviceSheet(
                     throw e
                 } catch (blocked: LanPairingBlockedException) {
                     pairingPhase = LanPairingPhase.Failed(
-                        title = "已在设备列表中",
+                        title = l10n("已在设备列表中"),
                         message = blocked.decision.userMessage(),
                         blocked = true,
                     )
                 } catch (err: Throwable) {
                     pairingPhase = LanPairingPhase.Failed(
-                        title = "无法完成连接",
+                        title = l10n("无法完成连接"),
                         message = err.message?.takeIf { it.isNotBlank() }
-                            ?: "请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。",
+                            ?: l10n("请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"),
                     )
                 }
             }
@@ -363,12 +365,12 @@ fun AddLanDeviceSheet(
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
             if (pasted.isEmpty()) {
-                onError("剪贴板为空，请先在电脑端复制 aa-lan://v1 配对链接。")
+                onError(l10n("剪贴板为空，请先在电脑端复制 aa-lan://v1 配对链接。"))
                 return
             }
             val parsed = LanCrypto.parseLanPairingUri(pasted)
             if (parsed == null) {
-                onError("剪贴板内容不是有效的 aa-lan://v1 配对链接，请重新复制。")
+                onError(l10n("剪贴板内容不是有效的 aa-lan://v1 配对链接，请重新复制。"))
                 return
             }
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -398,7 +400,7 @@ fun AddLanDeviceSheet(
                             LanEndpoint(host = "192.168.8.198", port = 17420, kind = LanEndpointKind.LAN.wire),
                             LanEndpoint(host = "100.64.0.8", port = 17420, kind = LanEndpointKind.VPN.wire),
                         ),
-                        deviceName = "Mac Studio · 办公室",
+                        deviceName = l10n("Mac Studio · 办公室"),
                         deviceColor = "rose",
                         pairToken = "preview-token",
                     )
@@ -408,7 +410,7 @@ fun AddLanDeviceSheet(
                 "connected" -> {
                     val previewRecord = LanPeerRecord(
                         peerDeviceId = "lan-mac-studio",
-                        name = "Mac Studio · 办公室",
+                        name = l10n("Mac Studio · 办公室"),
                         deviceColor = "emerald",
                         platform = "darwin",
                         e2ePublicKey = "preview-pub",
@@ -442,8 +444,8 @@ fun AddLanDeviceSheet(
                     throw e
                 } catch (err: Throwable) {
                     pairingPhase = LanPairingPhase.Failed(
-                        title = "配对中断",
-                        message = err.message ?: "与目标电脑失去连接，请重试。",
+                        title = l10n("配对中断"),
+                        message = err.message ?: l10n("与目标电脑失去连接，请重试。"),
                     )
                     return@LaunchedEffect
                 }
@@ -484,7 +486,7 @@ fun AddLanDeviceSheet(
                     }
                     is LanPairingPollOutcome.TerminalError -> {
                         pairingPhase = LanPairingPhase.Failed(
-                            title = "配对未完成",
+                            title = l10n("配对未完成"),
                             message = poll.message,
                         )
                         return@LaunchedEffect
@@ -505,7 +507,7 @@ fun AddLanDeviceSheet(
             when (page) {
                 LanConnectPage.NearbyRoot -> {
                     SheetLargeTitleHeader(
-                        title = "在局域网内使用",
+                        title = l10n("在局域网内使用"),
                         showCloseButton = false,
                     )
                     LanNearbyRootContent(
@@ -521,7 +523,7 @@ fun AddLanDeviceSheet(
                         },
                         onSelectDiscovered = { peer ->
                             beginPairing(
-                                label = "正在连接「${peer.displayName}」…",
+                                label = l10n("正在连接「{0}」…", peer.displayName),
                                 endpoints = peer.toLanEndpoints(),
                                 expectedDeviceId = peer.deviceId,
                             )
@@ -538,7 +540,7 @@ fun AddLanDeviceSheet(
                 }
 
                 LanConnectPage.Scanner -> {
-                    SheetSubpageHeader(title = "扫码添加设备", onBack = ::pop)
+                    SheetSubpageHeader(title = l10n("扫码添加设备"), onBack = ::pop)
                     LanScannerSubpageContent(
                         dark = dark,
                         cameraGranted = cameraGranted,
@@ -550,7 +552,7 @@ fun AddLanDeviceSheet(
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     presentUriConfirmation(raw, fromExternalLink = false)
                                 } else {
-                                    scannerError = "这不是有效的内网配对二维码（需以 aa-lan://v1? 开头）。"
+                                    scannerError = l10n("这不是有效的内网配对二维码（需以 aa-lan://v1? 开头）。")
                                 }
                             }
                         },
@@ -562,7 +564,7 @@ fun AddLanDeviceSheet(
                 }
 
                 LanConnectPage.Manual -> {
-                    SheetSubpageHeader(title = "手动添加", onBack = ::pop)
+                    SheetSubpageHeader(title = l10n("手动添加"), onBack = ::pop)
                     LanManualSubpageContent(
                         addressInput = addressInput,
                         portInput = portInput,
@@ -584,7 +586,7 @@ fun AddLanDeviceSheet(
                                 }
                                 is LanCrypto.ManualAddressParseResult.Endpoint -> {
                                     beginPairing(
-                                        label = "正在探测 ${parsed.endpoint.key}…",
+                                        label = l10n("正在探测 {0}…", parsed.endpoint.key),
                                         endpoints = listOf(parsed.endpoint),
                                     )
                                 }
@@ -601,15 +603,15 @@ fun AddLanDeviceSheet(
 
                 is LanConnectPage.ConfirmUri -> {
                     if (openedFromExternalLink) {
-                        SheetInlineRootHeader(title = "确认连接")
+                        SheetInlineRootHeader(title = l10n("确认连接"))
                     } else {
-                        SheetSubpageHeader(title = "确认连接", onBack = ::pop)
+                        SheetSubpageHeader(title = l10n("确认连接"), onBack = ::pop)
                     }
                     LanConfirmUriSubpageContent(
                         payload = page.payload,
                         onConfirmConnect = { displayName ->
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            beginPairing(label = "正在连接「$displayName」…", uri = page.rawUri)
+                            beginPairing(label = l10n("正在连接「{0}」…", displayName), uri = page.rawUri)
                         },
                         onCancel = {
                             if (openedFromExternalLink) {
@@ -624,11 +626,11 @@ fun AddLanDeviceSheet(
                 LanConnectPage.Pairing -> {
                     if (!isConnectedPhase) {
                         val pairingTitle = when (pairingPhase) {
-                            is LanPairingPhase.Probing -> "正在连接"
-                            is LanPairingPhase.WaitingAllow -> "等待电脑确认"
-                            is LanPairingPhase.ConfirmSas -> "核对安全码"
+                            is LanPairingPhase.Probing -> l10n("正在连接")
+                            is LanPairingPhase.WaitingAllow -> l10n("等待电脑确认")
+                            is LanPairingPhase.ConfirmSas -> l10n("核对安全码")
                             is LanPairingPhase.Connected -> ""
-                            is LanPairingPhase.Failed -> "配对设备"
+                            is LanPairingPhase.Failed -> l10n("配对设备")
                         }
                         SheetSubpageHeader(title = pairingTitle, onBack = ::pop)
                     }
@@ -659,7 +661,7 @@ fun AddLanDeviceSheet(
                             pairingJob?.cancel()
                             pairingJob = null
                             pop()
-                            navigation.showToast("已拒绝此次配对连接", "info")
+                            navigation.showToast(l10n("已拒绝此次配对连接"), "info")
                         },
                         onRetryFailed = { blocked ->
                             if (blocked) handleDismiss() else pop()
@@ -691,13 +693,13 @@ private fun LanNearbyRootContent(
     val scanning = discoverySnapshot.isSearching
     val discoveryError = discoverySnapshot.errorMessage ?: when (discoverySnapshot.availability) {
         LanDiscoveryAvailability.PERMISSION_DENIED ->
-            "未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。"
+            l10n("未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。")
         LanDiscoveryAvailability.UNSUPPORTED ->
-            "当前设备或系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+            l10n("当前设备或系统不支持局域网自动发现，请使用扫码或手动输入地址。")
         LanDiscoveryAvailability.UNAVAILABLE ->
-            "局域网自动发现暂不可用，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。"
+            l10n("局域网自动发现暂不可用，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。")
         LanDiscoveryAvailability.UNKNOWN ->
-            "暂无法确认局域网发现状态，如未发现设备请使用扫码或手动输入地址。"
+            l10n("暂无法确认局域网发现状态，如未发现设备请使用扫码或手动输入地址。")
         LanDiscoveryAvailability.IDLE, LanDiscoveryAvailability.ACTIVE -> null
     }
 
@@ -756,21 +758,21 @@ private fun LanNearbyRootContent(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         UIKitText(
-                            "已连接「${existingHost.name}」",
+                            l10n("已连接「{0}」", existingHost.name),
                             font = UIKitFonts.subheadline,
                             weight = 600,
                             color = c.label,
                             maxLines = 1,
                         )
                         UIKitText(
-                            "可直接进入工作台继续使用",
+                            l10n("可直接进入工作台继续使用"),
                             font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                             maxLines = 1,
                         )
                     }
                     GlassButton(
-                        title = "进入",
+                        title = l10n("进入"),
                         prominent = true,
                         height = 34.dp,
                         font = UIKitFonts.footnote,
@@ -786,7 +788,7 @@ private fun LanNearbyRootContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 UIKitText(
-                    "附近的设备",
+                    l10n("附近的设备"),
                     font = UIKitFonts.headline,
                     weight = 600,
                     color = c.label,
@@ -805,7 +807,7 @@ private fun LanNearbyRootContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         UIKitSymbol("RefreshCw", size = 13.dp, tint = c.secondaryLabel)
-                        UIKitText("重新扫描", font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
+                        UIKitText(l10n("重新扫描"), font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
                     }
                 }
             }
@@ -842,14 +844,14 @@ private fun LanNearbyRootContent(
                         UIKitSymbol("Wifi", size = 28.dp, tint = c.secondaryLabel)
                     }
                     UIKitText(
-                        if (scanning) "正在扫描局域网内的设备…" else "暂未发现附近的设备",
+                        if (scanning) l10n("正在扫描局域网内的设备…") else l10n("暂未发现附近的设备"),
                         font = UIKitFonts.subheadline,
                         weight = 500,
                         color = c.label,
                         align = TextAlign.Center,
                     )
                     UIKitText(
-                        "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。",
+                        l10n("离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。"),
                         font = UIKitFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -925,7 +927,7 @@ private fun LanNearbyRootContent(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
                                 ) {
-                                    UIKitText("已在设备列表中", font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
+                                    UIKitText(l10n("已在设备列表中"), font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
                                 }
                             } else {
                                 UIKitSymbol("ChevronRight", size = 15.dp, tint = c.secondaryLabel)
@@ -960,14 +962,14 @@ private fun LanNearbyRootContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GlassButton(
-                    title = "扫码添加设备",
+                    title = l10n("扫码添加设备"),
                     symbol = "ScanQrCode",
                     prominent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenScanner,
                 )
                 GlassButton(
-                    title = "手动添加",
+                    title = l10n("手动添加"),
                     symbol = "Server",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onOpenManual,
@@ -1003,7 +1005,7 @@ private fun LanScannerSubpageContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             UIKitText(
-                "在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。",
+                l10n("在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。"),
                 font = UIKitFonts.subheadline,
                 color = c.secondaryLabel,
             )
@@ -1036,7 +1038,7 @@ private fun LanScannerSubpageContent(
                                 horizontal = 14.dp,
                                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                             ) {
-                                UIKitText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = UIKitFonts.caption, color = UIKit.colors.label)
+                                UIKitText(l10n("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）"), font = UIKitFonts.caption, color = UIKit.colors.label)
                             }
                         }
                     }
@@ -1048,20 +1050,20 @@ private fun LanScannerSubpageContent(
                     ) {
                         UIKitSymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
                         UIKitText(
-                            "开启相机以扫描电脑端配对二维码",
+                            l10n("开启相机以扫描电脑端配对二维码"),
                             font = UIKitFonts.subheadline,
                             color = c.label,
                             align = TextAlign.Center,
                         )
                         UIKitText(
-                            "需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。",
+                            l10n("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"),
                             font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
                         )
                         Spacer(Modifier.height(2.dp))
                         GlassButton(
-                            title = "授权使用相机",
+                            title = l10n("授权使用相机"),
                             prominent = true,
                             height = UIKitMetrics.glassButtonHeight,
                             onClick = onRequestCamera,
@@ -1071,7 +1073,7 @@ private fun LanScannerSubpageContent(
             }
 
             GlassButton(
-                title = "从剪贴板读取配对链接",
+                title = l10n("从剪贴板读取配对链接"),
                 symbol = "Copy",
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onPasteFromClipboard,
@@ -1114,7 +1116,7 @@ private fun LanManualSubpageContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             UIKitText(
-                "输入电脑地址与端口，离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；首次连接需在电脑上核对 8 位安全码。",
+                l10n("输入电脑地址与端口，离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；首次连接需在电脑上核对 8 位安全码。"),
                 font = UIKitFonts.subheadline,
                 color = c.secondaryLabel,
             )
@@ -1135,7 +1137,7 @@ private fun LanManualSubpageContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     UIKitText(
-                        "地址",
+                        l10n("地址"),
                         font = UIKitFonts.body,
                         weight = 500,
                         color = c.label,
@@ -1144,7 +1146,7 @@ private fun LanManualSubpageContent(
                     Box(Modifier.weight(1f)) {
                         if (addressInput.isEmpty()) {
                             UIKitText(
-                                "192.168.1.42 或 100.88.1.9",
+                                l10n("192.168.1.42 或 100.88.1.9"),
                                 font = UIKitFonts.body,
                                 color = c.tertiaryLabel,
                                 mono = true,
@@ -1174,7 +1176,7 @@ private fun LanManualSubpageContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     UIKitText(
-                        "端口",
+                        l10n("端口"),
                         font = UIKitFonts.body,
                         weight = 500,
                         color = c.label,
@@ -1218,7 +1220,7 @@ private fun LanManualSubpageContent(
             }
 
             GlassButton(
-                title = "连接并核对安全码",
+                title = l10n("连接并核对安全码"),
                 symbol = "ArrowRight",
                 prominent = true,
                 enabled = canConnect,
@@ -1233,12 +1235,12 @@ private fun LanManualSubpageContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
-                UIKitText("或", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                UIKitText(l10n("或"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                 Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
             }
 
             GlassButton(
-                title = "粘贴配对链接",
+                title = l10n("粘贴配对链接"),
                 symbol = "Link",
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onPastePairingLink,
@@ -1252,9 +1254,9 @@ private fun LanManualSubpageContent(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                UIKitText("支持的地址格式", font = UIKitFonts.caption, weight = 600, color = c.secondaryLabel)
+                UIKitText(l10n("支持的地址格式"), font = UIKitFonts.caption, weight = 600, color = c.secondaryLabel)
                 UIKitText(
-                    "• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1]，或直接在地址栏粘贴 IP:端口 或 aa-lan://v1?… 配对链接",
+                    l10n("• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1]，或直接在地址栏粘贴 IP:端口 或 aa-lan://v1?… 配对链接"),
                     font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                 )
@@ -1276,7 +1278,7 @@ private fun LanConfirmUriSubpageContent(
     val primaryAddress = payload.endpoints.firstOrNull()?.key
     val displayName = payload.deviceName?.trim()?.takeIf { it.isNotEmpty() }
         ?: primaryAddress
-        ?: "局域网电脑"
+        ?: l10n("局域网电脑")
     val swatchColor = semanticDeviceColor(payload.deviceId, payload.deviceColor)
     val extraAddressCount = (payload.endpoints.size - 1).coerceAtLeast(0)
 
@@ -1292,7 +1294,7 @@ private fun LanConfirmUriSubpageContent(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             UIKitText(
-                "要与「$displayName」建立局域网连接吗？",
+                l10n("要与「{0}」建立局域网连接吗？", displayName),
                 font = UIKitFonts.title3,
                 color = c.secondaryLabel,
             )
@@ -1307,7 +1309,7 @@ private fun LanConfirmUriSubpageContent(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    UIKitText("目标电脑", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    UIKitText(l10n("目标电脑"), font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1336,7 +1338,7 @@ private fun LanConfirmUriSubpageContent(
                 if (primaryAddress != null) {
                     UIKitHairline()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        UIKitText("连接地址", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                        UIKitText(l10n("连接地址"), font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1351,7 +1353,7 @@ private fun LanConfirmUriSubpageContent(
                             )
                             if (extraAddressCount > 0) {
                                 UIKitText(
-                                    "等 ${payload.endpoints.size} 个地址",
+                                    l10n("等 {0} 个地址", payload.endpoints.size),
                                     font = UIKitFonts.caption,
                                     color = c.secondaryLabel,
                                     maxLines = 1,
@@ -1363,8 +1365,8 @@ private fun LanConfirmUriSubpageContent(
 
                 UIKitHairline()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    UIKitText("保护方式", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
-                    UIKitText("局域网直连 · 端到端加密", font = UIKitFonts.subheadline, color = c.label)
+                    UIKitText(l10n("保护方式"), font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    UIKitText(l10n("局域网直连 · 端到端加密"), font = UIKitFonts.subheadline, color = c.label)
                 }
             }
 
@@ -1373,14 +1375,14 @@ private fun LanConfirmUriSubpageContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GlassButton(
-                    title = "连接这台电脑",
+                    title = l10n("连接这台电脑"),
                     symbol = "Wifi",
                     prominent = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onConfirmConnect(displayName) },
                 )
                 GlassButton(
-                    title = "取消",
+                    title = l10n("取消"),
                     prominent = false,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onCancel,
@@ -1388,7 +1390,7 @@ private fun LanConfirmUriSubpageContent(
             }
 
             UIKitText(
-                "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；无需登录云端账号，之后随时可在设置中断开连接。",
+                l10n("离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；无需登录云端账号，之后随时可在设置中断开连接。"),
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
             )
@@ -1430,7 +1432,7 @@ private fun LanPairingSubpageContent(
                     UIKitSpinner(28.dp)
                     UIKitText(phase.label, font = UIKitFonts.headline, color = c.label, align = TextAlign.Center)
                     UIKitText(
-                        "正在确认目标电脑可达并核验设备身份…",
+                        l10n("正在确认目标电脑可达并核验设备身份…"),
                         font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -1446,14 +1448,14 @@ private fun LanPairingSubpageContent(
                 ) {
                     UIKitSymbol("ShieldCheck", size = 40.dp, tint = c.green)
                     UIKitText(
-                        "请在「${phase.deviceName}」上允许配对",
+                        l10n("请在「{0}」上允许配对", phase.deviceName),
                         font = UIKitFonts.title3,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
                     UIKitText(
-                        "电脑屏幕上会弹出配对提示，点击「允许配对」后会显示 8 位安全码。",
+                        l10n("电脑屏幕上会弹出配对提示，点击「允许配对」后会显示 8 位安全码。"),
                         font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -1464,7 +1466,7 @@ private fun LanPairingSubpageContent(
                     Spacer(Modifier.height(4.dp))
                     UIKitSpinner(22.dp)
                     GlassButton(
-                        title = "取消",
+                        title = l10n("取消"),
                         height = 42.dp,
                         onClick = onCancelWaiting,
                     )
@@ -1480,7 +1482,7 @@ private fun LanPairingSubpageContent(
                 ) {
                     UIKitSymbol("ShieldCheck", size = 38.dp, tint = c.green)
                     UIKitText(
-                        "核对「${phase.deviceName}」的安全码",
+                        l10n("核对「{0}」的安全码", phase.deviceName),
                         font = UIKitFonts.title3,
                         weight = 700,
                         color = c.label,
@@ -1488,9 +1490,9 @@ private fun LanPairingSubpageContent(
                     )
                     UIKitText(
                         if (phase.remoteApproved) {
-                            "电脑端已确认，核对一致后点击下方按钮即可完成连接。"
+                            l10n("电脑端已确认，核对一致后点击下方按钮即可完成连接。")
                         } else {
-                            "请确认电脑与手机显示的 8 位安全码完全一致，并在电脑端点击确认。"
+                            l10n("请确认电脑与手机显示的 8 位安全码完全一致，并在电脑端点击确认。")
                         },
                         font = UIKitFonts.subheadline,
                         color = if (phase.remoteApproved) c.green else c.secondaryLabel,
@@ -1528,7 +1530,7 @@ private fun LanPairingSubpageContent(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             UIKitText(
-                                if (showFingerprint) "收起安全指纹" else "查看安全指纹",
+                                if (showFingerprint) l10n("收起安全指纹") else l10n("查看安全指纹"),
                                 font = UIKitFonts.caption,
                                 color = c.secondaryLabel,
                             )
@@ -1557,7 +1559,7 @@ private fun LanPairingSubpageContent(
                         ) {
                             UIKitSpinner(18.dp)
                             UIKitText(
-                                if (phase.remoteApproved) "正在建立端到端加密连接…" else "已确认，等待电脑端点击确认…",
+                                if (phase.remoteApproved) l10n("正在建立端到端加密连接…") else l10n("已确认，等待电脑端点击确认…"),
                                 font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
@@ -1568,14 +1570,14 @@ private fun LanPairingSubpageContent(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             GlassButton(
-                                title = "安全码一致，允许连接",
+                                title = l10n("安全码一致，允许连接"),
                                 symbol = "ShieldCheck",
                                 prominent = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { onConfirmSas(phase) },
                             )
                             GlassButton(
-                                title = "不一致，拒绝",
+                                title = l10n("不一致，拒绝"),
                                 destructive = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onRejectSas,
@@ -1587,9 +1589,9 @@ private fun LanPairingSubpageContent(
 
             is LanPairingPhase.Connected -> {
                 AuthResultCard(
-                    title = "已连接「${phase.record.name}」",
-                    message = "已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。",
-                    buttonTitle = "进入工作台",
+                    title = l10n("已连接「{0}」", phase.record.name),
+                    message = l10n("已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。"),
+                    buttonTitle = l10n("进入工作台"),
                     symbol = "CircleCheck",
                     symbolTint = c.green,
                     loading = enteringWorkspace,
@@ -1623,7 +1625,7 @@ private fun LanPairingSubpageContent(
                     )
                     Spacer(Modifier.height(6.dp))
                     GlassButton(
-                        title = if (phase.blocked) "我知道了" else "返回重试",
+                        title = if (phase.blocked) l10n("我知道了") else l10n("返回重试"),
                         symbol = if (phase.blocked) null else "RefreshCw",
                         prominent = true,
                         modifier = Modifier.fillMaxWidth(),

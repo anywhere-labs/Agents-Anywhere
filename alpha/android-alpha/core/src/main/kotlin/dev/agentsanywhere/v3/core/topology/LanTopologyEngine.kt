@@ -6,6 +6,8 @@
  */
 package dev.agentsanywhere.v3.core.topology
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.auth.AccountLifecycleStatus
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
 import dev.agentsanywhere.v3.core.generated.LanListPeersResponse
@@ -301,7 +303,7 @@ public class LanTopologyEngine(
         verifyTunnel: Boolean = true,
     ): LanTopologyMutationResult {
         if (effectiveIsSignedInCloud()) {
-            return LanTopologyMutationResult(snapshot = currentSnapshot, errorMessage = "当前已登录云端账号")
+            return LanTopologyMutationResult(snapshot = currentSnapshot, errorMessage = l10n("当前已登录云端账号"))
         }
         val boundAccount = activeAccountScope()
         val removedIds = LinkedHashSet<String>()
@@ -349,7 +351,7 @@ public class LanTopologyEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {
-            val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法建立端到端加密连接"
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: l10n("无法建立端到端加密连接")
             if (!boundAccount.isDisposed) {
                 synchronized(lock) {
                     val cur = lanRuntimeByIdState[saved.peerDeviceId] ?: LanPeerRuntimeState()
@@ -509,7 +511,7 @@ public class LanTopologyEngine(
         if (isSuspended() || isStalePeerCallback(peerDeviceId, expectedScope) || !currentSnapshot.isLanDirectDevice(peerDeviceId)) return
         val nextStatus = if (revoked) LanPeerConnectionStatus.REVOKED else LanPeerConnectionStatus.OFFLINE
         val msg = err.message?.takeIf { it.isNotBlank() }
-            ?: if (revoked) "这台电脑已移除本机的内网配对权限" else "无法连接到内网设备"
+            ?: if (revoked) l10n("这台电脑已移除本机的内网配对权限") else l10n("无法连接到内网设备")
         synchronized(lock) {
             val prev = lanRuntimeByIdState[peerDeviceId] ?: LanPeerRuntimeState()
             lanRuntimeByIdState = lanRuntimeByIdState + (peerDeviceId to prev.copy(status = nextStatus, lastError = msg))

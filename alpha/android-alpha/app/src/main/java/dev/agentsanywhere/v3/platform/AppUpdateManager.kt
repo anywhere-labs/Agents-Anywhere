@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.platform
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -106,30 +108,30 @@ object AppUpdateManager {
      */
     fun verifyApkPackageAndSignature(context: Context, apkFile: File): ApkVerificationResult {
         if (!apkFile.isFile || apkFile.length() <= 0L) {
-            return ApkVerificationResult.Invalid("找不到已下载的安装包，请重新下载。")
+            return ApkVerificationResult.Invalid(l10n("找不到已下载的安装包，请重新下载。"))
         }
         val pm = context.packageManager
         val installedInfo = getInstalledPackageInfo(pm, context.packageName)
-            ?: return ApkVerificationResult.Invalid("无法读取当前应用签名信息。")
+            ?: return ApkVerificationResult.Invalid(l10n("无法读取当前应用签名信息。"))
         val archiveInfo = getArchivePackageInfo(pm, apkFile.absolutePath)
-            ?: return ApkVerificationResult.Invalid("安装包已损坏或无法解析，请重新下载。")
+            ?: return ApkVerificationResult.Invalid(l10n("安装包已损坏或无法解析，请重新下载。"))
 
         if (archiveInfo.packageName != context.packageName) {
             Log.w(TAG, "APK packageName mismatch: expected=${context.packageName} actual=${archiveInfo.packageName}")
-            return ApkVerificationResult.Invalid("安装包标识与当前应用不一致，已拒绝安装。")
+            return ApkVerificationResult.Invalid(l10n("安装包标识与当前应用不一致，已拒绝安装。"))
         }
 
         val installedSigners = extractCurrentSignerDigests(installedInfo)
         val archiveSigners = extractCurrentSignerDigests(archiveInfo)
         val archiveHistory = extractSigningHistoryDigests(archiveInfo)
         if (installedSigners.isEmpty() || archiveSigners.isEmpty()) {
-            return ApkVerificationResult.Invalid("无法验证安装包签名，请重新下载。")
+            return ApkVerificationResult.Invalid(l10n("无法验证安装包签名，请重新下载。"))
         }
         val signatureMatches = installedSigners == archiveSigners ||
             archiveHistory.any { it in installedSigners }
         if (!signatureMatches) {
             Log.w(TAG, "APK signing certificate mismatch; refusing to launch installer")
-            return ApkVerificationResult.Invalid("安装包签名与当前应用不一致，无法覆盖安装。")
+            return ApkVerificationResult.Invalid(l10n("安装包签名与当前应用不一致，无法覆盖安装。"))
         }
         return ApkVerificationResult.Valid
     }

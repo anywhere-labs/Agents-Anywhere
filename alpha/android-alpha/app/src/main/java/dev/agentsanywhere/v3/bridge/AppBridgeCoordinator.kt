@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.bridge
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -444,7 +446,7 @@ internal class AppBridgeCoordinator(
         when (msg) {
             is WebToNativeMessage.Copy -> {
                 copyToClipboard(msg.text)
-                nav.showToast("已复制")
+                nav.showToast(l10n("已复制"))
             }
             is WebToNativeMessage.UiToast -> nav.showToast(msg.message, msg.tone)
             is WebToNativeMessage.UiConfirm -> {
@@ -521,7 +523,7 @@ internal class AppBridgeCoordinator(
                             put("has_more", assembly.conversation.activeHasMore)
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
-                        nav.showToast(err.message ?: "加载历史消息失败", "danger")
+                        nav.showToast(err.message ?: l10n("加载历史消息失败"), "danger")
                     }
                 }
             }
@@ -602,7 +604,7 @@ internal class AppBridgeCoordinator(
             is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(assembly.app, msg.url)
             is WebToNativeMessage.NavOpenDrive -> {
                 if (!assembly.workspace.isSignedInCloud) {
-                    nav.showToast("云盘需要登录云端账号后使用。", "info")
+                    nav.showToast(l10n("云盘需要登录云端账号后使用。"), "info")
                 } else {
                     nav.panelSheet = null
                     nav.complexWebSheet = null
@@ -675,13 +677,13 @@ internal class AppBridgeCoordinator(
                 }
                 val file = withContext(ioDispatcher) { FileIntentLauncher.writePreviewFile(assembly.app, fileName, bytes) }
                 if (!boundScope.isDisposed && !FileIntentLauncher.openWithSystemViewer(assembly.app, file, mime)) {
-                    assembly.navigation.showToast("未找到可打开该文件的应用", "warning")
+                    assembly.navigation.showToast(l10n("未找到可打开该文件的应用"), "warning")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (!boundScope.isDisposed) {
-                    assembly.navigation.showToast(err.message ?: "无法预览文件", "danger")
+                    assembly.navigation.showToast(err.message ?: l10n("无法预览文件"), "danger")
                 }
             }
         }
@@ -690,7 +692,7 @@ internal class AppBridgeCoordinator(
     private fun downloadAndShareDeviceFile(deviceId: String, path: String, suggestedFilename: String? = null) {
         val resolvedPath = resolveActiveSessionFilePath(deviceId, path).trim()
         if (resolvedPath.isEmpty()) return
-        assembly.navigation.showToast("正在下载文件…", "info")
+        assembly.navigation.showToast(l10n("正在下载文件…"), "info")
         val boundScope = assembly.kernel.accountScope
         launchOn(boundScope) {
             try {
@@ -702,14 +704,14 @@ internal class AppBridgeCoordinator(
                             it.fsRead(filePath = resolvedPath, maxBytes = maxBytes, offsetBytes = offset)
                         }
                     },
-                    onOversize = { assembly.navigation.showToast("文件超过 10 MB，请使用「转存到云盘」下载。", "warning") },
-                    onShareFailed = { assembly.navigation.showToast("未能打开系统分享面板", "warning") },
+                    onOversize = { assembly.navigation.showToast(l10n("文件超过 10 MB，请使用「转存到云盘」下载。"), "warning") },
+                    onShareFailed = { assembly.navigation.showToast(l10n("未能打开系统分享面板"), "warning") },
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (!boundScope.isDisposed) {
-                    assembly.navigation.showToast(err.message ?: "文件下载失败", "danger")
+                    assembly.navigation.showToast(err.message ?: l10n("文件下载失败"), "danger")
                 }
             }
         }

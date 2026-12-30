@@ -29,7 +29,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { createHostDeviceSharesClient } from "@/lib/api/host-http-client"
-import { intlLocale } from "@/lib/i18n"
+import { intlLocale, type Locale } from "@/lib/i18n"
 import { useHostHttp, useHostMirror, useHostUi } from "@/lib/kernel"
 import type { DeviceShareInviteView, DeviceShareMemberView } from "@/lib/types/v3"
 
@@ -41,7 +41,7 @@ const SHARE_STATUS_POLL_MS = 10_000
 function formatShortDate(iso: string, locale: string): string {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return iso
-  return new Intl.DateTimeFormat(intlLocale(locale as "en" | "zh-CN"), {
+  return new Intl.DateTimeFormat(intlLocale(locale as Locale), {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -51,7 +51,7 @@ function formatShortDate(iso: string, locale: string): string {
 function formatExpiry(iso: string, locale: string): string {
   const ms = Date.parse(iso)
   if (!Number.isFinite(ms)) return iso
-  return new Intl.DateTimeFormat(intlLocale(locale as "en" | "zh-CN"), {
+  return new Intl.DateTimeFormat(intlLocale(locale as Locale), {
     month: "short",
     day: "numeric",
     hour: "2-digit",

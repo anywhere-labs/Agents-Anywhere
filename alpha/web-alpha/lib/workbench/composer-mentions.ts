@@ -2,6 +2,8 @@
 // Framework-free so editor serialization, draft storage, trigger detection, and prompt compilation
 // can be tested and reused cleanly across Web, Desktop, and future clients.
 
+import type { Locale } from "@/lib/i18n"
+
 export type MentionKind = "session" | "project" | "agent" | "device" | "file"
 
 export interface MentionBase {
@@ -79,7 +81,7 @@ export interface CompilePromptContext {
   /** True when compiling for the built-in Orches web assistant (uses direct MCP tools instead of `orches` CLI). */
   isOrchesAssistant?: boolean
   /** Preferred locale for the compiled prompt wording. */
-  locale?: "zh-CN" | "en"
+  locale?: Locale
 }
 
 export type MentionOrigin = { deviceId?: string | null; deviceName?: string | null }
@@ -361,7 +363,7 @@ function localPath(m: ComposerMention, ctx: CompilePromptContext) {
 }
 
 function promptHint(mentions: ComposerMention[], ctx: CompilePromptContext) {
-  const zh = ctx.locale !== "en"
+    const zh = ctx.locale === "zh-CN"
   if (ctx.isOrchesAssistant) return zh ? "引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问" : "Referenced resources: use your Agents Anywhere tools with these exact identifiers"
   if (mentions.every((m) => localPath(m, ctx))) return zh ? "引用的本机资源，可直接访问本地路径" : "Referenced local resources on this device; access paths directly"
   const hint = zh ? "引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同" : "Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate"

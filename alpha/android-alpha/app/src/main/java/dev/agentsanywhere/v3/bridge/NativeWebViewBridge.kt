@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.bridge
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
@@ -935,7 +937,7 @@ class NativeWebViewBridge(
         val r = Runnable {
             val view = webView
             if (expectedGen == generation && phase == Phase.Loading && view?.isAttachedToWindow == true) {
-                phase = Phase.Failed("页面加载超时，请重试。")
+                phase = Phase.Failed(l10n("页面加载超时，请重试。"))
             }
         }
         readyTimeoutRunnable = r
@@ -988,7 +990,7 @@ class NativeWebViewBridge(
     }
 
     fun setLocale(languageTag: String) {
-        val normalized = if (languageTag.startsWith("zh", ignoreCase = true)) "zh-CN" else "en"
+        val normalized = normalizeWebViewLocaleTag(languageTag)
         if (normalized == lastLocale && isReady) return
         lastLocale = normalized
         send(NativeToWebMessage.ChromeLocale(normalized))

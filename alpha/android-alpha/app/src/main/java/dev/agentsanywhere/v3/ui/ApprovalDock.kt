@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -142,13 +144,13 @@ fun ApprovalDock(
             else -> c.orange
         }
         val headerTitle = when (interaction.role) {
-            "question" -> "$agentLabel 想向你确认"
-            "plan_approval" -> "审阅实现计划"
-            "auth" -> interaction.title.ifBlank { "需要完成外部授权" }
+            "question" -> l10n("{0} 想向你确认", agentLabel)
+            "plan_approval" -> l10n("审阅实现计划")
+            "auth" -> interaction.title.ifBlank { l10n("需要完成外部授权") }
             else -> when {
-                toolContext.command != null -> "执行终端命令"
+                toolContext.command != null -> l10n("执行终端命令")
                 interaction.title.isNotBlank() -> interaction.title
-                else -> "$agentLabel 请求确认"
+                else -> l10n("{0} 请求确认", agentLabel)
             }
         }
 
@@ -243,7 +245,7 @@ fun ApprovalDock(
                                     onInteract(interaction.id, formAction.id, outcome.payload)
                                 }
                                 is FormSubmitOutcome.MissingRequired -> {
-                                    validationWarning = "请先填写「${outcome.fieldLabel}」"
+                                    validationWarning = l10n("请先填写「{0}」", outcome.fieldLabel)
                                 }
                                 FormSubmitOutcome.NotOnLastStep -> Unit
                             }
@@ -299,7 +301,7 @@ fun ApprovalDock(
                                     Box(
                                         Modifier
                                             .size(28.dp)
-                                            .pressable(Press.Scale, label = "复制命令") {
+                                            .pressable(Press.Scale, label = l10n("复制命令")) {
                                                 onCopy(cmd)
                                                 copiedCmd = true
                                             }
@@ -350,7 +352,7 @@ fun ApprovalDock(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     UIKitSymbol("FileText", size = 15.dp, tint = c.label)
-                                    UIKitText("查看完整实现计划", font = UIKitFonts.subheadline, color = c.label)
+                                    UIKitText(l10n("查看完整实现计划"), font = UIKitFonts.subheadline, color = c.label)
                                 }
                                 UIKitSymbol("ChevronRight", size = 14.dp, tint = c.controlSecondaryLabel)
                             }
@@ -366,7 +368,7 @@ fun ApprovalDock(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 GlassButton(
-                                    title = urlAct.label.ifBlank { "打开授权页面" },
+                                    title = urlAct.label.ifBlank { l10n("打开授权页面") },
                                     symbol = "ExternalLink",
                                     prominent = true,
                                     enabled = enabled,
@@ -407,7 +409,7 @@ fun ApprovalDock(
                                         )
                                     }
                                     GlassButton(
-                                        title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
+                                        title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: l10n("我已完成授权"),
                                         enabled = enabled,
                                         height = 44.dp,
                                         font = UIKitFonts.subheadline,
@@ -514,7 +516,7 @@ fun ApprovalDock(
                                         .pressable(
                                             Press.Scale,
                                             enabled = enabled && hasText,
-                                            label = txtAct.submitLabel ?: "发送反馈",
+                                            label = txtAct.submitLabel ?: l10n("发送反馈"),
                                         ) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onInteract(interaction.id, txtAct.id, JsonPrimitive(trimmedVal))
@@ -652,7 +654,7 @@ private fun ApprovalFormBody(
     ) {
         if (!formState.isFirstStep) {
             GlassButton(
-                title = "上一步",
+                title = l10n("上一步"),
                 enabled = enabled,
                 height = 44.dp,
                 font = UIKitFonts.subheadline,
@@ -677,7 +679,7 @@ private fun ApprovalFormBody(
         if (formState.isLastStep) {
             key("form_submit_${formState.currentStep}") {
                 GlassButton(
-                    title = formAction.label.ifBlank { "发送回答" },
+                    title = formAction.label.ifBlank { l10n("发送回答") },
                     prominent = true,
                     enabled = enabled,
                     height = 44.dp,
@@ -689,7 +691,7 @@ private fun ApprovalFormBody(
         } else {
             key("form_next_${formState.currentStep}") {
                 GlassButton(
-                    title = "下一步 (${formState.currentStep + 1}/${formState.fields.size})",
+                    title = l10n("下一步 ({0}/{1})", formState.currentStep + 1, formState.fields.size),
                     prominent = true,
                     enabled = enabled,
                     height = 44.dp,
@@ -782,7 +784,7 @@ private fun FormFieldInputView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                UIKitText("其他（自定义输入）", font = UIKitFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
+                                UIKitText(l10n("其他（自定义输入）"), font = UIKitFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
                                 if (customSelected) UIKitSymbol("Check", size = 15.dp, tint = c.label)
                             }
                             if (customSelected) {
@@ -795,7 +797,7 @@ private fun FormFieldInputView(
                                 ) {
                                     if (customText.isEmpty()) {
                                         UIKitText(
-                                            field.input.placeholder ?: "输入自定义回答…",
+                                            field.input.placeholder ?: l10n("输入自定义回答…"),
                                             font = UIKitFonts.subheadline,
                                             color = c.tertiaryLabel,
                                         )
@@ -870,7 +872,7 @@ private fun FormFieldInputView(
                             Box(Modifier.weight(1f)) {
                                 if (customText.isEmpty()) {
                                     UIKitText(
-                                        field.input.placeholder ?: "补充其他选项…",
+                                        field.input.placeholder ?: l10n("补充其他选项…"),
                                         font = UIKitFonts.subheadline,
                                         color = c.tertiaryLabel,
                                     )
@@ -906,7 +908,7 @@ private fun FormFieldInputView(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (text.isEmpty()) {
                             UIKitText(
-                                field.input.placeholder ?: if (isSecret) "输入密钥或口令…" else "输入回答…",
+                                field.input.placeholder ?: if (isSecret) l10n("输入密钥或口令…") else l10n("输入回答…"),
                                 font = UIKitFonts.subheadline,
                                 color = c.tertiaryLabel,
                             )
@@ -931,7 +933,7 @@ private fun FormFieldInputView(
                         Box(
                             Modifier
                                 .size(28.dp)
-                                .pressable(Press.Dim, label = if (revealSecret) "隐藏内容" else "显示内容") {
+                                .pressable(Press.Dim, label = if (revealSecret) l10n("隐藏内容") else l10n("显示内容")) {
                                     revealSecret = !revealSecret
                                 },
                             contentAlignment = Alignment.Center,
@@ -957,8 +959,8 @@ private fun localizeInteractionPlaceholder(actionId: String, raw: String): Strin
     return when {
         trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
             trimmed.equals("Deny with feedback", ignoreCase = true) ||
-            (actionId == "deny_feedback" && trimmed.isEmpty()) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
-        trimmed.equals("What should change?", ignoreCase = true) -> "输入要调整的细节，发送反馈…"
+            (actionId == "deny_feedback" && trimmed.isEmpty()) -> l10n("告诉 Agent 为什么拒绝，或改用什么方案…")
+        trimmed.equals("What should change?", ignoreCase = true) -> l10n("输入要调整的细节，发送反馈…")
         else -> raw
     }
 }

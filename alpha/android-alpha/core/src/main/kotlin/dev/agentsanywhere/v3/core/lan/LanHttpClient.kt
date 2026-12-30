@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.lan
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults
 import dev.agentsanywhere.v3.core.security.PairingErrorCode
@@ -86,7 +88,7 @@ class LanHttpClient(
         if (status == 403 && body.error == "invalid_pair_token") {
             throw PairingException(
                 PairingErrorCode.INVALID_PAIRING_CODE,
-                body.message?.takeIf { it.isNotBlank() } ?: "配对二维码已过期或已使用，请在电脑上重新生成。",
+                body.message?.takeIf { it.isNotBlank() } ?: l10n("配对二维码已过期或已使用，请在电脑上重新生成。"),
             )
         }
         if (status != 200) {
@@ -186,33 +188,33 @@ class LanHttpClient(
         if (status == 403 && resp.error == "client_not_paired") {
             throw PairingException(
                 PairingErrorCode.TUNNEL_REVOKED,
-                resp.message?.takeIf { it.isNotBlank() } ?: "这台电脑已取消本机内网配对，请重新配对。",
+                resp.message?.takeIf { it.isNotBlank() } ?: l10n("这台电脑已取消本机内网配对，请重新配对。"),
             )
         }
         if (status == 401 && resp.error == "invalid_proof") {
             throw PairingException(
                 PairingErrorCode.E2E_HANDSHAKE_FAILED,
-                resp.message?.takeIf { it.isNotBlank() } ?: "内网连接身份校验失败，请重新配对。",
+                resp.message?.takeIf { it.isNotBlank() } ?: l10n("内网连接身份校验失败，请重新配对。"),
             )
         }
         if (status != 200 || resp.credential.isBlank()) {
             throw LanHttpException(
                 statusCode = status,
                 errorCode = resp.error ?: "lan_tunnel_open_failed",
-                message = resp.message?.takeIf { it.isNotBlank() } ?: "无法建立内网安全通道（HTTP $status）",
+                message = resp.message?.takeIf { it.isNotBlank() } ?: l10n("无法建立内网安全通道（HTTP {0}）", status),
                 serverTimeMs = resp.serverTimeMs,
             )
         }
         if (resp.deviceId.isNotBlank() && resp.deviceId != deviceId) {
             throw PairingException(
                 PairingErrorCode.DEVICE_PUB_MISMATCH,
-                "目标设备标识与已配对记录不符。",
+                l10n("目标设备标识与已配对记录不符。"),
             )
         }
         if (resp.e2ePublicKey.isNotBlank() && resp.e2ePublicKey != peerPublicKey) {
             throw PairingException(
                 PairingErrorCode.DEVICE_PUB_MISMATCH,
-                "目标设备加密密钥与已配对记录不符。",
+                l10n("目标设备加密密钥与已配对记录不符。"),
             )
         }
         val wsPath = resp.wsPath.ifBlank { "/mesh" }
@@ -278,7 +280,7 @@ class LanHttpClient(
     }
 
     private fun classifyPairHttpError(status: Int, error: String?, message: String?): PairingException {
-        val msg = message?.takeIf { it.isNotBlank() } ?: "配对请求失败（HTTP $status）"
+        val msg = message?.takeIf { it.isNotBlank() } ?: l10n("配对请求失败（HTTP {0}）", status)
         val code = when (error) {
             "pairing_rate_limited" -> PairingErrorCode.PAIRING_RATE_LIMITED
             "pairing_in_progress", "too_many_pending_pairings" -> PairingErrorCode.PAIRING_IN_PROGRESS

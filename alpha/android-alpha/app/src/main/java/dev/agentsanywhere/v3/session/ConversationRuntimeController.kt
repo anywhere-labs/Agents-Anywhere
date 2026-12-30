@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.session
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import dev.agentsanywhere.v3.PrimaryDestination
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.core.aap.AapDomainError
@@ -301,7 +303,7 @@ internal class ConversationRuntimeController(
                 if (host.activeSession == null) {
                     host.activeLoadState = AapLoadState(
                         state = "failed",
-                        error = AapDomainError(code = "device_offline", message = "设备当前离线", retryable = true),
+                        error = AapDomainError(code = "device_offline", message = l10n("设备当前离线"), retryable = true),
                     )
                 }
                 return
@@ -463,13 +465,13 @@ internal class ConversationRuntimeController(
                             host.activeConversationSyncPhase = droppedPhase
                         }
                         if (!deviceOnline || consecutiveFailures >= 2) {
-                            host.activeConversationErrorBanner = err.message ?: "连接对话失败"
+                            host.activeConversationErrorBanner = err.message ?: l10n("连接对话失败")
                             if (host.activeSession == null) {
                                 host.activeLoadState = AapLoadState(
                                     state = "failed",
                                     error = AapDomainError(
                                         code = "watch_failed",
-                                        message = err.message ?: "连接对话失败",
+                                        message = err.message ?: l10n("连接对话失败"),
                                         retryable = true,
                                     ),
                                 )
@@ -583,7 +585,7 @@ internal class ConversationRuntimeController(
             } catch (err: Throwable) {
                 if (todoScope.isDisposed || !handle.isLive) return@replace
                 host.activeTodoLoading = false
-                host.activeTodoError = err.message ?: "无法加载待办事项"
+                host.activeTodoError = err.message ?: l10n("无法加载待办事项")
             } finally {
                 handle.todoWatchSlot.finish(todoScope)
             }

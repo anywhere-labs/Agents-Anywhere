@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.composer
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 
 /**
@@ -127,7 +129,7 @@ object MentionCandidateFilter {
             ) {
                 continue
             }
-            val title = s.title.ifBlank { "未命名对话" }
+            val title = s.title.ifBlank { l10n("未命名对话") }
             val devName = deviceNameOf(s.deviceId)
             val agentName = agentNameOf(s.agent)
             val baseScore = rankSessionMatch(

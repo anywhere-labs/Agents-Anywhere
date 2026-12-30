@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -85,13 +87,13 @@ fun QueuedMessageBar(
         val copyText = QueuedMessageRecall.copyableText(item)
         val menuItems = buildList {
             if (canSteer) {
-                add(MenuItem("插话引导", "Zap") { onSteer(item) })
+                add(MenuItem(l10n("插话引导"), "Zap") { onSteer(item) })
             }
-            add(MenuItem("编辑并撤回输入框", "Pencil") { onEdit(item) })
+            add(MenuItem(l10n("编辑并撤回输入框"), "Pencil") { onEdit(item) })
             if (copyText.isNotBlank()) {
-                add(MenuItem("复制内容", "Copy") { onCopy(copyText) })
+                add(MenuItem(l10n("复制内容"), "Copy") { onCopy(copyText) })
             }
-            add(MenuItem("移出队列", "Trash2", destructive = true, divider = true) { onCancel(item) })
+            add(MenuItem(l10n("移出队列"), "Trash2", destructive = true, divider = true) { onCancel(item) })
         }
         val req = MenuRequest(anchor = anchor, alignEnd = true, items = menuItems)
         if (onOpenMenu != null) {
@@ -168,7 +170,7 @@ fun QueuedMessageBar(
                                 iconSize = 15.dp,
                                 fill = primaryFill,
                                 tint = c.label,
-                                label = "插话引导",
+                                label = l10n("插话引导"),
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSteer(item)
@@ -180,7 +182,7 @@ fun QueuedMessageBar(
                             iconSize = 15.dp,
                             fill = secondaryFill,
                             tint = c.controlSecondaryLabel,
-                            label = "编辑排队消息",
+                            label = l10n("编辑排队消息"),
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onEdit(item)
@@ -191,7 +193,7 @@ fun QueuedMessageBar(
                             iconSize = 15.dp,
                             fill = secondaryFill,
                             tint = c.controlSecondaryLabel,
-                            label = "取消排队",
+                            label = l10n("取消排队"),
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onCancel(item)

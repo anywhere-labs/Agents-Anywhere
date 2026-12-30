@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,14 +69,14 @@ fun ProviderLockedBar(
     var pickerAnchor by remember { mutableStateOf(Rect.Zero) }
 
     val title = if (!lock.threadProvider.isNullOrBlank()) {
-        "原供应商「${lock.threadProvider}」当前未在 $agentLabel 中配置"
+        l10n("原供应商「{0}」当前未在 {1} 中配置", lock.threadProvider, agentLabel)
     } else {
-        "原供应商当前未在 $agentLabel 中配置"
+        l10n("原供应商当前未在 {0} 中配置", agentLabel)
     }
     val description = if (lock.availableProviders.isNotEmpty()) {
-        "原对话已锁定输入，仅可查看。可基于当前历史，改用 $agentLabel 中已启用的供应商创建续聊。"
+        l10n("原对话已锁定输入，仅可查看。可基于当前历史，改用 {0} 中已启用的供应商创建续聊。", agentLabel)
     } else {
-        "原对话已锁定输入，仅可查看。请在 $agentLabel 中恢复原供应商或启用新供应商后再继续。"
+        l10n("原对话已锁定输入，仅可查看。请在 {0} 中恢复原供应商或启用新供应商后再继续。", agentLabel)
     }
 
     Box(
@@ -115,7 +117,7 @@ fun ProviderLockedBar(
                     Spacer(Modifier.weight(1f))
                     if (lock.availableProviders.size > 1) {
                         val pickerTitle = if (selectedOption.id == lock.activeProvider) {
-                            "${selectedOption.name} · 当前激活"
+                            l10n("{0} · 当前激活", selectedOption.name)
                         } else {
                             selectedOption.name
                         }
@@ -134,7 +136,7 @@ fun ProviderLockedBar(
                                         anchor = pickerAnchor,
                                         alignEnd = true,
                                         items = lock.availableProviders.map { option ->
-                                            val suffix = if (option.id == lock.activeProvider) "（当前激活）" else ""
+                                            val suffix = if (option.id == lock.activeProvider) l10n("（当前激活）") else ""
                                             MenuItem(
                                                 title = "${option.name}$suffix",
                                                 symbol = if (option.id == selectedOption.id) "Check" else null,
@@ -149,9 +151,9 @@ fun ProviderLockedBar(
 
                     GlassButton(
                         title = when {
-                            continuing -> "正在创建续聊…"
-                            lock.availableProviders.size == 1 -> "使用 ${selectedOption.name} 继续"
-                            else -> "继续对话"
+                            continuing -> l10n("正在创建续聊…")
+                            lock.availableProviders.size == 1 -> l10n("使用 {0} 继续", selectedOption.name)
+                            else -> l10n("继续对话")
                         },
                         symbol = if (continuing) null else "ArrowRight",
                         prominent = true,

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.session
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PendingRestoredDraft
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -54,7 +56,7 @@ internal class ConversationActionExecutor(
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         if (host.debugDemoActive) {
             host.extendSendFollowToBottomIfActive()
-            host.showToast("演示模式下已模拟发送", "success")
+            host.showToast(l10n("演示模式下已模拟发送"), "success")
             return
         }
         host.clearManualInterrupt(conv.deviceId, conv.sessionId)
@@ -72,7 +74,7 @@ internal class ConversationActionExecutor(
                             parts += AapContentPart.fileRef(path = wp, label = att.filename)
                         } else if (att.bytes != null) {
                             if (host.isLanDevice(conv.deviceId) && att.bytes.size > AttachmentTransferService.DEFAULT_INLINE_MAX_BYTES) {
-                                throw IllegalStateException("局域网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。")
+                                throw IllegalStateException(l10n("局域网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。"))
                             }
                             parts += host.uploadAttachment(
                                 input = AttachmentUploadInput(
@@ -108,7 +110,7 @@ internal class ConversationActionExecutor(
                     if (restoreOnFailure != null) {
                         host.pendingRestoredDraft = restoreOnFailure
                     }
-                    host.showToast(err.message ?: "发送失败", "danger")
+                    host.showToast(err.message ?: l10n("发送失败"), "danger")
                 }
             } finally {
                 if (!accountScope.isDisposed) {
@@ -133,7 +135,7 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "执行命令失败", "danger")
+                host.showToast(err.message ?: l10n("执行命令失败"), "danger")
             }
         }
     }
@@ -149,11 +151,11 @@ internal class ConversationActionExecutor(
                     sessionId = conv.sessionId,
                     actionId = compactAction.id,
                 )
-                host.showToast("已开始压缩上下文", "success")
+                host.showToast(l10n("已开始压缩上下文"), "success")
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "压缩上下文失败", "danger")
+                host.showToast(err.message ?: l10n("压缩上下文失败"), "danger")
             }
         }
     }
@@ -166,12 +168,12 @@ internal class ConversationActionExecutor(
                 val forked = host.forkAapSession(deviceId = conv.deviceId, sessionId = conv.sessionId)
                 if (accountScope.isDisposed) return@launchOn
                 host.prependSessionAndPersist(conv.deviceId, forked)
-                host.showToast("已创建分叉对话", "success")
+                host.showToast(l10n("已创建分叉对话"), "success")
                 host.openConversation(conv.deviceId, forked.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "分叉对话失败", "danger")
+                host.showToast(err.message ?: l10n("分叉对话失败"), "danger")
             }
         }
     }
@@ -203,14 +205,14 @@ internal class ConversationActionExecutor(
                     if (createdSession != null) {
                         host.prependSessionAndPersist(conv.deviceId, createdSession)
                     }
-                    host.showToast("已使用 $providerName 创建续聊", "success")
+                    host.showToast(l10n("已使用 {0} 创建续聊", providerName), "success")
                     host.openConversation(conv.deviceId, newSessionId)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (!accountScope.isDisposed) {
-                    host.showToast(err.message ?: "创建续聊失败", "danger")
+                    host.showToast(err.message ?: l10n("创建续聊失败"), "danger")
                 }
             } finally {
                 if (!accountScope.isDisposed) {
@@ -229,11 +231,11 @@ internal class ConversationActionExecutor(
                     sessionId = conv.sessionId,
                     actionId = "reload",
                 )
-                host.showToast("已重载会话", "success")
+                host.showToast(l10n("已重载会话"), "success")
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "重载会话失败", "danger")
+                host.showToast(err.message ?: l10n("重载会话失败"), "danger")
             }
         }
     }
@@ -248,7 +250,7 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "停止失败", "danger")
+                host.showToast(err.message ?: l10n("停止失败"), "danger")
             }
         }
     }
@@ -256,7 +258,7 @@ internal class ConversationActionExecutor(
     fun respondInteraction(interactionId: String, actionId: String, input: JsonElement? = null) {
         if (host.debugDemoActive) {
             host.activeInteractions = host.activeInteractions.filterNot { it.id == interactionId }
-            host.showToast("已响应审批操作", "success")
+            host.showToast(l10n("已响应审批操作"), "success")
             return
         }
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
@@ -272,7 +274,7 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "操作失败", "danger")
+                host.showToast(err.message ?: l10n("操作失败"), "danger")
             }
         }
     }
@@ -328,7 +330,7 @@ internal class ConversationActionExecutor(
                 ) {
                     host.activeSession = host.activeSession?.copy(selections = previousSelections)
                 }
-                host.showToast(err.message ?: "切换配置失败", "danger")
+                host.showToast(err.message ?: l10n("切换配置失败"), "danger")
             }
         }
     }
@@ -345,7 +347,7 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "取消排队失败", "danger")
+                host.showToast(err.message ?: l10n("取消排队失败"), "danger")
             }
         }
     }
@@ -353,7 +355,7 @@ internal class ConversationActionExecutor(
     fun promoteQueued(queueId: String, mode: String = "steer") {
         if (host.debugDemoActive) {
             host.activeQueued = host.activeQueued.filterNot { it.id == queueId }
-            host.showToast("已立即插话发送", "success")
+            host.showToast(l10n("已立即插话发送"), "success")
             return
         }
         val conv = host.destination as? PrimaryDestination.Conversation ?: return
@@ -363,7 +365,7 @@ internal class ConversationActionExecutor(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "插话发送失败", "danger")
+                host.showToast(err.message ?: l10n("插话发送失败"), "danger")
             }
         }
     }
@@ -378,7 +380,7 @@ internal class ConversationActionExecutor(
     fun exportLoadedMessagesJson() {
         val artifact = SessionExportBuilder.buildPrettyJson(host.activeSnapshotRaw, host.activeSession)
         if (artifact == null) {
-            host.showToast("当前暂无可导出的消息", "warning")
+            host.showToast(l10n("当前暂无可导出的消息"), "warning")
             return
         }
         shareExportArtifact(artifact, mimeType = "application/json")
@@ -403,12 +405,12 @@ internal class ConversationActionExecutor(
         launchOn(host.appScope()) {
             try {
                 if (!host.shareExportArtifact(artifact, mimeType)) {
-                    host.showToast("未找到可分享文件的应用", "warning")
+                    host.showToast(l10n("未找到可分享文件的应用"), "warning")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                host.showToast(err.message ?: "导出文件失败", "danger")
+                host.showToast(err.message ?: l10n("导出文件失败"), "danger")
             }
         }
     }
@@ -416,7 +418,7 @@ internal class ConversationActionExecutor(
     fun handoffContextToNewSession(artifact: SessionExportArtifact) {
         val conv = host.destination as? PrimaryDestination.Conversation
         host.pendingRecalledDraft = RecalledQueuedDraft(
-            text = "以下是上一段对话的上下文摘要，请继续：\n\n${artifact.content}",
+            text = l10n("以下是上一段对话的上下文摘要，请继续：\n\n{0}", artifact.content),
             attachmentParts = emptyList(),
         )
         host.openNewConversation(
@@ -444,7 +446,7 @@ internal class ConversationActionExecutor(
                         parts.add(AapContentPart.attachment(att.workspacePath, att.mimeType, att.filename, att.sizeBytes))
                     } else if (att.bytes != null) {
                         if (host.isLanDevice(deviceId) && att.bytes.size > AttachmentTransferService.DEFAULT_INLINE_MAX_BYTES) {
-                            throw IllegalStateException("内网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。")
+                            throw IllegalStateException(l10n("内网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。"))
                         }
                         parts.add(
                             host.uploadAttachment(

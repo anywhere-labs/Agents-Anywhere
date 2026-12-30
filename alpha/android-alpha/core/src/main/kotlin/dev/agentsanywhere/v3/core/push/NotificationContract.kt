@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.push
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.services.ClockService
 
 import dev.agentsanywhere.v3.core.aap.AapPendingInteractionSummary
@@ -532,21 +534,21 @@ data class RedactedNotificationPayload(
 
 object E2eeNotificationRedaction {
     const val PUSH_TITLE = "Agents Anywhere"
-    const val LIVE_ACTIVITY_TITLE = "已加密"
+    val LIVE_ACTIVITY_TITLE = l10n("已加密")
     const val DEEP_LINK_SCOPE_DEVICE = "device"
 
     val GENERIC_ALERTS: Map<NotificationEventType, String> = mapOf(
-        NotificationEventType.STARTED to "加密设备有新动态，请打开客户端查看。",
-        NotificationEventType.PROGRESS to "加密设备有新动态，请打开客户端查看。",
-        NotificationEventType.APPROVAL to "您有一条待处理的审批请求，请打开客户端查看。",
-        NotificationEventType.QUESTION to "您有一条待查看的 Agent 提问，请打开客户端查看。",
-        NotificationEventType.ACTIVITY to "加密设备有新动态，请打开客户端查看。",
-        NotificationEventType.ERROR to "加密设备有状态提醒，请打开客户端查看。",
-        NotificationEventType.INTERRUPTED to "加密设备有新动态，请打开客户端查看。",
+        NotificationEventType.STARTED to l10n("加密设备有新动态，请打开客户端查看。"),
+        NotificationEventType.PROGRESS to l10n("加密设备有新动态，请打开客户端查看。"),
+        NotificationEventType.APPROVAL to l10n("您有一条待处理的审批请求，请打开客户端查看。"),
+        NotificationEventType.QUESTION to l10n("您有一条待查看的 Agent 提问，请打开客户端查看。"),
+        NotificationEventType.ACTIVITY to l10n("加密设备有新动态，请打开客户端查看。"),
+        NotificationEventType.ERROR to l10n("加密设备有状态提醒，请打开客户端查看。"),
+        NotificationEventType.INTERRUPTED to l10n("加密设备有新动态，请打开客户端查看。"),
     )
 
     fun genericAlertFor(eventType: NotificationEventType): String =
-        GENERIC_ALERTS[eventType] ?: "加密设备有新动态，请打开客户端查看。"
+        GENERIC_ALERTS[eventType] ?: l10n("加密设备有新动态，请打开客户端查看。")
 
     fun redactPush(
         deviceId: String,

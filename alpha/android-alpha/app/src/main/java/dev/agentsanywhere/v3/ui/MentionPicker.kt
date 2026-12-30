@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -66,12 +68,12 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 enum class MentionCategory(val labelZh: String, val kind: MentionKind?) {
-    ALL("全部", null),
-    SESSION("对话", MentionKind.SESSION),
-    PROJECT("项目", MentionKind.PROJECT),
+    ALL(l10n("全部"), null),
+    SESSION(l10n("对话"), MentionKind.SESSION),
+    PROJECT(l10n("项目"), MentionKind.PROJECT),
     AGENT("Agent", MentionKind.AGENT),
-    DEVICE("设备", MentionKind.DEVICE),
-    FILE("文件", MentionKind.FILE),
+    DEVICE(l10n("设备"), MentionKind.DEVICE),
+    FILE(l10n("文件"), MentionKind.FILE),
 }
 
 private data class MentionOptionItem(
@@ -140,7 +142,7 @@ private fun mentionShortAgo(iso: String, now: Instant): String? {
     val ts = runCatching { Instant.parse(iso) }.getOrNull() ?: return null
     val mins = Duration.between(ts, now).toMinutes().coerceAtLeast(0L)
     return when {
-        mins < 1L -> "刚刚"
+        mins < 1L -> l10n("刚刚")
         mins < 60L -> "${mins}m"
         mins < 24L * 60L -> "${mins / 60L}h"
         else -> "${mins / 1440L}d"
@@ -148,11 +150,11 @@ private fun mentionShortAgo(iso: String, now: Instant): String? {
 }
 
 private fun kindSectionTitle(kind: MentionKind): String = when (kind) {
-    MentionKind.SESSION -> "对话"
-    MentionKind.PROJECT -> "项目"
+    MentionKind.SESSION -> l10n("对话")
+    MentionKind.PROJECT -> l10n("项目")
     MentionKind.AGENT -> "Agent"
-    MentionKind.DEVICE -> "设备"
-    MentionKind.FILE -> "文件"
+    MentionKind.DEVICE -> l10n("设备")
+    MentionKind.FILE -> l10n("文件")
 }
 
 private fun isImageFile(name: String): Boolean = IMAGE_FILE_EXT_REGEX.containsMatchIn(name)
@@ -254,7 +256,7 @@ private fun MentionPickerBody(
                 }
                 .onFailure { err ->
                     fileEntries = emptyList()
-                    fileError = err.message ?: "无法读取文件列表"
+                    fileError = err.message ?: l10n("无法读取文件列表")
                     fileLoading = false
                 }
         } else {
@@ -267,7 +269,7 @@ private fun MentionPickerBody(
                 }
                 .onFailure { err ->
                     fileEntries = emptyList()
-                    fileError = err.message ?: "搜索文件失败"
+                    fileError = err.message ?: l10n("搜索文件失败")
                     fileLoading = false
                 }
         }
@@ -314,7 +316,7 @@ private fun MentionPickerBody(
                         ord = ord++,
                         device = meta,
                         cwd = proj.cwd,
-                        label = SidebarTree.formatProjectDisplayName(proj.cwd, proj.name, "主目录"),
+                        label = SidebarTree.formatProjectDisplayName(proj.cwd, proj.name, l10n("主目录")),
                         tildeCwd = tildeDisplayPath(proj.cwd),
                         pinned = true,
                     ),
@@ -327,7 +329,7 @@ private fun MentionPickerBody(
                         ord = ord++,
                         device = meta,
                         cwd = proj.cwd,
-                        label = SidebarTree.formatProjectDisplayName(proj.cwd, proj.name, "主目录"),
+                        label = SidebarTree.formatProjectDisplayName(proj.cwd, proj.name, l10n("主目录")),
                         tildeCwd = tildeDisplayPath(proj.cwd),
                         pinned = false,
                     ),
@@ -407,7 +409,7 @@ private fun MentionPickerBody(
                 limit = limitFor(MentionKind.SESSION),
                 deviceNameOf = { id -> dataSnapshot.deviceMetaById[id]?.name ?: assembly.deviceTopology.resolveDeviceName(id) },
                 agentNameOf = { aid -> agentDisplayName(aid, null) },
-                projectDisplayNameOf = { cwd -> SidebarTree.formatProjectDisplayName(cwd, null, "主目录") },
+                projectDisplayNameOf = { cwd -> SidebarTree.formatProjectDisplayName(cwd, null, l10n("主目录")) },
             )
             if (topSessions.isNotEmpty()) {
                 val nowInstant = Instant.now()
@@ -417,9 +419,9 @@ private fun MentionPickerBody(
                     val devColor = meta?.color ?: assembly.deviceTopology.resolveDeviceColor(s.deviceId)
                     val encrypted = meta?.encrypted == true
                     val aName = agentDisplayName(s.agent, null)
-                    val title = s.title.ifBlank { "未命名对话" }
+                    val title = s.title.ifBlank { l10n("未命名对话") }
                     val projDisplay = s.cwd.takeIf { it.isNotBlank() }?.let {
-                        SidebarTree.formatProjectDisplayName(it, null, "主目录")
+                        SidebarTree.formatProjectDisplayName(it, null, l10n("主目录"))
                     }
                     MentionOptionItem(
                         mention = ComposerMention.Session(
@@ -454,7 +456,7 @@ private fun MentionPickerBody(
                         p.cwd,
                         p.device.name,
                         "project",
-                        "项目",
+                        l10n("项目"),
                     )
                     if (base <= 0.0) 0.0
                     else base + (if (p.device.record.id == activeDeviceId) 0.25 else 0.0) + (if (p.pinned) 0.1 else 0.0)
@@ -512,7 +514,7 @@ private fun MentionPickerBody(
                             agentName = a.agentName,
                         ),
                         meta = a.device.name,
-                        hint = if (a.device.online) null else "离线",
+                        hint = if (a.device.online) null else l10n("离线"),
                     )
                 }
                 result.add(MentionSectionGroup(MentionKind.AGENT, kindSectionTitle(MentionKind.AGENT), items))
@@ -531,7 +533,7 @@ private fun MentionPickerBody(
                         d.record.id,
                         d.record.platform,
                         "device",
-                        "设备",
+                        l10n("设备"),
                     )
                     if (base <= 0.0) 0.0
                     else base + (if (d.record.id == activeDeviceId) 0.25 else 0.0) + (if (d.online) 0.15 else 0.0)
@@ -540,7 +542,7 @@ private fun MentionPickerBody(
             )
             if (topDevices.isNotEmpty()) {
                 val items = topDevices.map { d ->
-                    val statusStr = if (d.online) "在线" else "离线"
+                    val statusStr = if (d.online) l10n("在线") else l10n("离线")
                     MentionOptionItem(
                         mention = ComposerMention.Device(
                             key = "device:${d.record.id}",
@@ -552,7 +554,7 @@ private fun MentionPickerBody(
                             platform = d.record.platform,
                             presence = if (d.online) "online" else "offline",
                         ),
-                        meta = if (d.encrypted) "$statusStr · 端到端加密" else statusStr,
+                        meta = if (d.encrypted) l10n("{0} · 端到端加密", statusStr) else statusStr,
                     )
                 }
                 result.add(MentionSectionGroup(MentionKind.DEVICE, kindSectionTitle(MentionKind.DEVICE), items))
@@ -599,7 +601,7 @@ private fun MentionPickerBody(
                     isDir = entry.isDir,
                 ),
                 sub = if (rel != entry.name) rel else devName,
-                hint = if (entry.isDir) "目录" else null,
+                hint = if (entry.isDir) l10n("目录") else null,
             )
         }
         if (files.isEmpty()) null else MentionSectionGroup(MentionKind.FILE, kindSectionTitle(MentionKind.FILE), files)
@@ -705,7 +707,7 @@ private fun MentionPickerBody(
                     )
                     if (browseDirOverride != null) {
                         UIKitText(
-                            "重置目录",
+                            l10n("重置目录"),
                             font = UIKitFonts.caption2,
                             color = c.label.copy(alpha = 0.8f),
                             modifier = Modifier.pressable(Press.Dim) { browseDirOverride = null },
@@ -731,12 +733,12 @@ private fun MentionPickerBody(
                 ) {
                     if (fileLoading) {
                         UIKitSpinner(14.dp)
-                        UIKitText("正在搜索文件…", font = UIKitFonts.footnote, color = c.secondaryLabel)
+                        UIKitText(l10n("正在搜索文件…"), font = UIKitFonts.footnote, color = c.secondaryLabel)
                     } else if (fileError != null && category == MentionCategory.FILE) {
                         UIKitText(fileError.orEmpty(), font = UIKitFonts.footnote, color = c.secondaryLabel)
                     } else {
                         UIKitText(
-                            if (trimmedQuery.isEmpty()) "暂无可引用的资源" else "未找到匹配「$trimmedQuery」的资源",
+                            if (trimmedQuery.isEmpty()) l10n("暂无可引用的资源") else l10n("未找到匹配「{0}」的资源", trimmedQuery),
                             font = UIKitFonts.footnote,
                             color = c.secondaryLabel,
                         )
@@ -811,7 +813,7 @@ private fun MentionPickerBody(
                                     Modifier
                                         .size(28.dp)
                                         .clip(CircleShape)
-                                        .pressable(Press.Dim, label = "浏览目录") {
+                                        .pressable(Press.Dim, label = l10n("浏览目录")) {
                                             browseDirOverride = m.path
                                         },
                                     contentAlignment = Alignment.Center,
@@ -829,7 +831,7 @@ private fun MentionPickerBody(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         UIKitSpinner(12.dp)
-                        UIKitText("正在加载文件…", font = UIKitFonts.caption2, color = c.secondaryLabel)
+                        UIKitText(l10n("正在加载文件…"), font = UIKitFonts.caption2, color = c.secondaryLabel)
                     }
                 }
             }
@@ -981,7 +983,7 @@ fun MentionPickerSheet(
         var committedSearch by remember(visible) { mutableStateOf("") }
         var category by remember(visible) { mutableStateOf(MentionCategory.ALL) }
 
-        SheetHeader(title = "引用资源") { onDismiss() }
+        SheetHeader(title = l10n("引用资源")) { onDismiss() }
 
         // Inline search field (defers candidate filtering & file RPC churn while IME is composing)
         Row(
@@ -998,7 +1000,7 @@ fun MentionPickerSheet(
             UIKitSymbol("Search", size = 15.dp, tint = c.secondaryLabel)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (searchField.text.isEmpty()) {
-                    UIKitText("搜索对话、项目、Agent、设备或文件", font = UIKitFonts.subheadline, color = c.tertiaryLabel, maxLines = 1)
+                    UIKitText(l10n("搜索对话、项目、Agent、设备或文件"), font = UIKitFonts.subheadline, color = c.tertiaryLabel, maxLines = 1)
                 }
                 BasicTextField(
                     value = searchField,
@@ -1095,7 +1097,7 @@ fun ComposerMentionPillChip(
             Modifier
                 .size(18.dp)
                 .clip(CircleShape)
-                .pressable(Press.Dim, label = "移除引用", onClick = onRemove),
+                .pressable(Press.Dim, label = l10n("移除引用"), onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
             UIKitSymbol("X", size = 11.dp, tint = c.secondaryLabel)

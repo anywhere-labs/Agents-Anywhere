@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.platform
 
+import dev.agentsanywhere.v3.i18n.l10n
+
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -76,7 +78,7 @@ internal class LanNsdDiscovery(
                 immediateSnapshot = tracker.failSession(
                     generation = gen,
                     availability = LanDiscoveryAvailability.UNSUPPORTED,
-                    errorMessage = "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。",
+                    errorMessage = l10n("当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"),
                 )
                 return@synchronized
             }
@@ -101,7 +103,7 @@ internal class LanNsdDiscovery(
                         val failedSnap = tracker.failSession(
                             generation = gen,
                             availability = LanDiscoveryAvailability.UNAVAILABLE,
-                            errorMessage = "无法启动局域网发现（错误码 $errorCode），请检查 Wi-Fi 连接。",
+                            errorMessage = l10n("无法启动局域网发现（错误码 {0}），请检查 Wi-Fi 连接。", errorCode),
                         )
                         stopLocked(emitIdle = false)
                         failedSnap
@@ -342,7 +344,7 @@ internal class LanNsdDiscovery(
                 host = host,
                 port = port.toLong(),
                 kind = LanCrypto.classifyHostKind(host, defaultKind = LanEndpointKind.LAN).wire,
-                label = "局域网发现",
+                label = l10n("局域网发现"),
             )
         }
         val serviceName = info.serviceName?.trim()?.takeIf { it.isNotEmpty() } ?: addresses.first()
@@ -393,11 +395,11 @@ internal class LanNsdDiscovery(
         internal fun classifyFailure(err: Throwable): Pair<LanDiscoveryAvailability, String> =
             when (err) {
                 is SecurityException -> LanDiscoveryAvailability.PERMISSION_DENIED to
-                    "未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。"
+                    l10n("未获得局域网访问权限，请在系统设置中允许网络权限，或改用扫码 / 手动输入地址连接。")
                 is UnsupportedOperationException -> LanDiscoveryAvailability.UNSUPPORTED to
-                    "当前系统不支持局域网自动发现，请使用扫码或手动输入地址。"
+                    l10n("当前系统不支持局域网自动发现，请使用扫码或手动输入地址。")
                 else -> LanDiscoveryAvailability.UNAVAILABLE to
-                    "局域网自动发现启动失败，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。"
+                    l10n("局域网自动发现启动失败，请检查 Wi-Fi 连接或改用扫码 / 手动输入地址。")
             }
     }
 }

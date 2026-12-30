@@ -8,6 +8,8 @@
  */
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.SessionMerge
@@ -57,7 +59,7 @@ public suspend fun WorkspaceSyncEngine.hideProject(
             if (resolvedId != null) {
                 emitEvent(
                     WorkspaceSyncEvent.MutationToast(
-                        message = "已隐藏项目「$name」",
+                        message = l10n("已隐藏项目「{0}」", name),
                         undoAction = WorkspaceSyncUndoAction.RestoreProject(
                             deviceId = deviceId,
                             projectId = resolvedId,
@@ -71,7 +73,7 @@ public suspend fun WorkspaceSyncEngine.hideProject(
         is ProjectMutationResult.AbortedStale -> Unit
         is ProjectMutationResult.Failed -> {
             if (outcome.isCurrentLifecycle) {
-                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "隐藏项目失败", "danger"))
+                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("隐藏项目失败"), "danger"))
             }
         }
     }
@@ -123,11 +125,11 @@ public suspend fun WorkspaceSyncEngine.restoreProject(
         },
     )
     when (outcome) {
-        is ProjectMutationResult.Committed -> emitEvent(WorkspaceSyncEvent.MutationToast("已恢复项目显示", "success"))
+        is ProjectMutationResult.Committed -> emitEvent(WorkspaceSyncEvent.MutationToast(l10n("已恢复项目显示"), "success"))
         is ProjectMutationResult.AbortedStale -> Unit
         is ProjectMutationResult.Failed -> {
             if (outcome.isCurrentLifecycle) {
-                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "恢复项目失败", "danger"))
+                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("恢复项目失败"), "danger"))
             }
         }
     }
@@ -165,7 +167,7 @@ public suspend fun WorkspaceSyncEngine.setProjectPinned(
         },
     )
     if (outcome is ProjectMutationResult.Failed && outcome.isCurrentLifecycle) {
-        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "更新项目置顶失败", "danger"))
+        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("更新项目置顶失败"), "danger"))
     }
     return outcome
 }
@@ -204,11 +206,11 @@ public suspend fun WorkspaceSyncEngine.renameProject(
         },
     )
     when (outcome) {
-        is ProjectMutationResult.Committed -> emitEvent(WorkspaceSyncEvent.MutationToast("已重命名项目", "success"))
+        is ProjectMutationResult.Committed -> emitEvent(WorkspaceSyncEvent.MutationToast(l10n("已重命名项目"), "success"))
         is ProjectMutationResult.AbortedStale -> Unit
         is ProjectMutationResult.Failed -> {
             if (outcome.isCurrentLifecycle) {
-                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "重命名项目失败", "danger"))
+                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("重命名项目失败"), "danger"))
             }
         }
     }
@@ -251,11 +253,11 @@ public suspend fun WorkspaceSyncEngine.createProject(
     )
     when (outcome) {
         is ProjectMutationResult.Committed ->
-            emitEvent(WorkspaceSyncEvent.MutationToast("已添加项目「${outcome.value.name}」", "success"))
+            emitEvent(WorkspaceSyncEvent.MutationToast(l10n("已添加项目「{0}」", outcome.value.name), "success"))
         is ProjectMutationResult.AbortedStale -> Unit
         is ProjectMutationResult.Failed -> {
             if (outcome.isCurrentLifecycle) {
-                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "添加项目失败", "danger"))
+                emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("添加项目失败"), "danger"))
             }
         }
     }
@@ -435,7 +437,7 @@ public suspend fun WorkspaceSyncEngine.toggleSessionPinned(
         },
     )
     if (outcome is SessionMetaMutationResult.Failed && outcome.isCurrent) {
-        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "更新置顶状态失败", "danger"))
+        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("更新置顶状态失败"), "danger"))
     }
     return outcome
 }
@@ -457,7 +459,7 @@ public suspend fun WorkspaceSyncEngine.renameSession(
         },
     )
     if (outcome is SessionMetaMutationResult.Failed && outcome.isCurrent) {
-        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: "重命名失败", "danger"))
+        emitEvent(WorkspaceSyncEvent.MutationToast(outcome.error.message ?: l10n("重命名失败"), "danger"))
     }
     return outcome
 }
@@ -492,7 +494,7 @@ public suspend fun WorkspaceSyncEngine.hideSession(
         emitEvent(WorkspaceSyncEvent.ActiveConversationClosed(deviceId, sessionId))
         emitEvent(
             WorkspaceSyncEvent.MutationToast(
-                message = "已隐藏对话「${current.title.ifBlank { "未命名对话" }}」",
+                message = l10n("已隐藏对话「{0}」", current.title.ifBlank { l10n("未命名对话") }),
                 undoAction = WorkspaceSyncUndoAction.RestoreSession(
                     deviceId = deviceId,
                     sessionId = sessionId,
@@ -506,7 +508,7 @@ public suspend fun WorkspaceSyncEngine.hideSession(
         throw e
     } catch (err: Throwable) {
         if (projectMutations.isLifecycleCurrent(lifecycle)) {
-            emitEvent(WorkspaceSyncEvent.MutationToast(err.message ?: "隐藏对话失败", "danger"))
+            emitEvent(WorkspaceSyncEvent.MutationToast(err.message ?: l10n("隐藏对话失败"), "danger"))
         }
         false
     }
@@ -572,9 +574,9 @@ public suspend fun WorkspaceSyncEngine.restoreSession(
         }
         scheduleSlicePersist(deviceId)
         val msg = if (hiddenParent != null) {
-            "已恢复对话，并同时恢复所属项目「${hiddenParent.name}」"
+            l10n("已恢复对话，并同时恢复所属项目「{0}」", hiddenParent.name)
         } else {
-            "已恢复对话显示"
+            l10n("已恢复对话显示")
         }
         emitEvent(WorkspaceSyncEvent.MutationToast(msg, "success"))
         true
@@ -582,7 +584,7 @@ public suspend fun WorkspaceSyncEngine.restoreSession(
         throw e
     } catch (err: Throwable) {
         if (projectMutations.isLifecycleCurrent(lifecycle)) {
-            emitEvent(WorkspaceSyncEvent.MutationToast(err.message ?: "恢复对话失败", "danger"))
+            emitEvent(WorkspaceSyncEvent.MutationToast(err.message ?: l10n("恢复对话失败"), "danger"))
         }
         false
     }
