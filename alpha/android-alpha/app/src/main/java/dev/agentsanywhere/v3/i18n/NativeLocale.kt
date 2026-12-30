@@ -4,6 +4,7 @@ import android.os.LocaleList
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.agentsanywhere.v3.core.i18n.CoreLocale
 import java.util.Locale
 
 /**
@@ -25,7 +26,9 @@ object NativeLocale {
 
     /** Re-evaluates the device locale list in preference order. */
     fun applySystemLocales(tags: Iterable<String>?) {
-        languageTag = resolveLanguageTag(tags)
+        val resolved = resolveLanguageTag(tags)
+        languageTag = resolved
+        CoreLocale.setLanguageTag(resolved)
     }
 
     /** Convenience over Android's [LocaleList], which is not a Kotlin [Iterable]. */

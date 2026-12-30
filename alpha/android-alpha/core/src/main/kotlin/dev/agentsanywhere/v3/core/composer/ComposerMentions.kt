@@ -15,6 +15,8 @@
  */
 package dev.agentsanywhere.v3.core.composer
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.AAJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -670,14 +672,14 @@ object ComposerMentions {
     private fun hint(refs: List<ComposerMention>, context: CompilePromptContext): String {
         val zh = context.locale != "en"
         if (context.isOrchesAssistant) {
-            return if (zh) "引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问" else "Referenced resources: use your Agents Anywhere tools with these exact identifiers"
+            return if (zh) l10n("引用资源：请使用已挂载的 Agents Anywhere 工具按以下标识访问") else "Referenced resources: use your Agents Anywhere tools with these exact identifiers"
         }
         if (refs.all { localPath(it, context) }) {
-            return if (zh) "引用的本机资源，可直接访问本地路径" else "Referenced local resources on this device; access paths directly"
+            return if (zh) l10n("引用的本机资源，可直接访问本地路径") else "Referenced local resources on this device; access paths directly"
         }
-        val hint = if (zh) "引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同" else "Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate"
+        val hint = if (zh) l10n("引用资源：可用 orches CLI（详见 agents-anywhere skill 或 orches --help）查看或协同") else "Referenced resources: use orches CLI (see agents-anywhere skill or orches --help) to inspect or coordinate"
         if (refs.none { it.deviceEncrypted && it.deviceId != context.currentDeviceId }) return hint
-        return hint + (if (zh) "；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问" else "; refs with encrypted=\"true\" are E2EE and only accessible locally on that device")
+        return hint + (if (zh) l10n("；带 encrypted=\"true\" 的端到端加密设备仅可在该设备本地访问") else "; refs with encrypted=\"true\" are E2EE and only accessible locally on that device")
     }
 
     private fun serializeRefElement(

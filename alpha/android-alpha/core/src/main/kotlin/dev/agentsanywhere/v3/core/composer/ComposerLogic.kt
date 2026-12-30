@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.composer
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapContentPart
@@ -29,10 +31,10 @@ import kotlinx.serialization.json.encodeToJsonElement
  */
 
 object ComposerPlaceholderPolicy {
-    const val TIER_1 = "@ 添加上下文，/调用技能与指令"
-    const val TIER_2 = "@ 添加上下文，/调用指令"
-    const val TIER_3 = "@ 上下文，/指令"
-    const val DEFAULT_FALLBACK = "发消息…"
+    val TIER_1: String get() = l10n("@ 添加上下文，/调用技能与指令")
+    val TIER_2: String get() = l10n("@ 添加上下文，/调用指令")
+    val TIER_3: String get() = l10n("@ 上下文，/指令")
+    val DEFAULT_FALLBACK: String get() = l10n("发消息…")
 
     /**
      * Width-adaptive placeholder candidates when the composer is ready for input,
@@ -221,7 +223,7 @@ data class ComposerSelectionPartition(
 
     fun composerModelParts(
         agentLabel: String = "Agent",
-        defaultModelLabel: String = "默认模型",
+        defaultModelLabel: String = l10n("默认模型"),
     ): Pair<String, String?>? {
         if (!hasModelSheetContent) return null
         val modelText = if (model != null) {
@@ -329,11 +331,11 @@ data class ComposerSelectionPartition(
             val raw = currentStringValue(sel)
             if (raw.isNotEmpty()) {
                 if (raw == "default" && isModelSelection(sel)) {
-                    return emptyFallback ?: "默认模型"
+                    return emptyFallback ?: l10n("默认模型")
                 }
                 return raw
             }
-            return emptyFallback ?: if (isModelSelection(sel)) "默认模型" else "—"
+            return emptyFallback ?: if (isModelSelection(sel)) l10n("默认模型") else "—"
         }
 
         fun isModeWarning(sel: AapSelection): Boolean {
@@ -645,7 +647,7 @@ object QueuedMessageRecall {
         }
         queued.command?.let { return "/${it.name}" }
         val attCount = queued.parts.count { it.type == "attachment" || it.type == "file_ref" }
-        return if (attCount > 0) "已附带 $attCount 个附件" else "排队消息"
+        return if (attCount > 0) l10n("已附带 {0} 个附件", attCount) else l10n("排队消息")
     }
 
     fun copyableText(queued: AapQueuedMessage): String {
@@ -690,7 +692,7 @@ object SessionExportBuilder {
         includeMetadata: Boolean = true,
         includeToolSummary: Boolean = true,
     ): SessionExportArtifact {
-        val title = session?.title ?: snapshot.asObj?.get("session").asObj?.get("title").str ?: "对话上下文"
+        val title = session?.title ?: snapshot.asObj?.get("session").asObj?.get("title").str ?: l10n("对话上下文")
         val sessionId = session?.id ?: snapshot.asObj?.get("session").asObj?.get("id").str ?: "session"
         val agentName = session?.agent?.title ?: session?.agent?.id
         val cwd = session?.cwd ?: snapshot.asObj?.get("session").asObj?.get("cwd").str
@@ -699,9 +701,9 @@ object SessionExportBuilder {
         if (includeMetadata) {
             lines.add("")
             if (!agentName.isNullOrEmpty()) lines.add("- Agent: `$agentName`")
-            if (!deviceName.isNullOrEmpty()) lines.add("- 设备: $deviceName")
-            if (!cwd.isNullOrEmpty()) lines.add("- 工作目录: `$cwd`")
-            lines.add("- 对话 ID: `$sessionId`")
+            if (!deviceName.isNullOrEmpty()) lines.add(l10n("- 设备: {0}", deviceName))
+            if (!cwd.isNullOrEmpty()) lines.add(l10n("- 工作目录: `{0}`", cwd))
+            lines.add(l10n("- 对话 ID: `{0}`", sessionId))
         }
 
         val turns = snapshot.asObj?.get("turns").asArr.orEmpty()

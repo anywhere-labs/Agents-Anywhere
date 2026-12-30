@@ -13,6 +13,8 @@
  */
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView
 import dev.agentsanywhere.v3.core.auth.DeviceShareMemberView
 import dev.agentsanywhere.v3.core.auth.RevokeShareResponse
@@ -362,20 +364,20 @@ object DeviceSync {
         remoteEncrypted: Boolean,
         paired: Boolean,
         connecting: Boolean = false,
-        fallbackOwner: String = "共享设备",
+        fallbackOwner: String = l10n("共享设备"),
     ): String {
         val owner = ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackOwner
         val suffix = if (remoteEncrypted) {
             when {
-                !online -> "离线"
-                !paired -> "未配对 · 端到端加密"
-                connecting -> "正在连接…"
-                else -> "端到端加密"
+                !online -> l10n("离线")
+                !paired -> l10n("未配对 · 端到端加密")
+                connecting -> l10n("正在连接…")
+                else -> l10n("端到端加密")
             }
         } else {
-            if (online) "在线" else "离线"
+            if (online) l10n("在线") else l10n("离线")
         }
-        return "由 $owner 共享 · $suffix"
+        return l10n("由 {0} 共享 · {1}", owner, suffix)
     }
 
     /**
@@ -406,7 +408,7 @@ object DeviceSync {
         authorName: String?,
         myUserId: String?,
         currentPlatform: String = "android",
-        collaboratorFallback: String = "协作者",
+        collaboratorFallback: String = l10n("协作者"),
     ): String? {
         val trimmedAuthor = author?.trim().orEmpty()
         val trimmedAuthorUserId = authorUserId?.trim().orEmpty()
@@ -430,11 +432,11 @@ object DeviceSync {
         val platform = authorPlatform?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         if (platform != null && platform == currentPlatform.lowercase()) return null
         return when (platform) {
-            "ios" -> "来自 iPhone / iPad"
-            "android" -> "来自 Android"
-            "desktop" -> "来自桌面端"
-            "web" -> "来自网页端"
-            "cli" -> "来自 CLI"
+            "ios" -> l10n("来自 iPhone / iPad")
+            "android" -> l10n("来自 Android")
+            "desktop" -> l10n("来自桌面端")
+            "web" -> l10n("来自网页端")
+            "cli" -> l10n("来自 CLI")
             else -> null
         }
     }
@@ -460,14 +462,14 @@ object DeviceSync {
         formattedExpiry: String,
         legacyInviteeEmail: String? = null,
     ): String {
-        val base = "有效期至 $formattedExpiry"
+        val base = l10n("有效期至 {0}", formattedExpiry)
         val email = legacyInviteeEmail?.trim()?.takeIf { it.isNotEmpty() }
-        return if (email != null) "$base · 仅限 $email" else base
+        return if (email != null) l10n("{0} · 仅限 {1}", base, email) else base
     }
 
     /** Formats active share link acceptance count (`已有 {n} 人接受` / `尚无人接受`). */
     fun formatShareInviteSubtitle(useCount: Int): String =
-        if (useCount > 0) "已有 $useCount 人接受" else "尚无人接受"
+        if (useCount > 0) l10n("已有 {0} 人接受", useCount) else l10n("尚无人接受")
 
     data class DisableAllDeviceSharingResult(
         val allSucceeded: Boolean,

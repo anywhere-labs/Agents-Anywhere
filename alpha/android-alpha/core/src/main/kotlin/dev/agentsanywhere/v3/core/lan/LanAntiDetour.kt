@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.lan
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 
 /**
@@ -20,15 +22,15 @@ sealed interface LanAntiDetourDecision {
         fun userMessage(): String = when (source) {
             ExistingDeviceSource.CLOUD ->
                 if (!existingDeviceName.isNullOrBlank()) {
-                    "「$existingDeviceName」已在你的云端设备列表中，无需通过内网重复添加。"
+                    l10n("「{0}」已在你的云端设备列表中，无需通过内网重复添加。", existingDeviceName)
                 } else {
-                    "这台电脑已在你的云端设备列表中，无需通过内网重复添加。"
+                    l10n("这台电脑已在你的云端设备列表中，无需通过内网重复添加。")
                 }
             ExistingDeviceSource.DIRECT_LAN ->
                 if (!existingDeviceName.isNullOrBlank()) {
-                    "「$existingDeviceName」已经添加到内网设备列表中。"
+                    l10n("「{0}」已经添加到内网设备列表中。", existingDeviceName)
                 } else {
-                    "这台电脑已经添加到内网设备列表中。"
+                    l10n("这台电脑已经添加到内网设备列表中。")
                 }
         }
     }

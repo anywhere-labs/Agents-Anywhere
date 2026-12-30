@@ -4,6 +4,8 @@
  */
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.AgentsListResponseAgentInfo
 import dev.agentsanywhere.v3.core.generated.DeviceWatchEventDeviceInfo
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
@@ -109,7 +111,7 @@ public suspend fun WorkspaceSyncEngine.updateDeviceAppearance(
         if (trimmedName != null) transport.renameControlDevice(deviceId, trimmedName)
         if (hasColor) transport.setControlDeviceColor(deviceId, normalizedColor)
     } else {
-        throw IllegalStateException("设备当前离线，连接后再修改外观设置。")
+        throw IllegalStateException(l10n("设备当前离线，连接后再修改外观设置。"))
     }
     if (boundAccount.isDisposed) return
     when {
@@ -194,7 +196,7 @@ public fun WorkspaceSyncEngine.refreshNow() {
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 if (!accountScope.isDisposed) {
-                    setDevicesError(UiErrorFormatter.formatUserMessage(err, "刷新设备失败"))
+                    setDevicesError(UiErrorFormatter.formatUserMessage(err, l10n("刷新设备失败")))
                 }
             }
         } else {

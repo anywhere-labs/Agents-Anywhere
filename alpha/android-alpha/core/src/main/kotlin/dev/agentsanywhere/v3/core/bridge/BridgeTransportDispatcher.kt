@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.bridge
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.auth.AuthSession
 import dev.agentsanywhere.v3.core.auth.ControlHttpException
 import dev.agentsanywhere.v3.core.auth.ProxiedHttpResponse
@@ -445,7 +447,7 @@ class BridgeTransportDispatcher(
                                 "terminal_id" to JsonPrimitive(terminalId),
                                 "fatal" to JsonPrimitive(true),
                                 "error_code" to JsonPrimitive("unimplemented"),
-                                "error_message" to JsonPrimitive("终端桥接未初始化"),
+                                "error_message" to JsonPrimitive(l10n("终端桥接未初始化")),
                             ),
                         ),
                     )
@@ -460,7 +462,7 @@ class BridgeTransportDispatcher(
                                 "terminal_id" to JsonPrimitive(terminalId),
                                 "fatal" to JsonPrimitive(true),
                                 "error_code" to JsonPrimitive("invalid_argument"),
-                                "error_message" to JsonPrimitive("缺少 device_id"),
+                                "error_message" to JsonPrimitive(l10n("缺少 device_id")),
                             ),
                         ),
                     )

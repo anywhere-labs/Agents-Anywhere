@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.i18n
 
+import dev.agentsanywhere.v3.core.i18n.CoreLocale
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +44,7 @@ class NativeLocaleTest {
     @Test
     fun usesPortugueseCatalogOnlyWhenPortugueseIsSelected() {
         NativeLocale.applySystemLocales(listOf("pt-BR"))
+        assertEquals(CoreLocale.PT_BR, CoreLocale.languageTag)
         assertEquals("Configurações", l10n("设置"))
         assertEquals("Salvar", l10n("保存"))
         assertEquals(
@@ -51,6 +53,7 @@ class NativeLocaleTest {
         )
 
         NativeLocale.applySystemLocales(listOf("zh-CN"))
+        assertEquals(CoreLocale.ZH_CN, CoreLocale.languageTag)
         assertEquals("设置", l10n("设置"))
         assertEquals("正在下载 v3.0.1（42%）", l10n("正在下载{0}（{1}%）", " v3.0.1", 42))
     }

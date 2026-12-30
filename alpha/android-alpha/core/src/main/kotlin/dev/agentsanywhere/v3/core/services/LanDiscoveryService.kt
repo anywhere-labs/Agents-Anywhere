@@ -14,6 +14,8 @@
  */
 package dev.agentsanywhere.v3.core.services
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.LanEndpointSpec
 import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanCrypto
@@ -69,7 +71,7 @@ public data class LanDiscoveredPeer(
         if (endpoints.isNotEmpty()) {
             return endpoints.map { spec ->
                 LanEndpoint.fromGenerated(spec).copy(
-                    label = spec.label ?: "局域网发现",
+                    label = spec.label ?: l10n("局域网发现"),
                 )
             }
         }
@@ -78,7 +80,7 @@ public data class LanDiscoveredPeer(
                 host = "$serviceName.local",
                 port = port.coerceIn(1, 65535),
                 kind = LanEndpointKind.MDNS.wire,
-                label = "局域网发现",
+                label = l10n("局域网发现"),
             ),
         )
     }

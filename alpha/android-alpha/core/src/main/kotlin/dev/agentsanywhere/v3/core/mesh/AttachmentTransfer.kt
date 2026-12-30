@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.mesh
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.aap.AapContentPart
 import dev.agentsanywhere.v3.core.asObj
@@ -281,14 +283,14 @@ class AttachmentTransferService(
             body = createPayload,
         )
         if (createResp.status !in 200..299) {
-            throw ControlHttpException(createResp.status, "drive_upload_init", "申请云盘上传地址失败")
+            throw ControlHttpException(createResp.status, "drive_upload_init", l10n("申请云盘上传地址失败"))
         }
         val createdObj = AAJson.parseToJsonElement(createResp.body.toString(Charsets.UTF_8)).asObj
         val fileId = createdObj?.get("file").asObj?.get("id").str
-            ?: throw ControlHttpException(500, "invalid_json", "缺少云盘文件 ID")
+            ?: throw ControlHttpException(500, "invalid_json", l10n("缺少云盘文件 ID"))
         val uploadObj = createdObj?.get("upload").asObj
         val putUrl = uploadObj?.get("url").str
-            ?: throw ControlHttpException(500, "invalid_json", "缺少上传 URL")
+            ?: throw ControlHttpException(500, "invalid_json", l10n("缺少上传 URL"))
         val putHeaders = uploadObj?.get("headers").asObj
             ?.mapNotNull { (k, v) -> v.str?.let { k to it } }
             ?.toMap()
@@ -305,7 +307,7 @@ class AttachmentTransferService(
             body = completeBody,
         )
         if (completeResp.status !in 200..299) {
-            throw ControlHttpException(completeResp.status, "drive_upload_complete", "确认云盘上传失败")
+            throw ControlHttpException(completeResp.status, "drive_upload_complete", l10n("确认云盘上传失败"))
         }
     }
 
@@ -317,11 +319,11 @@ class AttachmentTransferService(
             body = null,
         )
         if (dlResp.status !in 200..299) {
-            throw ControlHttpException(dlResp.status, "drive_download_url", "获取云盘下载链接失败")
+            throw ControlHttpException(dlResp.status, "drive_download_url", l10n("获取云盘下载链接失败"))
         }
         return AAJson.parseToJsonElement(dlResp.body.toString(Charsets.UTF_8))
             .asObj?.get("download").asObj?.get("url").str
-            ?: throw ControlHttpException(500, "invalid_json", "缺少下载 URL")
+            ?: throw ControlHttpException(500, "invalid_json", l10n("缺少下载 URL"))
     }
 
     private fun newProgressReporter(fileId: String, totalBytes: Long): ThrottledDriveProgressReporter =
@@ -395,7 +397,7 @@ class AttachmentTransferService(
             throw ControlHttpException(
                 resp.status,
                 "presigned_put_failed",
-                "云盘直传文件失败 (${resp.status})",
+                l10n("云盘直传文件失败 ({0})", resp.status),
             )
         }
         return resp.header("ETag")

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.update
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.services.HttpRequest
 import dev.agentsanywhere.v3.core.services.HttpService
@@ -14,7 +16,7 @@ sealed class AppUpdateException(message: String, cause: Throwable? = null) : Exc
     class Network(message: String, cause: Throwable? = null) : AppUpdateException(message, cause)
     class ChecksumMissing(message: String) : AppUpdateException(message)
     class ChecksumMismatch(val expected: String, val actual: String) :
-        AppUpdateException("安装包完整性校验失败，请重新下载。")
+        AppUpdateException(l10n("安装包完整性校验失败，请重新下载。"))
     class InvalidUrl(message: String) : AppUpdateException(message)
 }
 
@@ -143,7 +145,7 @@ class AppUpdateClient(
                 scope = ownerScope,
             )
             if (!resp.isSuccessful) {
-                throw AppUpdateException.Network("检查更新失败（HTTP ${resp.status}）")
+                throw AppUpdateException.Network(l10n("检查更新失败（HTTP {0}）", resp.status))
             }
             resp.bodyString()
         } catch (err: CancellationException) {
@@ -154,7 +156,7 @@ class AppUpdateClient(
             if (ownerScope?.isDisposed == true || !kotlin.coroutines.coroutineContext.isActive || kotlin.coroutines.coroutineContext[Job]?.isCancelled == true) {
                 throw CancellationException("Update check cancelled", err)
             }
-            throw AppUpdateException.Network(err.message ?: "无法连接到更新服务", err)
+            throw AppUpdateException.Network(err.message ?: l10n("无法连接到更新服务"), err)
         }
     }
 
@@ -175,7 +177,7 @@ class AppUpdateClient(
             )
             if (resp.status == 404) return null
             if (!resp.isSuccessful) {
-                throw AppUpdateException.Network("获取校验信息失败（HTTP ${resp.status}）")
+                throw AppUpdateException.Network(l10n("获取校验信息失败（HTTP {0}）", resp.status))
             }
             resp.bodyString()
         } catch (err: CancellationException) {
@@ -186,7 +188,7 @@ class AppUpdateClient(
             if (ownerScope?.isDisposed == true || !kotlin.coroutines.coroutineContext.isActive || kotlin.coroutines.coroutineContext[Job]?.isCancelled == true) {
                 throw CancellationException("Checksum fetch cancelled", err)
             }
-            throw AppUpdateException.Network(err.message ?: "无法获取安装包校验信息", err)
+            throw AppUpdateException.Network(err.message ?: l10n("无法获取安装包校验信息"), err)
         }
     }
 
@@ -196,19 +198,19 @@ class AppUpdateClient(
 
         fun validateUpdateUrl(raw: String, allowInsecureLocalhost: Boolean = false) {
             val uri = runCatching { URI(raw) }.getOrNull()
-                ?: throw AppUpdateException.InvalidUrl("更新地址无效")
+                ?: throw AppUpdateException.InvalidUrl(l10n("更新地址无效"))
             val scheme = uri.scheme?.lowercase()
             val host = uri.host?.lowercase().orEmpty()
             val isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
             if (scheme == "https") return
             if (scheme == "http" && allowInsecureLocalhost && isLocal) return
-            throw AppUpdateException.InvalidUrl("仅允许通过 HTTPS 获取更新")
+            throw AppUpdateException.InvalidUrl(l10n("仅允许通过 HTTPS 获取更新"))
         }
 
         fun validateExpectedSha256(raw: String): String {
             val normalized = raw.trim().lowercase()
             if (normalized.length != 64 || !normalized.all { it in '0'..'9' || it in 'a'..'f' }) {
-                throw AppUpdateException.ChecksumMissing("缺少有效的 SHA-256 校验值。")
+                throw AppUpdateException.ChecksumMissing(l10n("缺少有效的 SHA-256 校验值。"))
             }
             return normalized
         }

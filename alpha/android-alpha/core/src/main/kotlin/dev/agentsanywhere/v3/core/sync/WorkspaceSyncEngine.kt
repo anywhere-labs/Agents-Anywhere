@@ -15,6 +15,8 @@
  */
 package dev.agentsanywhere.v3.core.sync
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.auth.AccountSessionService
@@ -540,7 +542,7 @@ public class WorkspaceSyncEngine(
                     throw e
                 } catch (err: Throwable) {
                     if (watchScope.isDisposed) return@replace
-                    val msg = UiErrorFormatter.formatUserMessage(err, "无法连接到服务器")
+                    val msg = UiErrorFormatter.formatUserMessage(err, l10n("无法连接到服务器"))
                     mutateAndPublish {
                         lastErrorInternal = msg
                         devicesErrorInternal = msg

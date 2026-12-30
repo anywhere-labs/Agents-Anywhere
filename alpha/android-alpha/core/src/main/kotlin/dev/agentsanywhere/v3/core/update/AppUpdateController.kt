@@ -15,6 +15,8 @@
  */
 package dev.agentsanywhere.v3.core.update
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.scope.Scope
 import dev.agentsanywhere.v3.core.scope.ScopeDisposedException
 import dev.agentsanywhere.v3.core.services.ClockService
@@ -170,7 +172,7 @@ class AppUpdateController(
                             ),
                         )
                         if (notifyManual) {
-                            onShowToast("当前已是最新版本", "success", null, null)
+                            onShowToast(l10n("当前已是最新版本"), "success", null, null)
                         }
                     }
 
@@ -275,7 +277,7 @@ class AppUpdateController(
             } catch (err: Throwable) {
                 if (!isCheckStillValid(myCheckGen, requestedAllowPre)) return@launch
                 val notifyManual = manual || consumePendingManualFeedback()
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法检查更新，请确认网络连接后重试。"
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: l10n("无法检查更新，请确认网络连接后重试。")
                 // Always reconcile error recovery against LIVE user preferences (`allowPrerelease`,
                 // `autoDownload`, and `ignoredVersion`) so ignoring a version or toggling preferences
                 // while a check is in flight is NEVER undone on failure (1:1 with iOS P2-12).
@@ -363,7 +365,7 @@ class AppUpdateController(
             publishState(
                 cur.copy(
                     status = AppUpdateStatus.ERROR,
-                    errorMessage = "当前版本暂未提供直装安装包。",
+                    errorMessage = l10n("当前版本暂未提供直装安装包。"),
                 ),
             )
             return
@@ -469,9 +471,9 @@ class AppUpdateController(
                             )
                             if (!isUpdateSheetOpen()) {
                                 onShowToast(
-                                    "新版本 v$version 已准备就绪",
+                                    l10n("新版本 v{0} 已准备就绪", version),
                                     "success",
-                                    "安装",
+                                    l10n("安装"),
                                     { onOpenUpdateSheet() },
                                 )
                             }
@@ -495,7 +497,7 @@ class AppUpdateController(
                     // Download cancelled by user or superseded by channel change; attempt cleanup handled inside driver.
                 } catch (err: Throwable) {
                     if (myAttemptId != downloadAttemptId) return@launch
-                    val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: l10n("下载安装包失败，请检查网络后重试。")
                     finishAttempt()
                     publishState(
                         state.copy(
@@ -574,7 +576,7 @@ class AppUpdateController(
             ),
         )
         onCloseUpdateSheet()
-        onShowToast("已忽略 v$version 更新提醒", "default", null, null)
+        onShowToast(l10n("已忽略 v{0} 更新提醒", version), "default", null, null)
     }
 
     fun setAllowPrerelease(allow: Boolean, triggerRecheck: Boolean = true) {

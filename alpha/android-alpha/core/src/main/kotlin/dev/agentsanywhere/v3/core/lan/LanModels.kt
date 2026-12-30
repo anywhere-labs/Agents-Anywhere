@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.lan
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.generated.LanEndpointSpec
 import dev.agentsanywhere.v3.core.generated.LanRelayedPeerInfo
 import kotlinx.serialization.SerialName
@@ -23,8 +25,8 @@ object LanConstants {
 }
 
 enum class LanEndpointKind(val wire: String, val priority: Int, val labelZh: String) {
-    CUSTOM("custom", 0, "自定义"),
-    LAN("lan", 1, "局域网"),
+    CUSTOM("custom", 0, l10n("自定义")),
+    LAN("lan", 1, l10n("局域网")),
     VPN("vpn", 2, "VPN"),
     MDNS("mdns", 3, "mDNS");
 
@@ -54,9 +56,9 @@ data class LanEndpoint(
         if (explicit != null) return "$explicit · $key"
         val prefix = when (endpointKind) {
             LanEndpointKind.VPN -> "VPN"
-            LanEndpointKind.LAN -> "局域网"
+            LanEndpointKind.LAN -> l10n("局域网")
             LanEndpointKind.MDNS -> "mDNS"
-            LanEndpointKind.CUSTOM -> "自定义"
+            LanEndpointKind.CUSTOM -> l10n("自定义")
         }
         return "$prefix · $key"
     }
@@ -270,7 +272,7 @@ data class LanDiscoveredService(
         host = host,
         port = port,
         kind = LanEndpointKind.MDNS.wire,
-        label = "局域网发现",
+        label = l10n("局域网发现"),
     )
 }
 

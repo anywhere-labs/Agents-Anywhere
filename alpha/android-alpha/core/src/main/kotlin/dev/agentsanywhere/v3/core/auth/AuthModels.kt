@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.core.auth
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -318,10 +320,10 @@ object MobileQrParser {
     fun parse(raw: String): MobileQrScanOutcome {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
-            return MobileQrScanOutcome.Invalid("剪贴板中没有可识别的登录二维码内容。")
+            return MobileQrScanOutcome.Invalid(l10n("剪贴板中没有可识别的登录二维码内容。"))
         }
         if (trimmed.startsWith("aa-pair://", ignoreCase = true)) {
-            return MobileQrScanOutcome.Invalid("旧版设备配对码已停用，请先登录账号，再在对应设备里通过 8 位安全码完成配对。")
+            return MobileQrScanOutcome.Invalid(l10n("旧版设备配对码已停用，请先登录账号，再在对应设备里通过 8 位安全码完成配对。"))
         }
         ShareInviteLinkParser.parse(trimmed)?.let { share ->
             return MobileQrScanOutcome.ShareInvite(
@@ -338,9 +340,9 @@ object MobileQrParser {
         val decoded = runCatching {
             dev.agentsanywhere.v3.core.AAJson.decodeFromString(MobileLoginPayload.serializer(), trimmed)
         }.getOrNull()
-            ?: return MobileQrScanOutcome.Invalid("无法识别该二维码，请扫描网页端显示的 Agents Anywhere 登录二维码。")
+            ?: return MobileQrScanOutcome.Invalid(l10n("无法识别该二维码，请扫描网页端显示的 Agents Anywhere 登录二维码。"))
         if (!decoded.isSupportedMobileLoginCode) {
-            return MobileQrScanOutcome.Invalid("这不是有效的 Agents Anywhere 手机扫码登录二维码。")
+            return MobileQrScanOutcome.Invalid(l10n("这不是有效的 Agents Anywhere 手机扫码登录二维码。"))
         }
         return MobileQrScanOutcome.MobileLogin(decoded)
     }

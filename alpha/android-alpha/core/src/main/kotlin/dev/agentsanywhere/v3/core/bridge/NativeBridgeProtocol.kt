@@ -14,6 +14,8 @@
  */
 package dev.agentsanywhere.v3.core.bridge
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.asArr
 import dev.agentsanywhere.v3.core.asObj
@@ -432,7 +434,7 @@ sealed interface WebToNativeMessage {
         val reqId: String,
         val title: String,
         val message: String? = null,
-        val confirmLabel: String = "确认",
+        val confirmLabel: String = l10n("确认"),
         val cancelLabel: String? = null,
         val destructive: Boolean = false,
         val anchor: BridgeAnchorRect? = null,
@@ -636,7 +638,7 @@ sealed interface WebToNativeMessage {
                         reqId = reqId,
                         title = title,
                         message = raw["message"].str,
-                        confirmLabel = raw["confirm_label"].str ?: "确认",
+                        confirmLabel = raw["confirm_label"].str ?: l10n("确认"),
                         cancelLabel = raw["cancel_label"].str,
                         destructive = raw["destructive"].bool ?: false,
                         anchor = parseAnchorRect(raw["anchor"]),

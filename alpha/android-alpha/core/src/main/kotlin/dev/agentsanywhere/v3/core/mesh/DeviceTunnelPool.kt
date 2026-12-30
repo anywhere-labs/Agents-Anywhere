@@ -17,6 +17,8 @@
  */
 package dev.agentsanywhere.v3.core.mesh
 
+import dev.agentsanywhere.v3.core.i18n.l10n
+
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient
 import dev.agentsanywhere.v3.core.aap.AapCommandInvocation
 import dev.agentsanywhere.v3.core.aap.AapContentPart
@@ -682,10 +684,10 @@ class DeviceTunnelPool(
                 val err = if (probe.mismatchDetected) {
                     PairingException(
                         PairingErrorCode.DEVICE_PUB_MISMATCH,
-                        "内网地址返回的设备指纹与已配对设备不符（${probe.error}）。",
+                        l10n("内网地址返回的设备指纹与已配对设备不符（{0}）。", probe.error),
                     )
                 } else {
-                    UnavailableException("无法连接内网设备「${record.name}」（${probe.error}）")
+                    UnavailableException(l10n("无法连接内网设备「{0}」（{1}）", record.name, probe.error))
                 }
                 lanRouteResolver?.onDirectLanFailed(deviceId, err, revoked = false)
                 throw err
