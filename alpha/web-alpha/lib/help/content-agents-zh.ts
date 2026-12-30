@@ -636,7 +636,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "codebuddy",
                 name: "CodeBuddy",
                 summary:
-                  "通过 `codebuddy-acp-server` 接入，支持 npm（`@tencent-ai/codebuddy-code`）一键安装、终端登录与版本更新。",
+                  "通过官方 CLI 的 `codebuddy --acp` 接入，支持 npm（`@tencent-ai/codebuddy-code`）一键安装、终端登录与版本更新。",
               },
               {
                 id: "copilot",

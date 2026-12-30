@@ -16,6 +16,7 @@ import type {
   AgentProbeResult,
   AgentRuntimeLaunchContext,
 } from "../../plugin-sdk/index.js";
+import { withAcpSessionFreshness } from "../../runtime/agents/acp-session-freshness.js";
 import {
   defaultProbeBinary,
   findProgram,
@@ -47,6 +48,10 @@ export interface AcpLaunchOptions {
   readonly programEnv?: string;
   readonly extraEnv?: Readonly<Record<string, string>>;
   readonly acpPreferredVersion?: 1 | 2;
+  /** Allow ACP v1 agents that omit `sessionCapabilities.list` while still supporting `loadSession`. */
+  readonly acpAllowNoSessionList?: boolean;
+  /** Local transcript directories used to refresh timestamps / reload external edits without `session/list`. */
+  readonly sessionTranscriptDirs?: readonly string[];
 }
 
 export class AcpRuntimePluginService extends Service {
@@ -153,7 +158,7 @@ export class AcpRuntimePluginService extends Service {
         agentTitle: launchCtx.title,
         defaultCwd: launchCtx.defaultCwd,
         preferredVersion: opts.acpPreferredVersion ?? "auto",
-        strictHardGate: true,
+        strictHardGate: opts.acpAllowNoSessionList !== true,
         ...(launchCtx.initialCatalog ? { initialCatalog: launchCtx.initialCatalog } : {}),
       });
     } catch (err) {
@@ -168,8 +173,11 @@ export class AcpRuntimePluginService extends Service {
       throw new AapError("cancelled", `agent ${launchCtx.agentId} startup was cancelled`);
     }
 
+    const handler = withAcpSessionFreshness(adapter, {
+      ...(opts.sessionTranscriptDirs ? { transcriptDirs: opts.sessionTranscriptDirs } : {}),
+    });
     return {
-      handler: adapter,
+      handler,
       protocolVersion: adapter.negotiatedProtocolVersion,
       close: () => adapter.close(),
       onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),

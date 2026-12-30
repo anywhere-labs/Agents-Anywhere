@@ -81,6 +81,8 @@ export function manifestFromCatalogAgent(entry: CatalogAgent): AgentPluginManife
     ...(entry.acpPreferredVersion !== undefined
       ? { acpPreferredVersion: entry.acpPreferredVersion }
       : {}),
+    ...(entry.acpAllowNoSessionList ? { acpAllowNoSessionList: true } : {}),
+    ...(entry.sessionTranscriptDirs?.length ? { sessionTranscriptDirs: entry.sessionTranscriptDirs } : {}),
     ...(entry.install.length > 0 ? { installMethods: entry.install } : {}),
     ...(npmPackageSpec ? { npmPackageSpec } : {}),
     ...(entry.login ? { loginArgs: entry.login } : {}),

@@ -15,6 +15,7 @@ import {
   type SessionsWatchEvent,
 } from "@anywhere-labs/aap";
 
+import { createSessionTranscriptLookup, type SessionTranscriptLookup } from "../../../common/session-transcript.js";
 import {
   canonicalizePath,
   ensureSecureDirSync,
@@ -103,6 +104,7 @@ export class HubSessionIndex {
   readonly lastViewJson = new Map<string, string>();
   readonly lastSummaryViewJson = new Map<string, string>();
   private readonly pendingNewProjectCwds = new Map<string, number>();
+  private readonly transcriptLookups = new Map<string, { key: string; lookup: SessionTranscriptLookup }>();
 
   constructor(options: HubSessionIndexOptions) {
     this.stateDb = options.stateDb;
@@ -474,6 +476,50 @@ export class HubSessionIndex {
     this.hubBus.emit("meta", { composite: view.id, session: view });
   }
 
+  private transcriptLookup(agentId: string): SessionTranscriptLookup | undefined {
+    const dirs = this.catalogRegistry.sessionTranscriptDirs(agentId);
+    if (!dirs?.length) return undefined;
+    const key = dirs.join("\0");
+    const cached = this.transcriptLookups.get(agentId);
+    if (cached?.key === key) return cached.lookup;
+    const lookup = createSessionTranscriptLookup(dirs);
+    this.transcriptLookups.set(agentId, { key, lookup });
+    return lookup;
+  }
+
+  /**
+   * ACP agents without `session/list` (e.g. CodeBuddy `--acp`) cannot refresh `updated_at` through
+   * the protocol. Advance known sessions from their local transcript mtime so lists keep sorting
+   * and timestamps don't freeze at the first-loaded value.
+   */
+  private applyLocalTranscriptFreshness(
+    meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>,
+    notify: boolean,
+  ): NonNullable<ReturnType<StateDb["getSessionMeta"]>> {
+    const lookup = this.transcriptLookup(meta.agent_id);
+    if (!lookup) return meta;
+    const mtimeMs = lookup.mtimeMs(meta.native_session_id);
+    if (mtimeMs === undefined) return meta;
+    const updatedAt = new Date(mtimeMs).toISOString();
+    if (updatedAt <= meta.updated_at) return meta;
+    const touched = this.stateDb.touchSessionUpdatedAt(meta.id, updatedAt);
+    if (!touched) return meta;
+    this.cacheDb.upsertCachedSession(meta.agent_id, {
+      nativeSessionId: touched.native_session_id,
+      cwd: touched.cwd,
+      title: touched.title,
+      updatedAt: touched.updated_at,
+    });
+    if (notify) this.notifySessionMetaChanged(meta.id);
+    return touched;
+  }
+
+  private refreshLocalSessionTranscripts(agentId: string, notify: boolean): void {
+    for (const meta of this.stateDb.listSessionsMeta({ agentId })) {
+      this.applyLocalTranscriptFreshness(meta, notify);
+    }
+  }
+
   listViews(filter: { agent?: string | undefined; cwd?: string | undefined }): Session[] {
     for (const row of this.cacheDb.listCachedSessions()) {
       if (!this.catalogRegistry.isEnabled(row.agentId)) continue;
@@ -491,7 +537,7 @@ export class HubSessionIndex {
       ...(cwd ? { cwd } : {}),
     })) {
       if (!this.catalogRegistry.isEnabled(meta.agent_id)) continue;
-      out.push(projectSessionSummary(this.viewOfMeta(meta)));
+      out.push(projectSessionSummary(this.viewOfMeta(this.applyLocalTranscriptFreshness(meta, false))));
     }
     return out;
   }
@@ -578,8 +624,13 @@ export class HubSessionIndex {
     }
     rt.lastRefreshAt = this.now();
     // Some adapters only list by cwd. An empty global listing cannot establish deletion.
-    if (!listed.size) return;
-    const complete = !cursor;
+    if (!listed.size) {
+      this.refreshLocalSessionTranscripts(rt.id, true);
+      return;
+    }
+    // Without `session/list` (CodeBuddy `--acp`), the engine only knows sessions loaded in this runtime;
+    // missing rows must not delete persisted sessions.
+    const complete = !cursor && this.catalogRegistry.hasAuthoritativeSessionList(rt.id);
 
     // A watch or local mutation can supersede any page, even with identical timestamps.
     // Keep its live value (or deletion) in all three stores and emit no stale event.
@@ -609,6 +660,7 @@ export class HubSessionIndex {
     if (complete) {
       for (const id of previousIds) if (missing(id)) this.removeSessionLocal(rt.id, id);
     }
+    this.refreshLocalSessionTranscripts(rt.id, true);
     for (const s of listed.values()) this.broadcastSession(rt.id, s);
     this.log("debug", "session list refreshed", { agent_id: rt.id, sessions: listed.size, partial: !complete });
   }

@@ -1399,7 +1399,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 id: "codebuddy",
                 name: "CodeBuddy",
-                summary: "自动识别 `codebuddy` 与 `codebuddy-acp-server`，支持 npm 一键安装、终端登录与版本更新。",
+                summary: "自动识别 `codebuddy`（以 `codebuddy --acp` 接入），支持 npm 一键安装、终端登录与版本更新。",
               },
               {
                 id: "copilot",
