@@ -155,6 +155,8 @@ export const enWorkbench = {
   "conv.approvalIn": "in {cwd}",
   "conv.approvalMore": "{count} more waiting",
   "conv.approvalCounter": "{current} / {total}",
+  "conv.questionExpand": "Show question",
+  "conv.questionCollapse": "Collapse question",
   "conv.approvalCut": "{count} more characters not shown",
   "conv.approvalKeysHint": "↑↓ select · Enter confirm · 1–9 shortcut",
   "conv.approvalEscHint": "Esc deny",

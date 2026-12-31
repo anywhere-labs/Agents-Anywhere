@@ -155,6 +155,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.approvalIn": "位于 {cwd}",
   "conv.approvalMore": "还有 {count} 个待处理",
   "conv.approvalCounter": "{current} / {total}",
+  "conv.questionExpand": "展开提问",
+  "conv.questionCollapse": "收起提问",
   "conv.approvalCut": "后面还有 {count} 个字符未展开",
   "conv.approvalKeysHint": "↑↓ 选择 · Enter 确认 · 数字键直达",
   "conv.approvalEscHint": "Esc 拒绝",
