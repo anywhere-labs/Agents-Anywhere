@@ -50,6 +50,7 @@ import {
   type WatchEvent,
 } from "@anywhere-labs/aap";
 
+import { ownerView, projectSidebar, watchSidebar } from "./codex-sidebar.js";
 import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
 import type { ProxyConfig } from "../../common/network-proxy.js";
 import { normalizeProjectCwd } from "../../common/paths.js";
@@ -135,6 +136,8 @@ export interface MultiAgentAapHubOptions {
   env?: NodeJS.ProcessEnv;
   /** Who is calling (for sidecar attribution and "does this wake the agents"). Default: the caller ALS. */
   resolveCaller?: () => CallerIdentity | undefined;
+  /** Isolated desktop experiments only. No startup configuration enables this. */
+  codexSidebarPreview?: boolean;
   /** Invoked on live session transitions (approval waiting, turn completion, runtime error). */
   onSessionNotification?: (event: SessionNotificationEvent) => void;
   /** Invoked when a session `send` is accepted by an agent runtime (content-free metadata only). */
@@ -172,6 +175,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly hubCtx: Context;
   private readonly detachFromHostCordis: (() => void) | undefined;
   private readonly hubBus: HubEventBus;
+  private readonly codexSidebarPreview: boolean;
   private readonly resolveCaller: () => CallerIdentity | undefined;
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv | undefined;
@@ -198,6 +202,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.logStore = options.logStore;
     this.env = options.env;
     this.externalBridge = options.pluginBridge;
+    this.codexSidebarPreview = options.codexSidebarPreview === true;
     this.resolveCaller = options.resolveCaller ?? getCurrentCaller;
     this.now = options.now ?? Date.now;
 
@@ -724,12 +729,19 @@ export class MultiAgentAapHub implements AapHandler {
     return this.mutations.inspectContext(params, ctx);
   }
 
+  private sidebarEnabled(params: { agent?: string; summary_only?: boolean }): boolean {
+    return this.codexSidebarPreview && process.platform === "win32" && params.summary_only === true &&
+      (!params.agent || params.agent === "codex") && ownerView(this.resolveCaller());
+  }
+
   async getSessions(
     params: { agent?: string; cwd?: string; cursor?: string; limit?: number; summary_only?: boolean },
     _ctx: CallOptions,
   ): Promise<{ sessions: Session[]; next_cursor?: string }> {
     this.runtimeCoordinator.touch();
-    const all = this.sessionIndex.listViews({ agent: params.agent, cwd: params.cwd });
+    const preview = this.sidebarEnabled(params);
+    const rows = this.sessionIndex.listViews({ agent: params.agent, cwd: preview ? undefined : params.cwd });
+    const all = preview ? projectSidebar(rows, params.cwd, this.stateDb, this.effectiveAgentEnv("codex")) : rows;
     const offset = params.cursor ? Math.max(0, Number.parseInt(params.cursor, 10) || 0) : 0;
     const limit = params.limit && params.limit > 0 ? params.limit : undefined;
     const page = limit !== undefined ? all.slice(offset, offset + limit) : all.slice(offset);
@@ -741,7 +753,9 @@ export class MultiAgentAapHub implements AapHandler {
     params: { agent?: string; cwd?: string; summary_only?: boolean },
     ctx: CallOptions,
   ): AsyncIterable<SessionsWatchEvent> {
-    return this.streams.watchSessions(params, ctx);
+    if (!this.sidebarEnabled(params)) return this.streams.watchSessions(params, ctx);
+    const source = this.streams.watchSessions({ ...params, cwd: undefined }, ctx);
+    return watchSidebar(source, params.cwd, this.stateDb, this.effectiveAgentEnv("codex"));
   }
 
   async getSession(params: { session_id: ID }, _ctx: CallOptions): Promise<{ session: Session }> {
