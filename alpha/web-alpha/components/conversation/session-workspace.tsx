@@ -1705,6 +1705,8 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
                     )
                     const approvalDock = (
                       <ConnectedApprovalDock
+                        key={panelSessionKey}
+                        allowQuestionCollapse={isDesktopApp()}
                         shortcuts={!privateHint}
                         store={store}
                         pending={pending}

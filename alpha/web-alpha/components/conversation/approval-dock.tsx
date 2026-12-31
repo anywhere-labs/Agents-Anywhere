@@ -96,11 +96,13 @@ export const ApprovalDock = memo(function ApprovalDock({
   agent,
   disabled,
   shortcuts = true,
+  allowQuestionCollapse,
   className,
   onOpenSlot,
   onAnswer,
 }: {
   pending: PendingRequest[]
+  allowQuestionCollapse?: boolean
   messages: Message[]
   agent: string
   disabled?: boolean
@@ -110,10 +112,15 @@ export const ApprovalDock = memo(function ApprovalDock({
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
 }) {
+  const { t } = useI18n()
+  const bodyId = useId()
+  const [collapsedId, setCollapsedId] = useState<string | null>(null)
   // While the composer is hidden, the front card must be one that can unblock the turn.
   const request = pending.find((entry) => entry.blocking !== false) ?? pending[0]
   if (!request) return null
-  return (
+  const collapsible = allowQuestionCollapse && request.role === "question" && request.blocking === false
+  const collapsed = collapsible && collapsedId === request.request_id
+  const card = (
     <ApprovalDockCard
       key={request.request_id}
       request={request}
@@ -121,11 +128,28 @@ export const ApprovalDock = memo(function ApprovalDock({
       messages={messages}
       agent={agent}
       disabled={disabled}
-      shortcuts={shortcuts}
-      className={className}
+      shortcuts={shortcuts && !collapsed}
+      className={collapsible ? undefined : className}
       onOpenSlot={onOpenSlot}
       onAnswer={onAnswer}
     />
+  )
+  if (!collapsible) return card
+  return (
+    <div className={className}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        aria-expanded={!collapsed}
+        aria-controls={bodyId}
+        onClick={() => setCollapsedId(collapsed ? null : request.request_id)}
+        className="mb-1 text-muted-foreground"
+      >
+        {collapsed ? t("conv.questionExpand") : t("conv.questionCollapse")}
+      </Button>
+      <div id={bodyId} hidden={collapsed}>{card}</div>
+    </div>
   )
 })
 
