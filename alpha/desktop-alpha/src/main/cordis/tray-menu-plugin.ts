@@ -19,6 +19,7 @@ import { Context, Service } from "cordis";
 
 import type { DesktopStateSnapshot } from "../../shared/bridge.js";
 import type { DesktopChannel } from "../channel.js";
+import { startupMenu } from "../agent-startup.js";
 import { resolveNativeMenuIcon } from "../menu-icons.js";
 import {
   resolveConnectorDataDir,
@@ -265,6 +266,11 @@ export class DesktopTrayAndMenuService extends Service {
           click: () => this._window.showWindow(),
         },
         this._updateMenuItem({ withIcon: true }),
+        ...(process.platform === "win32" ? [startupMenu(
+          app.getPath("userData"), tr, () => this.refreshTray(undefined, true),
+          () => dialog.showErrorBox(this._config.appName,
+            tr("无法保存助手启动方式，请检查设置文件。", "Could not save agent startup settings. Check the settings file.")),
+        )] : []),
         { type: "separator" },
         {
           ...trayMenuIcon(active ? "check-circle" : "info", { enabled: false }),

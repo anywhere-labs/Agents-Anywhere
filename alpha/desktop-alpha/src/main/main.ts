@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { Context } from "cordis";
 
 import { APP_SCHEME } from "./app-protocol.js";
+import { readStartupPolicy } from "./agent-startup.js";
 import { getDesktopChannelProfile, resolveDesktopChannel } from "./channel.js";
 import {
   DesktopBusService,
@@ -439,6 +440,10 @@ if (!app.requestSingleInstanceLock()) {
           ...safeShellEnv,
           AA_CHANNEL: DESKTOP_CHANNEL,
           AA_CONNECTOR_HOST_KIND: "desktop",
+          ...(process.platform === "win32" ? {
+            AA_AGENT_STARTUP: JSON.stringify(readStartupPolicy(app.getPath("userData"))),
+            AA_AGENT_STARTUP_LANG: settingsSvc.locale(),
+          } : {}),
           ...(DESKTOP_CHANNEL === "alpha" && !safeShellEnv.AA_LOCAL_MCP_PORT?.trim()
             ? { AA_LOCAL_MCP_PORT: String(CHANNEL_PROFILE.defaultLocalMcpPort) }
             : {}),

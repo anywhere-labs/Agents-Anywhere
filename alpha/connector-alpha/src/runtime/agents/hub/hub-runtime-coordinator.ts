@@ -100,6 +100,8 @@ export class HubRuntimeCoordinator {
   private readonly hubCtx: Context;
   private readonly hubBus: HubEventBus;
   private readonly catalogRegistry: HubCatalogRegistry;
+  private readonly startup = new Map<string, "demand" | "attach">();
+  readonly useEnglishModelLabels: boolean;
   private readonly progressWatcher: SessionProgressWatcher;
   private readonly interactionWatcher: SessionInteractionWatcher;
   private readonly resolveCaller: () => CallerIdentity | undefined;
@@ -142,6 +144,22 @@ export class HubRuntimeCoordinator {
     this.hubCtx = options.hubCtx;
     this.hubBus = options.hubBus;
     this.catalogRegistry = options.catalogRegistry;
+    const env = options.env ?? process.env;
+    this.useEnglishModelLabels = env.AA_AGENT_STARTUP_LANG === "en";
+    if (env.AA_CONNECTOR_HOST_KIND === "desktop" && env.AA_AGENT_STARTUP) {
+      // A malformed host policy cannot safely be replaced with an automatic start.
+      let modes: unknown;
+      try {
+        modes = JSON.parse(env.AA_AGENT_STARTUP);
+      } catch {
+        throw new Error("Invalid agent startup settings");
+      }
+      if (!modes || typeof modes !== "object" || Array.isArray(modes)) throw new Error("Invalid agent startup settings");
+      for (const [id, mode] of Object.entries(modes)) {
+        if (mode === "demand" || mode === "attach") this.startup.set(id, mode);
+        else if (mode !== "auto") throw new Error("Invalid agent startup mode");
+      }
+    }
     this.progressWatcher = options.progressWatcher;
     this.interactionWatcher = options.interactionWatcher;
     this.resolveCaller = options.resolveCaller;
@@ -201,6 +219,10 @@ export class HubRuntimeCoordinator {
     return this.sleeping;
   }
 
+  startupMode(id: string) {
+    return this.startup.get(id) ?? "auto";
+  }
+
   noteLastActivityNow(): void {
     this.lastActivityAt = this.now();
   }
@@ -233,7 +255,7 @@ export class HubRuntimeCoordinator {
   }
 
   private async startEnabledOnBoot(): Promise<void> {
-    const enabledIds = this.catalogRegistry.enabledAgentIds();
+    const enabledIds = this.catalogRegistry.enabledAgentIds().filter(id => !this.startup.has(id));
     if (enabledIds.length === 0) return;
     const scan = await this.scan(false).catch(() => this.catalogRegistry.lastScanEntries());
     if (this.disposed) return;
@@ -324,7 +346,7 @@ export class HubRuntimeCoordinator {
       protocol: this.catalogRegistry.agentProtocol(agentId),
       enabled,
       status: enabled ? (starting ? "starting" : processStatus) : "disabled",
-      sleeping: enabled && this.sleeping,
+      sleeping: enabled && (this.sleeping || (!starting && processStatus === "disabled" && this.startup.has(agentId))),
       restart_required: rt?.process.restartRequired ?? false,
       last_error: rt?.process.lastError ?? null,
       protocol_version: rt?.process.protocolVersion ?? null,
@@ -402,7 +424,7 @@ export class HubRuntimeCoordinator {
     options?: { launchMode?: "interactive" | "background_reconnect" },
   ): Promise<void> {
     if (rt.process.status === "running") return Promise.resolve();
-    const launchMode = options?.launchMode ?? "interactive";
+    const launchMode = this.startupMode(rt.id) === "attach" ? "background_reconnect" : options?.launchMode ?? "interactive";
     const supersedingBackgroundReconnect =
       rt.startPromise !== null &&
       rt.startLaunchMode === "background_reconnect" &&
@@ -591,6 +613,7 @@ export class HubRuntimeCoordinator {
     this.sleeping = false;
     this.log("info", "waking agents");
     for (const id of this.catalogRegistry.enabledAgentIds()) {
+      if (this.startup.has(id)) continue;
       const rt = this.runtimeFor(id);
       void this.startAgent(rt).catch(noop);
       this.broadcastAgent(rt);
@@ -878,7 +901,7 @@ export class HubRuntimeCoordinator {
     const rt = this.runtimeFor(agentId);
     this.broadcastAgent(rt);
     this.emitStoredSessionsForAgent(agentId);
-    await this.startAgent(rt).catch(noop);
+    if (!this.startup.has(agentId)) await this.startAgent(rt).catch(noop);
     return this.runtimeInfo(agentId);
   }
 
@@ -890,10 +913,12 @@ export class HubRuntimeCoordinator {
     this.lastActivityAt = this.now();
     this.sleeping = false;
     const rt = this.runtimeFor(agentId);
-    void this.startAgent(rt).catch((err: unknown) => {
-      this.log("warn", "agent did not start", { agent_id: agentId, error: errMessage(err) });
-      this.broadcastAgent(rt);
-    });
+    if (!this.startup.has(agentId)) {
+      void this.startAgent(rt).catch((err: unknown) => {
+        this.log("warn", "agent did not start", { agent_id: agentId, error: errMessage(err) });
+        this.broadcastAgent(rt);
+      });
+    }
     this.broadcastAgent(rt);
     this.emitStoredSessionsForAgent(agentId);
     return this.runtimeInfo(agentId);
@@ -958,6 +983,7 @@ export class HubRuntimeCoordinator {
 
   descriptorOf(rt: AgentRuntime): AgentDescriptor {
     const status = rt.process.status;
+    const standby = status === "disabled" && !rt.startPromise && this.startup.has(rt.id);
     const base: AgentDescriptor =
       rt.lastDescriptor ??
       ({
@@ -967,7 +993,7 @@ export class HubRuntimeCoordinator {
         status: "starting",
         auth: { status: "unauthenticated", methods: [] },
         capabilities: {
-          create_session: cap(true, false, "agent_not_running"),
+          create_session: standby ? cap(true, true) : cap(true, false, "agent_not_running"),
           get_sessions: cap(true, true),
           watch_sessions: cap(true, true),
           inspect_context: cap(true, true),
@@ -980,7 +1006,7 @@ export class HubRuntimeCoordinator {
       descStatus = "error";
       errorMessage = rt.process.lastError ?? "agent failed";
     } else if (status === "disabled") {
-      descStatus = rt.lastDescriptor ? "ready" : "starting";
+      descStatus = standby || rt.lastDescriptor ? "ready" : "starting";
     }
     return {
       ...base,
@@ -991,7 +1017,7 @@ export class HubRuntimeCoordinator {
       ext: {
         ...(base.ext ?? {}),
         [AA_EXT.processStatus]: status,
-        [AA_EXT.sleeping]: this.sleeping,
+        [AA_EXT.sleeping]: this.sleeping || standby,
         [AA_EXT.restartRequired]: rt.process.restartRequired,
       },
     };
