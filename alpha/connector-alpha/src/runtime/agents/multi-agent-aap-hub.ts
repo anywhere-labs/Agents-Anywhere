@@ -50,6 +50,7 @@ import {
   type WatchEvent,
 } from "@anywhere-labs/aap";
 
+import { CodexOwnerQueue, type DesktopOwner } from "./codex-owner-queue.js";
 import { getCurrentCaller, type CallerIdentity } from "../../common/caller.js";
 import type { ProxyConfig } from "../../common/network-proxy.js";
 import { normalizeProjectCwd } from "../../common/paths.js";
@@ -118,6 +119,8 @@ export {
 export type { PendingInteractionSummary };
 
 export interface MultiAgentAapHubOptions {
+  /** Experimental, host-only. Each enrolled Codex thread is reserved for owner queue sends in AA. */
+  desktopQueueOwners?: ReadonlyMap<string, DesktopOwner>;
   stateDb: StateDb;
   cacheDb: CacheDb;
   dataDir?: string;
@@ -188,6 +191,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly runtimeCoordinator: HubRuntimeCoordinator;
   private readonly streams: HubSessionStreams;
   private readonly mutations: HubSessionMutations;
+  private readonly ownerQueue?: CodexOwnerQueue;
 
   constructor(options: MultiAgentAapHubOptions) {
     this.stateDb = options.stateDb;
@@ -346,7 +350,11 @@ export class MultiAgentAapHub implements AapHandler {
       streamThrottleMs,
     });
 
+    if (options.desktopQueueOwners?.size) {
+      this.ownerQueue = new CodexOwnerQueue(this.stateDb, options.desktopQueueOwners);
+    }
     this.mutations = new HubSessionMutations({
+      ownerQueue: this.ownerQueue,
       stateDb: this.stateDb,
       cacheDb: this.cacheDb,
       dataDir: this.dataDir,
@@ -865,7 +873,8 @@ export class MultiAgentAapHub implements AapHandler {
     params: { session_id: ID; max_turns?: number; include_commands?: boolean; slot_kinds?: SlotKind[] },
     ctx: CallOptions,
   ): AsyncIterable<WatchEvent> {
-    return this.streams.watchSession(params, ctx);
+    const events = this.streams.watchSession(params, ctx);
+    return this.ownerQueue?.watch(params.session_id, events, this.resolveCaller(), ctx.signal) ?? events;
   }
 
   async send(

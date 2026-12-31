@@ -680,11 +680,16 @@ export class StateDb {
 
   // --- KV / Global settings ---
 
-  getKv<T>(key: string): T | null {
+  getKv<T>(key: string, mode?: "strict"): T | null {
     const row = this.db.prepare("SELECT value_json FROM kv WHERE key = ?").get(key) as
       | SqlRow
       | undefined;
     if (!row) return null;
+    if (mode === "strict") {
+      const value = JSON.parse(String(row.value_json));
+      if (value === null) throw new Error("Missing KV value");
+      return value as T;
+    }
     return parseNullableJson<T>(row.value_json);
   }
 
