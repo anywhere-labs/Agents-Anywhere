@@ -8,6 +8,7 @@ import os from "node:os";
 
 import {
   AapError,
+  cap,
   type AapHandler,
   type CallOptions,
   type CommandInvocation,
@@ -58,7 +59,8 @@ import type { HubCatalogRegistry } from "./hub-catalog-registry.js";
 import type { HubRuntimeCoordinator } from "./hub-runtime-coordinator.js";
 import type { HubSessionIndex } from "./hub-session-index.js";
 import type { HubSessionOverlay } from "./hub-session-overlay.js";
-import { noop, type AgentCapsCache, type AgentRuntime } from "./hub-types.js";
+import { coldCapabilities, noop, type AgentCapsCache, type AgentRuntime } from "./hub-types.js";
+import { canOfferLoader, loadChoice, parseLoad, rejectLoadField, visibleOptions } from "./model-loader.js";
 
 export type HubScopedRunner = <T>(
   composite: ID,
@@ -162,10 +164,31 @@ export class HubSessionMutations {
         ? cached.data
         : null;
     const explicitCwd = this.sessionIndex.resolveExplicitCwd(params.cwd);
+    const mode = this.runtimeCoordinator.startupMode(agentId);
+    const offer = mode !== "auto" && canOfferLoader(this.resolveCaller());
+    const { draft_selections: input, ...context } = params;
+    const { load, action, values } = parseLoad(agentId, input, offer);
+    if (ctx.signal?.aborted) throw new AapError("cancelled", "Context request cancelled");
+    const preview = (failed = false): InspectContextResponse => ({
+      agent: { id: agentId, title: this.catalogRegistry.agentName(agentId) },
+      ...(explicitCwd ? { cwd: explicitCwd } : {}),
+      capabilities: { ...coldCapabilities("agent_not_running"), send: cap(true, true) },
+      commands: cachedData?.commands ?? [],
+      selections: offer ? [loadChoice(agentId, mode === "attach", this.runtimeCoordinator.useEnglishModelLabels,
+        failed ? action : undefined)] : [],
+    });
+    if (mode !== "auto" && !load && !rt.startPromise &&
+        (rt.process.status === "disabled" || rt.process.status === "error")) return preview();
+    const onFailure = (err: unknown): null => {
+      if (!load || ctx.signal?.aborted || (err instanceof AapError &&
+          !["internal", "unavailable", "deadline_exceeded"].includes(err.code))) throw err;
+      return null;
+    };
     const inspectCwd = explicitCwd ?? this.sessionIndex.ensureScratchRootDir();
-    const running = await this.runtimeCoordinator.ensureRunning(agentId);
+    const running = await this.runtimeCoordinator.ensureRunning(agentId).catch(onFailure);
+    if (!running) return preview(true);
     const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
-    const draft = params.draft_selections ?? {};
+    const draft = values ?? {};
     const managedPrefixes = this.overlay.managedModelPrefixes(agentId);
     const rememberedDraft = filterCompatibleRememberedDraft(last, draft, managedPrefixes);
     const mergedDraft: Record<string, SelectionValue> = { ...rememberedDraft, ...draft };
@@ -173,14 +196,15 @@ export class HubSessionMutations {
     const base = await this.runtimeCoordinator.needingAuth(running, () =>
       this.runtimeCoordinator.handlerOf(running).inspectContext(
         {
-          ...params,
+          ...context,
           agent: agentId,
           cwd: inspectCwd,
           ...(hasDraft ? { draft_selections: mergedDraft } : {}),
         },
         ctx,
       ),
-    );
+    ).catch(onFailure);
+    if (!base) return preview(true);
     if (base.commands.length > 0) {
       this.runtimeCoordinator.persistCaps(running, {
         session_capabilities: base.capabilities,
@@ -204,7 +228,9 @@ export class HubSessionMutations {
       const wanted = (draft[sel.id] ?? remembered) as SelectionValue | undefined;
       return wanted !== undefined && valueFitsSelection(sel, wanted) ? withSelectionValue(sel, wanted) : sel;
     });
-    return { ...base, agent: { ...base.agent, id: agentId }, selections: applied, commands };
+    const shown = offer ? visibleOptions(applied, draft, load) : applied;
+    if (load && !shown.some(s => isModelSelection(s, s.id) && s.options?.length)) return preview(true);
+    return { ...base, agent: { ...base.agent, id: agentId }, selections: shown, commands };
   }
 
   async createSessionWithDedup(
@@ -213,6 +239,10 @@ export class HubSessionMutations {
   ): Promise<{ response: CreateSessionResponse; deduplicated: boolean }> {
     this.runtimeCoordinator.touch();
     const agentId = this.pickAgent(params.agent);
+    const pick = parseLoad(agentId, params.selections,
+      this.runtimeCoordinator.startupMode(agentId) !== "auto" && canOfferLoader(this.resolveCaller()));
+    if (pick.action === "idle") params = { ...params, selections: pick.values };
+    else rejectLoadField(params.selections);
     const requestId = params.client_request_id?.trim();
     const dedupKey = requestId ? `${agentId}\0${requestId}` : undefined;
     const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
@@ -699,6 +729,7 @@ export class HubSessionMutations {
     params: { session_id: ID; values: Record<string, SelectionValue> },
     ctx: CallOptions,
   ): Promise<{ selections: Selection[] }> {
+    rejectLoadField(params.values);
     return this.scoped(params.session_id, async (handler, childId, rt) => {
       const res = await handler.setSelections({ ...params, session_id: childId }, ctx);
       rt.refreshing?.changed.add(childId);

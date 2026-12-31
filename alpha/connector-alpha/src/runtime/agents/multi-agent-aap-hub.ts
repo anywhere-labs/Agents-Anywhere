@@ -592,6 +592,10 @@ export class MultiAgentAapHub implements AapHandler {
     return this.catalogRegistry.lastScanEntries();
   }
 
+  startsAutomatically(agentId: string): boolean {
+    return this.runtimeCoordinator.startupMode(agentId) === "auto";
+  }
+
   async ensureStarted(agentId: string): Promise<void> {
     await this.runtimeCoordinator.ensureRunning(agentId);
   }
@@ -760,7 +764,7 @@ export class MultiAgentAapHub implements AapHandler {
       throw new AapError("not_found", `Session not found: ${params.session_id}`);
     }
     if (
-      this.catalogRegistry.isEnabled(agentId) &&
+      this.startsAutomatically(agentId) &&
       this.runtimeCoordinator.runtimes.get(agentId)?.process.status !== "starting"
     ) {
       void this.runtimeCoordinator.ensureRunning(agentId).catch(noop);
