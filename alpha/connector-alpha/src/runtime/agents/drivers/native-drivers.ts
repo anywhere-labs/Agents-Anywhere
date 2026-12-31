@@ -12,6 +12,7 @@ import { AapError } from "@anywhere-labs/aap";
 import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
 import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
+import { codexDiscovery } from "../codex-discovery.js";
 import { PiAgentAdapter } from "@anywhere-labs/aap-adapter-pi";
 
 import { findExecutable } from "../../../common/executable.js";
@@ -136,6 +137,7 @@ export const CodexDriverPlugin = defineAgentDriverPlugin<
       desktopOptions = { endpoint: () => mgr.readLiveEndpoint({ env }), idleMs: 60_000 };
     }
     const adapter = await CodexAdapter.connect({
+      externalSync: codexDiscovery(),
       agentId: spec.agentId,
       agentTitle: title,
       forkParent: (sessionId) => deps?.forkParent?.(spec.agentId, sessionId),

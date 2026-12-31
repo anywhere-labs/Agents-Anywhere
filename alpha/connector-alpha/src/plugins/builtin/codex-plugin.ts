@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import type { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
+import { codexDiscovery } from "../../runtime/agents/codex-discovery.js";
 
 import {
   defineAgentPlugin,
@@ -388,6 +389,7 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
             : undefined;
 
           const adapter = await CodexAdapter.connect({
+            externalSync: codexDiscovery(),
             agentId: launchCtx.agentId,
             agentTitle: launchCtx.title,
             forkParent: (sessionId) => launchCtx.sessionHints?.getForkParent(sessionId),
