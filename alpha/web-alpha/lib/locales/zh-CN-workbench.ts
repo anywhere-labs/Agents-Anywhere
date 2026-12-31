@@ -148,6 +148,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "conv.continuedWithProvider": "已使用 {provider} 创建续聊。",
   "conv.providerLockedError": "该对话绑定的供应商未在 {agent} 中配置，请改用已启用的供应商继续。",
   "conv.approvalTitle": "{agent} 请求确认",
+  "conv.showEarlierQuestion": "查看之前的问题",
+  "conv.hideEarlierQuestion": "收起之前的问题",
   "conv.approvalQuestionTitle": "{agent} 需要你回答",
   "conv.approvalPlanTitle": "{agent} 计划已就绪",
   "conv.approvalRun": "运行命令",

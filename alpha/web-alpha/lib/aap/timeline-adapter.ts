@@ -4,7 +4,7 @@
 // Keeps all existing conversation renderers (Markdown, Shiki, diffs, approval cards, subagents,
 // queued pills, composer selectors) working seamlessly on top of live AAP v0.1 streams.
 
-import { inferPermissionKind } from "@/lib/aap/interactions"
+import { mapPendingRequests } from "@/lib/aap/pending-requests"
 import type {
   AapSession,
   AapSnapshot,
@@ -31,8 +31,6 @@ import type {
   ImagePart,
   Message,
   PendingInteractionSummary,
-  PendingRequest,
-  PermissionOption,
   PreparedAgent,
   QueuedMessage,
   Session,
@@ -804,29 +802,7 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
         ? sanitizeTurnErrorMessage(lastTurn.error?.message)
         : undefined
 
-  const pending: PendingRequest[] = snapshot.interactions.map((inter) => {
-    const options: PermissionOption[] = inter.actions
-      .filter((act) => act.kind === "button")
-      .map((act) => ({
-        id: act.id,
-        name: act.label,
-        kind: inferPermissionKind(act.id, "tone" in act ? act.tone : undefined),
-      }))
-    return {
-      request_id: inter.id,
-      message_id: inter.item_id ?? inter.turn_id ?? inter.id,
-      tool_call_id: inter.item_id ?? inter.id,
-      title: inter.title,
-      ...(inter.summary ? { summary: inter.summary } : {}),
-      role: inter.role,
-      blocking: inter.blocking,
-      ...(inter.slot_id ? { slot_id: inter.slot_id } : {}),
-      ...(inter.badge ? { badge: inter.badge } : {}),
-      ...(inter.metrics?.length ? { metrics: inter.metrics } : {}),
-      options,
-      actions: inter.actions,
-    }
-  })
+  const pending = mapPendingRequests(snapshot)
 
   const answered = snapshot.turns.flatMap((turn) =>
     turn.items.flatMap((item) => {

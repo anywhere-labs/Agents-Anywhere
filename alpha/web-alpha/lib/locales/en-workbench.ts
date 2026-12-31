@@ -148,6 +148,8 @@ export const enWorkbench = {
   "conv.continuedWithProvider": "Continued with {provider}.",
   "conv.providerLockedError": "This conversation's provider isn't configured in {agent}. Continue with an active provider instead.",
   "conv.approvalTitle": "{agent} asks for confirmation",
+  "conv.showEarlierQuestion": "Show earlier question",
+  "conv.hideEarlierQuestion": "Collapse earlier question",
   "conv.approvalQuestionTitle": "{agent} has a question",
   "conv.approvalPlanTitle": "{agent} plan is ready",
   "conv.approvalRun": "Run command",

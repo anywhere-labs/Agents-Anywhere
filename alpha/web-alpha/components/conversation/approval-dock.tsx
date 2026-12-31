@@ -111,7 +111,9 @@ export const ApprovalDock = memo(function ApprovalDock({
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
 }) {
   // While the composer is hidden, the front card must be one that can unblock the turn.
-  const request = pending.find((entry) => entry.blocking !== false) ?? pending[0]
+  const request = pending.find((entry) => entry.blocking !== false)
+    ?? pending.find((entry) => !entry.earlierQuestion)
+    ?? pending[0]
   if (!request) return null
   return (
     <ApprovalDockCard
@@ -153,6 +155,7 @@ function ApprovalDockCard({
 }) {
   const { t, locale } = useI18n()
   const formId = useId()
+  const [showEarlier, setShowEarlier] = useState(false)
   const [answering, setAnswering] = useState<string | null>(null)
   const [confirmingButtonId, setConfirmingButtonId] = useState<string | null>(null)
   const [selectedIdx, setSelectedIdx] = useState(0)
@@ -610,6 +613,16 @@ function ApprovalDockCard({
   const clampedStep = formFields.length > 0 ? Math.min(step, formFields.length - 1) : 0
   const activeField = formFields[clampedStep]
   const multiStep = formFields.length > 1
+  const earlier = request.earlierQuestion && request.blocking === false && request.role === "question" && formAction
+  if (earlier && !showEarlier) {
+    return (
+      <Button type="button" variant="ghost" size="sm" className={className}
+        aria-expanded={false} onClick={() => setShowEarlier(true)}>
+        <MessageCircleQuestionIcon />
+        {t("conv.showEarlierQuestion")}
+      </Button>
+    )
+  }
 
   return (
     <div className={cn("relative z-10", className)} style={{ marginTop: behind > 0 ? behind * PEEK : undefined }}>
@@ -634,6 +647,12 @@ function ApprovalDockCard({
         {/* Full-width compact header */}
         <header className="flex items-center justify-between gap-2.5 border-b border-border/60 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
+            {earlier && (
+              <Button type="button" variant="ghost" size="sm" aria-expanded
+                onClick={() => setShowEarlier(false)}>
+                {t("conv.hideEarlierQuestion")}
+              </Button>
+            )}
             {headerIcon}
             <span className="truncate text-sm font-medium text-foreground">{headerTitle}</span>
             {request.badge && (

@@ -1239,6 +1239,8 @@ export interface PermissionOption {
 }
 
 export interface PendingRequest {
+  /** View hint only. The original interaction stays answerable. */
+  earlierQuestion?: boolean
   request_id: ID
   message_id: ID
   tool_call_id: ID
