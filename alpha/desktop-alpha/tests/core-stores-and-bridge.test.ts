@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_DESKTOP_CHANNEL, getDesktopChannelProfile } from "../src/main/channel.js";
 import { isCompatibleConnectorVersion } from "../src/main/connector-supervisor.js";
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
 import { resolveTrayIconPath } from "../src/main/paths.js";
+import { ProfileReplaceError, profileWriteNotice } from "../src/main/profile-write.js";
 import {
   createElectronKeychainCipher,
   SecureStore,
@@ -20,6 +22,55 @@ import { parseEnvOutput } from "../src/main/shell-env.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
+
+test("EXDEV preserves both stores, cleans only our temp and allows a later save", async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-dsk-save-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "settings.json");
+  const secure = path.join(dir, "secure.json");
+  const settings = new SettingsStore(file, { controlUrl: "" });
+  const { cipher } = makeMemoryCipher();
+  const secrets = new SecureStore(secure, cipher);
+  const other = "secure.json.other.tmp";
+  fs.writeFileSync(path.join(dir, other), "other");
+  const snapshot = () => fs.readdirSync(dir).sort().map((name) => [name, readFileSync(path.join(dir, name), "utf8")]);
+  for (const existing of [false, true]) {
+    const before = snapshot();
+    const rename = t.mock.method(fs, "renameSync", () => {
+      throw Object.assign(new Error("private path"), { code: "EXDEV" });
+    });
+    assert.throws(() => settings.update({ theme: "dark" }), ProfileReplaceError);
+    await assert.rejects(secrets.set("key", "new"), ProfileReplaceError);
+    rename.mock.restore();
+    assert.deepEqual(snapshot(), before);
+    assert.equal(settings.get().theme, existing ? "light" : undefined);
+    assert.equal(await secrets.get("key"), existing ? "old" : null);
+    settings.update({ theme: "light" });
+    await secrets.set("key", "old");
+  }
+  settings.update({ theme: "dark" });
+  await secrets.set("key", "new");
+  assert.equal(new SettingsStore(file, { controlUrl: "" }).get().theme, "dark");
+  assert.equal(await new SecureStore(secure, cipher).get("key"), "new");
+});
+
+test("profile warning coalesces concurrent failures and re-arms after a dialog failure", async () => {
+  let count = 0;
+  const warn = profileWriteNotice(async () => {
+    count++;
+    if (count === 1) throw new Error("dialog unavailable");
+  });
+  warn(Object.assign(new Error(), { code: "EXDEV" }));
+  await tick();
+  assert.equal(count, 0);
+  warn(new ProfileReplaceError());
+  warn(new ProfileReplaceError());
+  await tick();
+  assert.equal(count, 1);
+  warn(new ProfileReplaceError());
+  await tick();
+  assert.equal(count, 2);
+});
 
 function makeMemoryCipher(opts: { available?: boolean; reEncrypt?: boolean } = {}): {
   cipher: SecretCipher;
