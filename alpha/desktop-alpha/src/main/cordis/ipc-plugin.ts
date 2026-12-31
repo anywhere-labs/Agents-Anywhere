@@ -66,6 +66,7 @@ import {
   resolveBundledOrchesEntryPath,
   resolveConnectorCliEntry,
 } from "../paths.js";
+import { profileWarning, profileWriteNotice } from "../profile-write.js";
 import { SIDE_BROWSER_PARTITION } from "../side-browser-utils.js";
 import { applyOsLoginItem, readOsLoginItemState } from "../startup-launch.js";
 import { supportsNativeSidebarTranslucency } from "../window-chrome.js";
@@ -97,12 +98,22 @@ export function DesktopIpcPlugin(ctx: Context, config: DesktopIpcPluginConfig): 
 
   let factoryResetRunning = false;
 
+  const warnProfileWrite = profileWriteNotice(() => {
+    const win = windowSvc.mainWindow;
+    const options = profileWarning(settings.tr);
+    return win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+  });
   const registeredChannels: string[] = [];
   const handleIpc = <T>(channel: string, fn: (...args: unknown[]) => T | Promise<T>): void => {
     registeredChannels.push(channel);
     ipcMain.handle(channel, async (event, ...args) => {
       if (!isTrustedSender(event)) throw new Error("untrusted sender");
-      return fn(...args);
+      try {
+        return await fn(...args);
+      } catch (error) {
+        warnProfileWrite(error);
+        throw error;
+      }
     });
   };
 

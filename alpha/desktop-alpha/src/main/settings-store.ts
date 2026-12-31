@@ -5,8 +5,10 @@
  * `alpha/contracts/aa-v3/client-config.json`.
  */
 
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
+
+import { writeProfileJson } from "./profile-write.js";
 
 import type {
   DesktopLocale,
@@ -413,9 +415,6 @@ export class SettingsStore {
       ...settings,
       [SCHEMA_VERSION_KEY]: this.#schemaVersion,
     };
-    mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+    writeProfileJson(this.file, persisted);
   }
 }

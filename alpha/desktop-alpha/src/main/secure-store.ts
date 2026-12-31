@@ -6,8 +6,10 @@
  * because it uses a hard-coded key rather than a real keyring (spec §2).
  */
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
+
+import { writeProfileJson } from "./profile-write.js";
 
 export interface SecretCipher {
   isAvailable(): Promise<boolean>;
@@ -210,11 +212,7 @@ export class SecureStore {
   }
 
   #save(data: Record<string, string>): void {
-    mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    if (process.platform !== "win32") chmodSync(tmp, 0o600);
-    renameSync(tmp, this.file);
+    writeProfileJson(this.file, data);
     this.#cache = data;
   }
 }
