@@ -24,6 +24,7 @@ import {
   type Session,
 } from "@anywhere-labs/aap";
 
+import type { CodexOwnerQueue } from "../codex-owner-queue.js";
 import type { CallerIdentity } from "../../../common/caller.js";
 import { TtlIdempotencyCache } from "../../../common/idempotency-cache.js";
 import { allocateScratchWorkspaceSync, canonicalizePath } from "../../../common/paths.js";
@@ -66,6 +67,7 @@ export type HubScopedRunner = <T>(
 ) => Promise<T>;
 
 export interface HubSessionMutationsOptions {
+  readonly ownerQueue?: CodexOwnerQueue;
   readonly stateDb: StateDb;
   readonly cacheDb: CacheDb;
   readonly dataDir: string;
@@ -84,6 +86,7 @@ export interface HubSessionMutationsOptions {
 }
 
 export class HubSessionMutations {
+  private readonly ownerQueue?: CodexOwnerQueue;
   private readonly chatInteractions = new ChatInteractions();
   private readonly stateDb: StateDb;
   private readonly cacheDb: CacheDb;
@@ -118,6 +121,7 @@ export class HubSessionMutations {
     this.overlay = options.overlay;
     this.interactionWatcher = options.interactionWatcher;
     this.resolveCaller = options.resolveCaller;
+    this.ownerQueue = options.ownerQueue;
     this.onSessionSendAccepted = options.onSessionSendAccepted;
     this.telemetry = options.telemetry;
     this.now = options.now;
@@ -396,6 +400,19 @@ export class HubSessionMutations {
     },
     ctx: CallOptions,
   ): Promise<{ result: SendResult; deduplicated: boolean }> {
+    const queue = this.ownerQueue;
+    if (queue?.handles(params.session_id)) {
+      // Authenticate before replaying a receipt. The normal TTL key lacks peer and content.
+      return this.scoped(params.session_id, async () => {
+        const sent = await queue.submit(params, this.resolveCaller(), ctx.signal);
+        if (!sent.deduplicated) {
+          this.overlay.recordSidecar(params.session_id, {
+            itemKey: `msg:${params.client_msg_id}`, kind: "user_message", clientMsgId: params.client_msg_id,
+          });
+        }
+        return sent;
+      });
+    }
     const dedupKey = params.client_msg_id.trim();
     const execute = (): Promise<SendResult> =>
       this.scoped(params.session_id, async (handler, childId, rt) => {
