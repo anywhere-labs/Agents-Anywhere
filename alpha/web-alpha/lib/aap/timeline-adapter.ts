@@ -5,6 +5,7 @@
 // queued pills, composer selectors) working seamlessly on top of live AAP v0.1 streams.
 
 import { inferPermissionKind } from "@/lib/aap/interactions"
+import { readReleaseActionCapability } from "@/lib/aap/session-lock"
 import type {
   AapSession,
   AapSnapshot,
@@ -880,12 +881,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
       ? "interrupt"
       : "none"
 
-  const compactCmd = (snapshot.session.commands ?? []).find(
-    (c) => c.name === "compact" || c.id === "compact"
-  )
-  const canCompact = compactCmd
-    ? !compactCmd.disabled
-    : Boolean(snapshot.session.capabilities?.compact?.available)
+  const compactCmd = (snapshot.session.commands ?? []).find((c) => c.name === "compact" || c.id === "compact")
+  const canCompact = compactCmd ? !compactCmd.disabled : Boolean(snapshot.session.capabilities?.compact?.available)
   const compactInstructions = compactCmd
     ? compactCmd.args?.mode !== "none"
     : Boolean(snapshot.session.capabilities?.compact_instructions?.available)
@@ -919,6 +916,7 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     capabilities: {
       compact: canCompact,
       compact_instructions: compactInstructions,
+      ...readReleaseActionCapability(snapshot.session.actions),
     },
   }
   return { control, queueIdByClientMsgId }

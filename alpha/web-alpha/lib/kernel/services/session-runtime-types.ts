@@ -37,6 +37,7 @@ export interface SessionRuntimeSnapshot {
   readonly reconnectAttempt: number
   readonly connectError: SessionConnectError | null
   readonly reloading: boolean
+  readonly releasingLock: boolean
   readonly retryingTakeover: boolean
   readonly continuingWithProvider: boolean
   readonly imageRefreshEpoch: number
@@ -68,6 +69,12 @@ export interface SessionReloadResult {
   readonly error?: unknown
 }
 
+export interface SessionReleaseLockResult {
+  readonly status: "ok" | "aborted" | "busy" | "unsupported" | "error"
+  readonly notice?: string
+  readonly error?: unknown
+}
+
 export interface SessionPollLockedResult {
   readonly status: "unlocked" | "still_locked" | "aborted" | "skipped" | "error"
   readonly error?: unknown
@@ -83,6 +90,7 @@ export interface SessionRuntimePorts {
   watchSession(signal: AbortSignal): AsyncIterable<WatchEvent>
   setSessionConfig(configId: string, value: SelectionValue): Promise<Session>
   reloadSession(opts?: { silent?: boolean }): Promise<{ session?: Session | null; notice?: string | null }>
+  releaseSessionLock?(): Promise<{ session?: Session | null; notice?: string | null }>
   runContinueWithProvider(providerId: string): Promise<{ created_session?: Session | null }>
   getSessionCommands(): Promise<CommandDescriptor[]>
   markSessionRead(unread: boolean): Promise<unknown>
@@ -175,6 +183,7 @@ export interface MountedSessionRuntime {
     sessionCommands?: readonly CommandDescriptorView[],
   ): Promise<readonly CommandDescriptorView[]>
   reload(): Promise<SessionReloadResult>
+  releaseLock(): Promise<SessionReleaseLockResult>
   continueWithProvider(providerId: string): Promise<SessionContinueProviderResult>
   reportMissingCwd(path: string): void
   scheduleBlobRevoke(url: string, delayMs?: number): void
@@ -195,6 +204,7 @@ export function createInitialSessionRuntimeSnapshot(
     reconnectAttempt: 0,
     connectError: null,
     reloading: false,
+    releasingLock: false,
     retryingTakeover: false,
     continuingWithProvider: false,
     imageRefreshEpoch: 0,

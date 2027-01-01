@@ -20,7 +20,7 @@ import { act, cleanup, render, renderHook } from "@testing-library/react"
 import { Profiler, StrictMode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import type { CommandDescriptor } from "@/lib/aap/web-client"
+import { AapClientError, type CommandDescriptor } from "@/lib/aap/web-client"
 import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import {
   createWebKernel,
@@ -691,6 +691,91 @@ describe("Per-session Cordis child Fiber runtime", () => {
     expect(rt.timeline.get().session?.title).toBe("Loaded After Retry")
 
     await rt.dispose()
+    await kernel.dispose()
+  })
+
+  it("handles releaseLock() ok (applying updated session), busy, and unsupported/method_not_found", async () => {
+    const kernel = createWebKernel({ mode: "web" })
+    await kernel.ready
+
+    // 1. Unsupported when port is absent (older harness/connector)
+    const unsupportedFake = createFakePorts()
+    const rtNoPort = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-release-none",
+      initialRemoteLayout: null,
+      ports: unsupportedFake.ports,
+    })
+    expect(await rtNoPort.releaseLock()).toEqual({ status: "unsupported" })
+    await rtNoPort.dispose()
+
+    // 2. OK path: toggles releasingLock while in-flight and applies returned session
+    const pendingRelease = deferred<{ session?: Session | null; notice?: string | null }>()
+    const okFake = createFakePorts({
+      releaseSessionLock: () => pendingRelease.promise,
+    })
+    const rtOk = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-release-ok",
+      initialRemoteLayout: null,
+      ports: okFake.ports,
+    })
+    const inFlight = rtOk.releaseLock()
+    expect(rtOk.store.getSnapshot().releasingLock).toBe(true)
+    // Duplicate call while already releasing aborts cleanly
+    expect(await rtOk.releaseLock()).toEqual({ status: "aborted" })
+    const updatedSession = makeSession("sess-release-ok", "Released Session")
+    pendingRelease.resolve({ session: updatedSession, notice: "released" })
+    expect(await inFlight).toEqual({ status: "ok", notice: "released" })
+    expect(rtOk.store.getSnapshot().releasingLock).toBe(false)
+    expect(rtOk.timeline.get().session?.title).toBe("Released Session")
+    await rtOk.dispose()
+
+    // 3. Busy path
+    const busyErr = new AapClientError("busy", "Turn still running")
+    const rtBusy = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-release-busy",
+      initialRemoteLayout: null,
+      ports: createFakePorts({
+        releaseSessionLock: async () => {
+          throw busyErr
+        },
+      }).ports,
+    })
+    expect(await rtBusy.releaseLock()).toEqual({ status: "busy", error: busyErr })
+    expect(rtBusy.store.getSnapshot().releasingLock).toBe(false)
+    await rtBusy.dispose()
+
+    // 4. Unsupported capability & method_not_found errors
+    const unsupErr = new AapClientError("unsupported_capability", "Action release not supported")
+    const rtUnsup = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-release-unsup",
+      initialRemoteLayout: null,
+      ports: createFakePorts({
+        releaseSessionLock: async () => {
+          throw unsupErr
+        },
+      }).ports,
+    })
+    expect(await rtUnsup.releaseLock()).toEqual({ status: "unsupported", error: unsupErr })
+    await rtUnsup.dispose()
+
+    const notFoundErr = Object.assign(new Error("method not found"), { code: "method_not_found" })
+    const rtNotFound = mountSessionRuntime(kernel.ctx, {
+      deviceId: "dev-1",
+      sessionId: "sess-release-nf",
+      initialRemoteLayout: null,
+      ports: createFakePorts({
+        releaseSessionLock: async () => {
+          throw notFoundErr
+        },
+      }).ports,
+    })
+    expect(await rtNotFound.releaseLock()).toEqual({ status: "unsupported", error: notFoundErr })
+    await rtNotFound.dispose()
+
     await kernel.dispose()
   })
 })

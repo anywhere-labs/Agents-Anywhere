@@ -21,6 +21,7 @@ import { ConversationSkeleton } from "@/components/conversation/conversation-ske
 import { ExportContextDialog } from "@/components/conversation/export-context-dialog"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
+import { useSessionReleaseLock } from "@/components/conversation/use-session-release-lock"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
 import {
@@ -988,6 +989,8 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
     tunnelManager,
   ])
 
+  const releaseCtl = useSessionReleaseLock({ runtime, control, transportReadOnly, lockedByOtherWriter, showError })
+
   const sessionHidden = Boolean(summary?.archived)
   const canHideSession = Boolean(
     tunnelManager && tunnelDevice && !offline && (!encrypted || paired || isLocalDevice(deviceId))
@@ -1368,13 +1371,14 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
       fork: canFork && lastAssistantId ? () => forkAt(lastAssistantId) : undefined,
       compact: () => compact(),
       reload: () => void reload(),
+      releaseLock: releaseCtl.releaseLock,
       details: () => setDetailsOpen(true),
       copyId: () => copy(sessionId),
       exportContext: () => setExportContextOpen(true),
       exportJson,
       toggleHide: () => void handleToggleHide(),
     }),
-    [canFork, compact, copy, exportJson, forkAt, handleToggleHide, handleTogglePin, lastAssistantId, reload, rename, sessionId]
+    [canFork, compact, copy, exportJson, forkAt, handleToggleHide, handleTogglePin, lastAssistantId, releaseCtl.releaseLock, reload, rename, sessionId]
   )
   const runtimeSupportsUsage = Boolean(
     (!device || !isSharedDevice(device)) && info.status?.runtimes.find((r) => r.id === agentId)?.usage
@@ -1796,6 +1800,9 @@ export function SessionWorkspace({deviceId, sessionId, privateHint, createGroup}
             canRename={canRename}
             canHide={canHideSession}
             reloading={reloading || retryingTakeover}
+            canReleaseLock={releaseCtl.canReleaseLock}
+            releaseLockDisabled={releaseCtl.releaseLockDisabled}
+            releasingLock={releaseCtl.releasingLock}
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
             canReload={!transportReadOnly}

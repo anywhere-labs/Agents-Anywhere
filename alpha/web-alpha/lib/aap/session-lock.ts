@@ -44,3 +44,12 @@ export function isProviderUnavailableError(err: unknown): boolean {
   }
   return PROVIDER_UNAVAILABLE_RE.test(info.message)
 }
+
+/** Reads the standard AAP `release` session action capability (absent when unsupported or not held). */
+export function readReleaseActionCapability(
+  actions?: ReadonlyArray<{ id: string; disabled?: boolean }>,
+): { release?: boolean; release_disabled?: boolean } {
+  const action = actions?.find((a) => a.id === "release")
+  if (!action) return {}
+  return { release: true, ...(action.disabled ? { release_disabled: true } : {}) }
+}

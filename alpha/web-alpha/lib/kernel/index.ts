@@ -158,6 +158,7 @@ export {
   type SessionPanelSyncApi,
   type SessionPanelSyncState,
   type SessionPollLockedResult,
+  type SessionReleaseLockResult,
   type SessionReloadResult,
   type SessionRuntimeConfig,
   type SessionRuntimePorts,
