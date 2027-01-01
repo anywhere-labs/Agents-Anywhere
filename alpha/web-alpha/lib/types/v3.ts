@@ -1303,7 +1303,7 @@ export interface Control {
   background?: BackgroundTask[]
   slots?: SlotSummaryView[]
   usage?: ContextUsage
-  capabilities?: { compact: boolean; compact_instructions?: boolean }
+  capabilities?: { compact: boolean; compact_instructions?: boolean; release?: boolean; release_disabled?: boolean }
   load?: { state: TimelineLoadState; error?: string; retryable?: boolean }
 }
 

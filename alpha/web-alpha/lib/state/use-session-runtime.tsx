@@ -26,6 +26,7 @@ import {
   type ReadonlyObservableStore,
   type SessionContinueProviderResult,
   type SessionPollLockedResult,
+  type SessionReleaseLockResult,
   type SessionReloadResult,
   type SessionRuntimePorts,
   type SessionRuntimeSnapshot,
@@ -58,6 +59,7 @@ export interface SessionRuntimeContextActions {
     sessionCommands?: readonly CommandDescriptorView[],
   ) => Promise<readonly CommandDescriptorView[]>
   readonly reload: () => Promise<SessionReloadResult>
+  readonly releaseLock: () => Promise<SessionReleaseLockResult>
   readonly pollLockedSession: (manual: boolean) => Promise<SessionPollLockedResult>
   readonly continueWithProvider: (providerId: string) => Promise<SessionContinueProviderResult>
   readonly reportMissingCwd: (path: string) => void
@@ -213,6 +215,11 @@ export function useSessionRuntime(params: UseSessionRuntimeParams): SessionRunti
           const { manager, target } = resolveBoundTransport()
           if (!manager || !target) return Promise.reject(new Error("Device tunnel unavailable"))
           return manager.reloadSession(target, boundSessionId, opts)
+        },
+        releaseSessionLock() {
+          const { manager, target } = resolveBoundTransport()
+          if (!manager || !target) return Promise.reject(new Error("Device tunnel unavailable"))
+          return manager.runSessionAction(target, boundSessionId, "release")
         },
         runContinueWithProvider(providerId) {
           const { manager, target } = resolveBoundTransport()
@@ -432,6 +439,9 @@ export function useSessionRuntime(params: UseSessionRuntimeParams): SessionRunti
         activeRecordRef.current?.runtime?.loadCommands(sessionCommands) ?? Promise.resolve([]),
       reload: () =>
         activeRecordRef.current?.runtime?.reload() ?? Promise.resolve({ status: "aborted" as const }),
+      releaseLock: () =>
+        activeRecordRef.current?.runtime?.releaseLock() ??
+        Promise.resolve({ status: "aborted" as const }),
       pollLockedSession: (manual) =>
         activeRecordRef.current?.runtime?.pollLockedSession(manual) ??
         Promise.resolve({ status: "aborted" as const }),

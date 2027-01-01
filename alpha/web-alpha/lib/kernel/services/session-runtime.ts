@@ -12,7 +12,7 @@ import type { Context } from "cordis"
 
 import { isSessionLockedByOtherWriter } from "@/lib/aap/session-lock"
 import { AapClientError, type CommandDescriptor, type SelectionValue } from "@/lib/aap/web-client"
-import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isMethodNotFound } from "@/lib/errors/rpc-error"
 import { ObservableStore } from "@/lib/kernel/store"
 import { TimelineStore } from "@/lib/timeline/store"
 import { withPicks } from "@/lib/workbench/prepared-agent"
@@ -22,6 +22,7 @@ import {
   type MountedSessionRuntime,
   type SessionContinueProviderResult,
   type SessionPollLockedResult,
+  type SessionReleaseLockResult,
   type SessionReloadResult,
   type SessionRuntimeConfig,
   type SessionRuntimeSnapshot,
@@ -249,6 +250,41 @@ export function mountSessionRuntime(
         return { status: "error", error: err }
       } finally {
         if (!isDisposed()) store.patch({ reloading: false })
+      }
+    },
+
+    async releaseLock(): Promise<SessionReleaseLockResult> {
+      if (isDisposed() || store.getSnapshot().releasingLock) return { status: "aborted" }
+      if (!ports.releaseSessionLock) return { status: "unsupported" }
+      store.patch({ releasingLock: true })
+      try {
+        const res = await ports.releaseSessionLock()
+        if (isDisposed()) return { status: "aborted" }
+        if (res.session) timeline.apply({ type: "session", session: res.session })
+        return { status: "ok", notice: res.notice ?? undefined }
+      } catch (err) {
+        if (isDisposed()) return { status: "aborted" }
+        const infoErr = inspectRpcError(err)
+        if (
+          infoErr.reason === "busy" ||
+          infoErr.code === "busy" ||
+          infoErr.aapCode === "busy" ||
+          (err instanceof AapClientError && err.code === "busy")
+        ) {
+          return { status: "busy", error: err }
+        }
+        if (
+          isMethodNotFound(err) ||
+          infoErr.code === "unsupported_capability" ||
+          infoErr.aapCode === "unsupported_capability" ||
+          infoErr.reason === "unsupported_capability" ||
+          (err instanceof AapClientError && err.code === "unsupported_capability")
+        ) {
+          return { status: "unsupported", error: err }
+        }
+        return { status: "error", error: err }
+      } finally {
+        if (!isDisposed()) store.patch({ releasingLock: false })
       }
     },
 

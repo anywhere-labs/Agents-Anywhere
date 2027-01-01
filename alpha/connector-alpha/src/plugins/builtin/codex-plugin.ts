@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 
 import type { Context } from "cordis";
 import { AapError } from "@anywhere-labs/aap";
-import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
+import { CodexAdapter, DEFAULT_THREAD_IDLE_MS } from "@anywhere-labs/aap-adapter-codex";
 
 import {
   defineAgentPlugin,
@@ -50,6 +50,21 @@ import { BUILTIN_AGENT_MARKS } from "./agent-marks.js";
 import { BUILTIN_AGENT_ALIASES, CODEX_SETTINGS_SCHEMA } from "./static-skill-targets.js";
 
 export { CODEX_SETTINGS_SCHEMA };
+
+/**
+ * Resolve the Codex per-thread idle release timeout (in ms) from `AA_CODEX_THREAD_IDLE_MS`.
+ *
+ * - Unset, empty, or invalid values fall back to `DEFAULT_THREAD_IDLE_MS` (15_000 ms).
+ * - `0` explicitly disables automatic per-thread idle release.
+ */
+export function resolveCodexThreadIdleMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.AA_CODEX_THREAD_IDLE_MS?.trim();
+  if (!raw) return DEFAULT_THREAD_IDLE_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_THREAD_IDLE_MS;
+  const truncated = Math.trunc(parsed);
+  return truncated === 0 ? 0 : truncated;
+}
 
 const CODEX_ACTIONS: readonly PluginActionDescriptor[] = [
   {
@@ -398,6 +413,7 @@ export function createBuiltinCodexPlugin(): BuiltinPluginPackage {
             ...(codexExecutable ? { codexExecutable } : {}),
             ...(launchCtx.args.length > 0 ? { codexArgs: [...launchCtx.args] } : {}),
             ...(desktopOptions ? { desktop: desktopOptions } : {}),
+            threadIdleMs: resolveCodexThreadIdleMs(launchCtx.env),
             defaultCwd: launchCtx.defaultCwd,
             env: launchCtx.env,
             onStderr: launchCtx.onStderr,

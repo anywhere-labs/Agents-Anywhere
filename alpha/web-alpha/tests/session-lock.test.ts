@@ -5,11 +5,12 @@ import {
   isProviderUnavailableError,
   isSessionLockedByOtherWriter,
   isSessionProviderUnavailable,
+  readReleaseActionCapability,
   SESSION_LOCKED_BY_OTHER_WRITER,
   SESSION_LOCKED_PROVIDER_UNAVAILABLE,
 } from "@/lib/aap/session-lock"
-import { mapAapSession } from "@/lib/aap/timeline-adapter"
-import { AapClientError, type AapSession } from "@/lib/aap/web-client"
+import { mapAapSession, mapAapSnapshotToControl } from "@/lib/aap/timeline-adapter"
+import { AapClientError, type AapSession, type AapSnapshot } from "@/lib/aap/web-client"
 import { enWorkbench } from "@/lib/locales/en-workbench"
 import { zhCNWorkbench } from "@/lib/locales/zh-CN-workbench"
 
@@ -211,6 +212,97 @@ describe("session external writer lock helpers", () => {
       "conv.providerLockedError",
     ] as const
     for (const key of providerKeys) {
+      expect(zhCNWorkbench[key]).toBeTruthy()
+      expect(enWorkbench[key]).toBeTruthy()
+    }
+  })
+
+  it("maps standard AAP release session action capability (absent, enabled, disabled) regardless of agent", () => {
+    expect(readReleaseActionCapability(undefined)).toEqual({})
+    expect(readReleaseActionCapability([])).toEqual({})
+    expect(readReleaseActionCapability([{ id: "reload" }])).toEqual({})
+    expect(readReleaseActionCapability([{ id: "release" }])).toEqual({ release: true })
+    expect(readReleaseActionCapability([{ id: "release", disabled: true }])).toEqual({
+      release: true,
+      release_disabled: true,
+    })
+
+    const mkSnapshot = (actions: AapSession["actions"]): AapSnapshot => ({
+      epoch: "ep_release",
+      has_more: false,
+      load: { state: "ready" },
+      turns: [],
+      queued: [],
+      interactions: [],
+      slots: [],
+      session: {
+        id: "custom:t-release",
+        agent: { id: "custom-agent", title: "Custom Agent" },
+        title: "Release Action Thread",
+        cwd: "/tmp/repo",
+        status: "idle",
+        created_at: "2026-12-20T00:00:00Z",
+        updated_at: "2026-12-20T00:00:10Z",
+        capabilities: {
+          send: { supported: true, available: true },
+          steer: { supported: true, available: true },
+          queue: { supported: true, available: true },
+          interrupt: { supported: true, available: false },
+          rename: { supported: true, available: true },
+          delete: { supported: true, available: true },
+          fork: { supported: true, available: true },
+          rewind: { supported: false, available: false },
+          set_selections: { supported: true, available: true },
+          run_command: { supported: true, available: true },
+          input_image: { supported: true, available: true },
+          input_audio: { supported: false, available: false },
+          input_file: { supported: true, available: true },
+        },
+        selections: [],
+        commands: [],
+        actions,
+      },
+    })
+
+    expect(mapAapSnapshotToControl(mkSnapshot([])).control.capabilities).toEqual({
+      compact: false,
+      compact_instructions: false,
+    })
+    expect(
+      mapAapSnapshotToControl(
+        mkSnapshot([{ id: "release", kind: "button", label: "Release conversation" }]),
+      ).control.capabilities,
+    ).toEqual({
+      compact: false,
+      compact_instructions: false,
+      release: true,
+    })
+    expect(
+      mapAapSnapshotToControl(
+        mkSnapshot([
+          {
+            id: "release",
+            kind: "button",
+            label: "Release conversation",
+            disabled: true,
+            disabled_reason: "turn_running",
+          },
+        ]),
+      ).control.capabilities,
+    ).toEqual({
+      compact: false,
+      compact_instructions: false,
+      release: true,
+      release_disabled: true,
+    })
+
+    const releaseKeys = [
+      "conv.releaseLock",
+      "conv.releasingLock",
+      "conv.releaseLockWhileRunning",
+      "conv.releasedLock",
+    ] as const
+    for (const key of releaseKeys) {
       expect(zhCNWorkbench[key]).toBeTruthy()
       expect(enWorkbench[key]).toBeTruthy()
     }

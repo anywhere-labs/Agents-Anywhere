@@ -191,6 +191,80 @@ describe("Windows titlebar clearance & header identity (DOM)", () => {
       "desktop-win-tablist-end"
     )
   })
+
+  it("renders 1-click release conversation button only when canReleaseLock is true, disables when running/releasing, and calls actions.releaseLock", () => {
+    setLocale("en")
+    const releaseLock = vi.fn()
+    const baseActions = {
+      rename: vi.fn(async () => undefined),
+      togglePin: vi.fn(),
+      releaseLock,
+      details: vi.fn(),
+      copyId: vi.fn(),
+      exportJson: vi.fn(),
+      toggleHide: vi.fn(),
+    }
+
+    const renderHeader = (opts: {
+      canReleaseLock?: boolean
+      releaseLockDisabled?: boolean
+      releasingLock?: boolean
+      state?: "idle" | "running"
+    }) => (
+      <WorkbenchContext.Provider value={stubWorkbenchValue()}>
+        <SidebarProvider defaultOpen>
+          <ConversationHeader
+            title="Release button test"
+            deviceId="dev_1"
+            deviceName="Mac Studio"
+            agent="custom"
+            agentName="Custom"
+            state={opts.state ?? "idle"}
+            encrypted={false}
+            paired={false}
+            pinned={false}
+            panelOpen={false}
+            onTogglePanel={() => undefined}
+            canCompact={false}
+            canReleaseLock={opts.canReleaseLock}
+            releaseLockDisabled={opts.releaseLockDisabled}
+            releasingLock={opts.releasingLock}
+            pendingCount={0}
+            readOnly={false}
+            actions={baseActions}
+          />
+        </SidebarProvider>
+      </WorkbenchContext.Provider>
+    )
+
+    // Hidden when canReleaseLock is false/omitted
+    const { rerender } = render(renderHeader({ canReleaseLock: false }))
+    expect(screen.queryByRole("button", { name: "Release conversation" })).toBeNull()
+
+    // Visible and clickable when canReleaseLock is true and idle
+    rerender(renderHeader({ canReleaseLock: true, state: "idle" }))
+    const releaseBtn = screen.getByRole("button", { name: "Release conversation" }) as HTMLButtonElement
+    expect(releaseBtn.disabled).toBe(false)
+    fireEvent.click(releaseBtn)
+    expect(releaseLock).toHaveBeenCalledTimes(1)
+
+    // Disabled with running copy when session is running
+    rerender(renderHeader({ canReleaseLock: true, state: "running" }))
+    const runningBtn = screen.getByRole("button", {
+      name: "Wait for reply to finish before releasing",
+    }) as HTMLButtonElement
+    expect(runningBtn.disabled).toBe(true)
+
+    // Disabled when adapter marks release_disabled
+    rerender(renderHeader({ canReleaseLock: true, releaseLockDisabled: true, state: "idle" }))
+    expect(
+      (screen.getByRole("button", { name: "Wait for reply to finish before releasing" }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    // Disabled with releasing copy while request is in-flight
+    rerender(renderHeader({ canReleaseLock: true, releasingLock: true, state: "idle" }))
+    expect((screen.getByRole("button", { name: "Releasing…" }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })
 
 describe("Thread steer attachments & UserTurn rendering (DOM)", () => {

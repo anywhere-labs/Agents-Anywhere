@@ -20,6 +20,7 @@ import {
   InfoIcon,
   LaptopIcon,
   LoaderCircleIcon,
+  LockOpenIcon,
   PanelBottomIcon,
   PanelRightIcon,
   PencilIcon,
@@ -58,6 +59,7 @@ export interface HeaderActions {
   fork?: () => void
   compact?: () => void
   reload?: () => void
+  releaseLock?: () => void
   createGroup?: () => void
   details: () => void
   copyId: () => void
@@ -83,6 +85,9 @@ export const ConversationHeader = memo(function ConversationHeader({
   canRename = true,
   canHide = true,
   reloading = false,
+  canReleaseLock = false,
+  releaseLockDisabled = false,
+  releasingLock = false,
   pendingCount,
   readOnly,
   canReload = !readOnly,
@@ -108,6 +113,9 @@ export const ConversationHeader = memo(function ConversationHeader({
   canRename?: boolean
   canHide?: boolean
   reloading?: boolean
+  canReleaseLock?: boolean
+  releaseLockDisabled?: boolean
+  releasingLock?: boolean
   pendingCount: number
   readOnly: boolean
   canReload?: boolean
@@ -136,6 +144,13 @@ export const ConversationHeader = memo(function ConversationHeader({
     : sessionActive
       ? t("conv.reloadWhileRunning")
       : t("conv.reload")
+  const releaseDisabled =
+    !canReleaseLock || releaseLockDisabled || sessionActive || releasingLock || !actions.releaseLock
+  const releaseLabel = releasingLock
+    ? t("conv.releasingLock")
+    : sessionActive || releaseLockDisabled
+      ? t("conv.releaseLockWhileRunning")
+      : t("conv.releaseLock")
 
   const startRename = () => {
     doneRef.current = false
@@ -258,6 +273,15 @@ export const ConversationHeader = memo(function ConversationHeader({
                     disabled: reloadDisabled,
                     onSelect: actions.reload,
                   },
+                  canReleaseLock
+                    ? {
+                        id: "release-lock",
+                        label: releaseLabel,
+                        icon: "lock",
+                        disabled: releaseDisabled,
+                        onSelect: actions.releaseLock,
+                      }
+                    : null,
                   { type: "separator" },
                   actions.createGroup ? { id: "create-group", label: groupLabel, onSelect: actions.createGroup } : null,
                   {
@@ -322,6 +346,22 @@ export const ConversationHeader = memo(function ConversationHeader({
         </div>
 
         <GlassPillGroup aria-label={t("conv.more")}>
+          {canReleaseLock && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={releaseLabel}
+              title={releaseLabel}
+              disabled={releaseDisabled}
+              onClick={actions.releaseLock}
+            >
+              {releasingLock ? (
+                <LoaderCircleIcon className="size-4 animate-spin" />
+              ) : (
+                <LockOpenIcon className="size-4" />
+              )}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -356,6 +396,12 @@ export const ConversationHeader = memo(function ConversationHeader({
                 <RefreshCwIcon className={cn(reloading && "animate-spin")} />
                 {reloadLabel}
               </DropdownMenuItem>
+              {canReleaseLock && (
+                <DropdownMenuItem disabled={releaseDisabled} onClick={actions.releaseLock}>
+                  {releasingLock ? <LoaderCircleIcon className="animate-spin" /> : <LockOpenIcon />}
+                  {releaseLabel}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               {actions.createGroup && <DropdownMenuItem onClick={actions.createGroup}>
                 <MessagesSquareIcon />{groupLabel}
